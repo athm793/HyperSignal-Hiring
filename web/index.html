@@ -283,6 +283,7 @@
   .ac-params { display: flex; flex-wrap: wrap; gap: 7px; }
   .ac-pchip { background: #f4f5f8; border-radius: 8px; padding: 5px 10px; font-size: 12px; color: var(--muted); }
   .ac-pchip b { color: var(--ink); }
+  .ac-diff { display: inline-block; color: var(--warn); font-weight: 700; cursor: help; margin-left: 2px; }
 
   /* panel-head inline actions (Hide old / Restore) */
   .ph-actions { display: flex; align-items: center; gap: 12px; }
@@ -624,7 +625,7 @@
 
       <div class="sec">Results <span class="hint" id="acSummary"></span></div>
       <div class="ac-results" id="acResults">
-        <table class="ac"><thead><tr><th>Company</th><th>Role</th><th>Location</th><th>Status</th><th>ATS</th></tr></thead><tbody id="acResultsBody"></tbody></table>
+        <table class="ac"><thead><tr><th>Your account</th><th>Matched company</th><th>Role</th><th>Location</th><th>Status</th><th>Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
       </div>
     </div>
 
@@ -1294,18 +1295,21 @@ setInterval(() => {
 
 // ---- detail view (params + live-building results) ----
 function acHitRow(h) {
+  // Flag when the matched employer's name differs from the account you uploaded.
+  const mismatch = h.matched_company && acNorm(h.matched_company) !== acNorm(h.input_company);
   return `<tr>
-    <td>${esc(h.input_company)}${h.matched_company && acNorm(h.matched_company) !== acNorm(h.input_company) ? `<br><span style="color:var(--faint)">→ ${esc(h.matched_company)}</span>` : ""}</td>
-    <td><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a></td>
+    <td>${esc(h.input_company)}</td>
+    <td>${h.matched_company ? esc(h.matched_company) : "—"}${mismatch ? ' <span class="ac-diff" title="Matched company differs from your uploaded account">≠</span>' : ""}</td>
+    <td>${esc(h.title)}</td>
     <td>${esc(h.location || "—")}</td>
     <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
-    <td>${esc((h.ats || "").split(":")[0] || "—")}</td></tr>`;
+    <td>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">view&nbsp;↗</a>` : "—"}</td></tr>`;
 }
 function acRenderResults() {
   const body = $("acResultsBody");
   body.innerHTML = acDetail.hits.length
     ? acDetail.hits.map(acHitRow).join("")
-    : `<tr class="none"><td colspan="5">${acDetail.status === "running" ? "No matching openings yet…" : "No matching openings for these companies + filters."}</td></tr>`;
+    : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : "No matching openings for these companies + filters."}</td></tr>`;
 }
 function acAppendHits(newHits) {
   if (!newHits || !newHits.length) return;
@@ -1347,13 +1351,13 @@ async function acOpenDetail(id) {
   acShow("detail");
   acDetail = { id, es: null, hits: [], status: null, counters: {} };
   $("acDName").textContent = ""; $("acDStatus").innerHTML = ""; $("acParams").innerHTML = "";
-  $("acResultsBody").innerHTML = `<tr class="none"><td colspan="5">Loading…</td></tr>`;
+  $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Loading…</td></tr>`;
   let s;
   try {
     const r = await fetch("/api/account/searches/" + id);
     if (!r.ok) throw 0;
     s = await r.json();
-  } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="5">Couldn't load this check.</td></tr>`; return; }
+  } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Couldn't load this check.</td></tr>`; return; }
   acDetail.status = s.status;
   acDetail.hits = s.hits || [];
   acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };

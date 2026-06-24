@@ -326,7 +326,7 @@ export function startServer(port: number): void {
   app.get("/api/account/searches/:id/export", (req, res) => {
     const s = dbGetAccountSearch(req.params.id);
     if (!s) return res.status(404).send("not found");
-    const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "ats", "url"];
+    const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "url"];
     const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = (s.hits as Record<string, unknown>[]).map((h) => cols.map((c) => cell(h[c])).join(","));
     const csv = [cols.join(","), ...rows].join("\n");

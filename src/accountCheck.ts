@@ -115,9 +115,13 @@ export async function runAccountCheck(
   const record = (it: { name: string; key: string }, jobs: RawJob[]): AccountHit[] => {
     const hits: AccountHit[] = [];
     const names = new Set<string>();
+    const seen = new Set<string>(); // collapse the same posting listed twice (e.g. two ATS boards)
     for (const j of jobs) {
       const m = evaluate(j, client);
       if (!m) continue;
+      const dedupKey = (j.url || j.externalId || `${j.company}|${j.title}|${j.location}`).toLowerCase();
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
       if (j.company) names.add(j.company);
       const raw = (j.raw ?? {}) as Record<string, unknown>;
       hits.push({
