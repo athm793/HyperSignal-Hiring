@@ -254,9 +254,35 @@
   table.ac th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); padding: 8px 10px; border-bottom: 1px solid var(--line2); position: sticky; top: 0; background: #fff; }
   table.ac td { padding: 8px 10px; border-bottom: 1px solid var(--line2); vertical-align: top; }
   table.ac tr.none td { color: var(--faint); }
-  .ac-results { flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--line); border-radius: 11px; margin-top: 10px; }
+  .ac-results { max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 11px; margin-top: 8px; }
   .ac-preview { border: 1px solid var(--line); border-radius: 9px; margin-top: 10px; max-height: 230px; overflow-y: auto; }
   .ac-preview table.ac td { color: var(--ink); }
+
+  /* Account Check section: saved-search list + detail */
+  .ac-listbar { display: flex; gap: 10px; align-items: center; margin: 14px 0 12px; }
+  .ac-listbar input[type=search] { flex: 1; min-width: 0; }
+  .ac-saved { display: flex; flex-direction: column; gap: 8px; }
+  .ac-empty { padding: 34px 18px; text-align: center; color: var(--faint); font-size: 13px; border: 1px dashed var(--line); border-radius: 12px; }
+  .ac-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px; cursor: pointer; transition: border-color .12s, background .12s; }
+  .ac-row:hover { border-color: #c7d2fe; background: #fafbff; }
+  .ac-row-main { flex: 1; min-width: 0; }
+  .ac-row-name { font-weight: 600; font-size: 13.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ac-row-sub { font-size: 12px; color: var(--muted); margin-top: 3px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .ac-ago { color: var(--faint); }
+  .ac-mini-bar { height: 4px; background: #eef0f4; border-radius: 999px; overflow: hidden; margin-top: 7px; }
+  .ac-mini-bar > div { height: 100%; background: linear-gradient(90deg, #34d399, #0f9d6b); border-radius: 999px; transition: width .35s; }
+  .ac-row-del { border: none; background: none; color: var(--faint); font-size: 15px; cursor: pointer; padding: 4px 6px; border-radius: 7px; flex: none; }
+  .ac-row-del:hover { background: #fef2f2; color: #b91c1c; }
+  .ac-chip { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 700; text-transform: capitalize; }
+  .ac-chip.run::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; animation: acpulse 1.1s infinite; }
+  @keyframes acpulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  .ac-back { font-size: 12.5px; cursor: pointer; display: inline-block; margin-bottom: 6px; }
+  .ac-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 4px 0 4px; }
+  .ac-detail-head h3 { margin: 0 0 5px; font-size: 16px; }
+  .ac-detail-actions { display: flex; gap: 8px; flex: none; }
+  .ac-params { display: flex; flex-wrap: wrap; gap: 7px; }
+  .ac-pchip { background: #f4f5f8; border-radius: 8px; padding: 5px 10px; font-size: 12px; color: var(--muted); }
+  .ac-pchip b { color: var(--ink); }
 
   /* panel-head inline actions (Hide old / Restore) */
   .ph-actions { display: flex; align-items: center; gap: 12px; }
@@ -291,7 +317,7 @@
       <button class="pill fetch" id="fetchBtn" disabled>Fetch New Jobs</button>
       <button class="pill" id="editBtn">Edit</button>
       <button class="pill primary" id="newBtn">+ New search</button>
-      <button class="pill" id="acBtn" title="Upload company names → are they hiring for a role?">📋 Check accounts</button>
+      <button class="pill" id="acBtn" title="Account Check — are your target accounts hiring? Saved, searchable checks.">📋 Account Check</button>
       <button class="pill" id="settingsBtn" title="Settings — retention & webhooks">⚙ Settings</button>
       <button class="pill" id="helpBtn" title="How this works">?</button>
     </div>
@@ -507,66 +533,102 @@
 <div class="drawer-bg" id="acBg"></div>
 <aside class="drawer wide" id="acDrawer" aria-hidden="true">
   <header>
-    <h2>Check accounts — are they hiring?</h2>
+    <h2 id="acTitle">Account Check</h2>
     <button class="x" id="acCloseX" title="Close">&times;</button>
   </header>
   <div class="body">
-    <div class="guide">Upload a CSV of your target accounts and pick the <b>company-name column</b> (preview shown). We check each one across 40+ job boards and applicant systems and report any openings that match your filters below. The export lists the <b>matched company name</b> so you can confirm the right employer. Tip: use the company's listed name (e.g. "Yum! Brands"); loose variants may miss.</div>
 
-    <div class="sec">1 · Companies</div>
-    <div class="field">
-      <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of companies<span class="rnote" style="display:block">up to 50 MB</span></div>
-      <input type="file" id="acFile" accept=".csv,text/csv,text/plain" style="display:none" />
-      <div id="acMapWrap" style="display:none; margin-top:10px">
-        <div class="grid2">
-          <div class="field" style="margin-bottom:0">
-            <label>Which column is the company name?</label>
-            <select id="acColumn"></select>
+    <!-- SCREEN: saved searches list -->
+    <div id="acScreenList">
+      <div class="guide">Check whether your target accounts are hiring for a role. Every check is <b>saved here</b> — named, searchable, and re-openable. Results build live as the check runs, you can stop it anytime, and export the matches to CSV.</div>
+      <div class="ac-listbar">
+        <input type="search" id="acSearch" placeholder="Search saved checks by name…" />
+        <button class="btn primary" id="acNewBtn" type="button">+ New check</button>
+      </div>
+      <div id="acSavedList" class="ac-saved"></div>
+    </div>
+
+    <!-- SCREEN: new check -->
+    <div id="acScreenNew" style="display:none">
+      <a class="ac-back" id="acNewBack">← Back to saved checks</a>
+      <div class="guide">Name this check, upload a CSV of your target accounts (pick the <b>company-name column</b> — preview shown), then set the role &amp; filters. We check each company across 40+ job boards and applicant systems. The export lists the <b>matched company name</b> so you can confirm the right employer.</div>
+
+      <div class="sec">Name this check</div>
+      <div class="field"><input type="text" id="acName" placeholder="e.g. Q3 target accounts — support roles" /></div>
+
+      <div class="sec">1 · Companies</div>
+      <div class="field">
+        <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of companies<span class="rnote" style="display:block">up to 50 MB</span></div>
+        <input type="file" id="acFile" accept=".csv,text/csv,text/plain" style="display:none" />
+        <div id="acMapWrap" style="display:none; margin-top:10px">
+          <div class="grid2">
+            <div class="field" style="margin-bottom:0">
+              <label>Which column is the company name?</label>
+              <select id="acColumn"></select>
+            </div>
+            <div class="field" style="margin-bottom:0; display:flex; align-items:flex-end">
+              <label class="check"><input type="checkbox" id="acHeader" checked /> First row is a header</label>
+            </div>
           </div>
-          <div class="field" style="margin-bottom:0; display:flex; align-items:flex-end">
-            <label class="check"><input type="checkbox" id="acHeader" checked /> First row is a header</label>
-          </div>
+          <div class="ac-preview" id="acPreview"></div>
         </div>
-        <div class="ac-preview" id="acPreview"></div>
+        <textarea id="acNames" rows="3" placeholder="Stripe&#10;Infobip&#10;Shopify" style="display:none; margin-top:8px"></textarea>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px">
+          <span class="hint" id="acCount">No file selected</span>
+          <a class="src-add-link" id="acPasteToggle">or paste a list instead</a>
+        </div>
       </div>
-      <textarea id="acNames" rows="3" placeholder="Stripe&#10;Infobip&#10;Shopify" style="display:none; margin-top:8px"></textarea>
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px">
-        <span class="hint" id="acCount">No file selected</span>
-        <a class="src-add-link" id="acPasteToggle">or paste a list instead</a>
+
+      <div class="sec">2 · Role &amp; filters</div>
+      <div class="field">
+        <label>Role keywords <span class="hint">one per line — blank = any role</span></label>
+        <textarea id="acKeywords" rows="2" placeholder="customer support&#10;data entry"></textarea>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>Location <span class="hint">blank = anywhere</span></label><input type="text" id="acLocation" placeholder="United States" /></div>
+        <div class="field"><label>Remote</label>
+          <select id="acRemote"><option value="any">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select>
+        </div>
+      </div>
+      <div class="field"><label>Posted within</label>
+        <select id="acPosted"><option value="0">Any time</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select>
+      </div>
+
+      <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
+        <button class="btn primary" id="acRun" type="button">Run check</button>
+        <span class="msg" id="acMsg"></span>
       </div>
     </div>
 
-    <div class="sec">2 · Role &amp; filters</div>
-    <div class="field">
-      <label>Role keywords <span class="hint">one per line — blank = any role</span></label>
-      <textarea id="acKeywords" rows="2" placeholder="customer support&#10;data entry"></textarea>
-    </div>
-    <div class="grid2">
-      <div class="field"><label>Location <span class="hint">blank = anywhere</span></label><input type="text" id="acLocation" placeholder="United States" /></div>
-      <div class="field"><label>Remote</label>
-        <select id="acRemote"><option value="any">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select>
+    <!-- SCREEN: detail (params + live-building results) -->
+    <div id="acScreenDetail" style="display:none">
+      <a class="ac-back" id="acDetailBack">← Back to saved checks</a>
+      <div class="ac-detail-head">
+        <div><h3 id="acDName"></h3><span id="acDStatus"></span></div>
+        <div class="ac-detail-actions">
+          <button class="btn danger" id="acStop" type="button" style="display:none">■ Stop</button>
+          <button class="btn" id="acDownload" type="button" style="display:none">⬇ Export CSV</button>
+          <button class="btn danger" id="acDelete" type="button">Delete</button>
+        </div>
+      </div>
+
+      <div class="sec">Search parameters</div>
+      <div id="acParams" class="ac-params"></div>
+
+      <div class="fetchwrap" id="acProgWrap" style="display:none;margin-top:14px">
+        <div class="progress">
+          <div class="top"><span class="status" id="acStatus">Starting…</span><span class="nums" id="acNums"></span></div>
+          <div class="bar"><div id="acBar"></div></div>
+        </div>
+      </div>
+
+      <div class="sec">Results <span class="hint" id="acSummary"></span></div>
+      <div class="ac-results" id="acResults">
+        <table class="ac"><thead><tr><th>Company</th><th>Role</th><th>Location</th><th>Status</th><th>ATS</th></tr></thead><tbody id="acResultsBody"></tbody></table>
       </div>
     </div>
-    <div class="field"><label>Posted within</label>
-      <select id="acPosted"><option value="0">Any time</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select>
-    </div>
 
-    <div class="fetchwrap" id="acProgWrap" style="display:none;margin-top:8px">
-      <div class="progress">
-        <div class="top"><span class="status" id="acStatus">Starting…</span><span class="nums" id="acNums"></span></div>
-        <div class="bar"><div id="acBar"></div></div>
-      </div>
-    </div>
-
-    <div id="acSummary" class="ac-sum" style="display:none"></div>
-    <div class="ac-results" id="acResults" style="display:none"></div>
   </div>
-  <footer>
-    <button class="btn ghost" id="acCancel" type="button">Close</button>
-    <button class="btn" id="acDownload" type="button" style="display:none">⬇ Download CSV</button>
-    <button class="btn primary" id="acRun" type="button">Check accounts</button>
-    <span class="msg" id="acMsg"></span>
-  </footer>
 </aside>
 
 <div class="drawer-bg" id="settingsBg"></div>
@@ -1052,8 +1114,9 @@ $("settingsSave").onclick = async () => {
   loadStats(); loadMatches(); // hide-mode toggles affect the table immediately
   setTimeout(closeSettings, 500);
 };
-// ---- Account check (upload company names → are they hiring?) ----
-let acCompanies = [], acHits = [], acRows = null, acMode = "none";
+// ---- Account Check section (saved, named, searchable, stoppable, live-building) ----
+let acCompanies = [], acRows = null, acMode = "none";
+let acDetail = { id: null, es: null, hits: [], status: null, counters: {} };
 const acNorm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const acMsg = (t, err) => { const m = $("acMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
 
@@ -1155,11 +1218,204 @@ $("acPasteToggle").onclick = () => {
     acUpdateCount();
   }
 };
-const openAc = () => { $("acBg").classList.add("open"); $("acDrawer").classList.add("open"); };
-const closeAc = () => { $("acBg").classList.remove("open"); $("acDrawer").classList.remove("open"); };
+// ---- screen switching + open/close ----
+function acShow(screen) {
+  $("acScreenList").style.display = screen === "list" ? "block" : "none";
+  $("acScreenNew").style.display = screen === "new" ? "block" : "none";
+  $("acScreenDetail").style.display = screen === "detail" ? "block" : "none";
+  $("acTitle").textContent = screen === "new" ? "New account check" : screen === "detail" ? "Account check" : "Account Check";
+}
+function acCloseStream() { if (acDetail.es) { acDetail.es.close(); acDetail.es = null; } }
+const openAc = () => { $("acBg").classList.add("open"); $("acDrawer").classList.add("open"); acShow("list"); acLoadList(); };
+const closeAc = () => { acCloseStream(); $("acBg").classList.remove("open"); $("acDrawer").classList.remove("open"); };
 $("acBtn").onclick = openAc;
-$("acCloseX").onclick = closeAc; $("acCancel").onclick = closeAc; $("acBg").onclick = closeAc;
+$("acCloseX").onclick = closeAc; $("acBg").onclick = closeAc;
+$("acNewBtn").onclick = () => { acShow("new"); $("acMsg").textContent = ""; };
+$("acNewBack").onclick = () => { acShow("list"); acLoadList(); };
+$("acDetailBack").onclick = () => { acCloseStream(); acShow("list"); acLoadList(); };
 
+// ---- saved-search list ----
+const acStatusChip = (s) => {
+  const m = { running: ["running", "#b45309", "#fff7ed", "ac-chip run"], done: ["done", "#0f9d6b", "#e7f6ef", "ac-chip"],
+    stopped: ["stopped", "#6b7280", "#f3f4f6", "ac-chip"], error: ["error", "#b91c1c", "#fef2f2", "ac-chip"] };
+  const [t, c, bg, cls] = m[s] || [s, "#6b7280", "#f3f4f6", "ac-chip"];
+  return `<span class="${cls}" style="color:${c};background:${bg}">${t}</span>`;
+};
+function acAgo(iso) {
+  if (!iso) return "";
+  const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z"); // SQLite UTC datetime
+  const s = Math.max(0, (Date.now() - d.getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 604800) return `${Math.floor(s / 86400)}d ago`;
+  return d.toLocaleDateString();
+}
+function acRowHtml(r) {
+  const pct = r.total ? Math.round((r.checked / r.total) * 100) : 0;
+  return `<div class="ac-row" data-id="${esc(r.id)}">
+    <div class="ac-row-main">
+      <div class="ac-row-name">${esc(r.name)}</div>
+      <div class="ac-row-sub">${acStatusChip(r.status)}
+        <span>${(r.found || 0).toLocaleString()}/${(r.total || 0).toLocaleString()} hiring</span> ·
+        <span>${(r.totalHits || 0).toLocaleString()} openings</span> ·
+        <span class="ac-ago">${acAgo(r.createdAt)}</span></div>
+      ${r.status === "running" ? `<div class="ac-mini-bar"><div style="width:${pct}%"></div></div>` : ""}
+    </div>
+    <button class="ac-row-del" data-del="${esc(r.id)}" title="Delete">✕</button>
+  </div>`;
+}
+async function acLoadList() {
+  const q = $("acSearch").value.trim();
+  let d;
+  try {
+    const r = await fetch("/api/account/searches" + (q ? "?q=" + encodeURIComponent(q) : ""));
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) throw 0;
+    d = await r.json();
+  } catch { $("acSavedList").innerHTML = `<div class="ac-empty">Couldn't load saved checks — restart the app to update it.</div>`; return; }
+  const rows = d.items || [];
+  $("acSavedList").innerHTML = rows.length
+    ? rows.map(acRowHtml).join("")
+    : `<div class="ac-empty">${q ? "No checks match that search." : 'No saved checks yet. Click "+ New check" to run one.'}</div>`;
+}
+let acSearchT;
+$("acSearch").oninput = () => { clearTimeout(acSearchT); acSearchT = setTimeout(acLoadList, 180); };
+$("acSavedList").onclick = async (e) => {
+  const del = e.target.closest("[data-del]");
+  if (del) { e.stopPropagation(); if (!confirm("Delete this saved check? Its results will be removed.")) return;
+    await fetch("/api/account/searches/" + del.getAttribute("data-del"), { method: "DELETE" }); acLoadList(); return; }
+  const row = e.target.closest(".ac-row");
+  if (row) acOpenDetail(row.getAttribute("data-id"));
+};
+// Light auto-refresh so running checks tick forward while the list is on screen.
+setInterval(() => {
+  if ($("acDrawer").classList.contains("open") && $("acScreenList").style.display !== "none") acLoadList();
+}, 5000);
+
+// ---- detail view (params + live-building results) ----
+function acHitRow(h) {
+  return `<tr>
+    <td>${esc(h.input_company)}${h.matched_company && acNorm(h.matched_company) !== acNorm(h.input_company) ? `<br><span style="color:var(--faint)">→ ${esc(h.matched_company)}</span>` : ""}</td>
+    <td><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a></td>
+    <td>${esc(h.location || "—")}</td>
+    <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
+    <td>${esc((h.ats || "").split(":")[0] || "—")}</td></tr>`;
+}
+function acRenderResults() {
+  const body = $("acResultsBody");
+  body.innerHTML = acDetail.hits.length
+    ? acDetail.hits.map(acHitRow).join("")
+    : `<tr class="none"><td colspan="5">${acDetail.status === "running" ? "No matching openings yet…" : "No matching openings for these companies + filters."}</td></tr>`;
+}
+function acAppendHits(newHits) {
+  if (!newHits || !newHits.length) return;
+  const body = $("acResultsBody");
+  if (!acDetail.hits.length) body.innerHTML = ""; // clear the placeholder row
+  acDetail.hits.push(...newHits);
+  body.insertAdjacentHTML("beforeend", newHits.map(acHitRow).join(""));
+}
+function acParamsHtml(p, total) {
+  const s = (p && p.search) || {};
+  const kw = (s.keywords || []).filter(Boolean);
+  return [
+    `<span class="ac-pchip"><b>${(total || 0).toLocaleString()}</b> companies</span>`,
+    `<span class="ac-pchip">Roles: ${kw.length ? esc(kw.join(", ")) : "any"}</span>`,
+    `<span class="ac-pchip">Location: ${s.location ? esc(s.location) : "anywhere"}</span>`,
+    `<span class="ac-pchip">Remote: ${esc(s.remote || "any")}</span>`,
+    `<span class="ac-pchip">Posted: ${s.datePostedDays ? "≤ " + s.datePostedDays + "d" : "any time"}</span>`,
+  ].join("");
+}
+function acRenderCounters(o) {
+  const running = acDetail.status === "running";
+  $("acProgWrap").style.display = running ? "block" : "none";
+  if (running) {
+    $("acStatus").textContent = `Checking accounts… ${(o.found || 0).toLocaleString()} hiring so far`;
+    $("acNums").textContent = `${(o.checked || 0).toLocaleString()} / ${(o.total || 0).toLocaleString()}`;
+    $("acBar").style.width = `${o.total ? Math.round(((o.checked || 0) / o.total) * 100) : 0}%`;
+  }
+  $("acSummary").textContent = o.total != null
+    ? `— ${(o.found || 0).toLocaleString()} of ${(o.total || 0).toLocaleString()} companies hiring · ${(o.totalHits || 0).toLocaleString()} openings`
+    : "";
+}
+function acSetButtons() {
+  $("acStop").style.display = acDetail.status === "running" ? "inline-flex" : "none";
+  $("acStop").disabled = false;
+  $("acDownload").style.display = acDetail.hits.length ? "inline-flex" : "none";
+}
+async function acOpenDetail(id) {
+  acCloseStream();
+  acShow("detail");
+  acDetail = { id, es: null, hits: [], status: null, counters: {} };
+  $("acDName").textContent = ""; $("acDStatus").innerHTML = ""; $("acParams").innerHTML = "";
+  $("acResultsBody").innerHTML = `<tr class="none"><td colspan="5">Loading…</td></tr>`;
+  let s;
+  try {
+    const r = await fetch("/api/account/searches/" + id);
+    if (!r.ok) throw 0;
+    s = await r.json();
+  } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="5">Couldn't load this check.</td></tr>`; return; }
+  acDetail.status = s.status;
+  acDetail.hits = s.hits || [];
+  acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
+  $("acDName").textContent = s.name;
+  $("acDStatus").innerHTML = acStatusChip(s.status);
+  $("acParams").innerHTML = acParamsHtml(s.params, s.total);
+  acRenderResults(); acRenderCounters(acDetail.counters); acSetButtons();
+  if (s.status === "running") acStreamDetail(id);
+}
+function acStreamDetail(id) {
+  const es = new EventSource("/api/account/searches/" + id + "/stream");
+  acDetail.es = es;
+  es.addEventListener("snapshot", (e) => {
+    const s = JSON.parse(e.data);
+    acDetail.status = s.status; acDetail.hits = s.hits || [];
+    acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
+    acRenderResults(); acRenderCounters(acDetail.counters); acSetButtons();
+  });
+  es.addEventListener("progress", (e) => {
+    const p = JSON.parse(e.data);
+    acAppendHits(p.newHits);
+    acDetail.status = "running";
+    acDetail.counters = { total: p.total, checked: p.checked, found: p.found, totalHits: p.totalHits };
+    acRenderCounters(acDetail.counters); acSetButtons();
+  });
+  es.addEventListener("done", (e) => {
+    es.close(); acDetail.es = null;
+    acDetail.status = (JSON.parse(e.data || "{}").status) || "done";
+    acFinalizeDetail();
+  });
+  es.addEventListener("error", (e) => {
+    if (e.data) { es.close(); acDetail.es = null; acDetail.status = "error"; acFinalizeDetail(); } // server-sent run error
+    // no data → transport blip; EventSource auto-reconnects and re-snapshots
+  });
+}
+function acFinalizeDetail() {
+  $("acDStatus").innerHTML = acStatusChip(acDetail.status);
+  $("acProgWrap").style.display = "none";
+  if (!acDetail.hits.length) acRenderResults(); // refresh placeholder wording to non-running
+  acRenderCounters(acDetail.counters); acSetButtons();
+  acLoadList(); // reflect the new terminal status in the list behind
+}
+$("acStop").onclick = async () => {
+  if (!acDetail.id) return;
+  $("acStop").disabled = true;
+  await fetch("/api/account/searches/" + acDetail.id + "/stop", { method: "POST" });
+  // status flips to "stopped" via the stream's done event
+};
+$("acDelete").onclick = async () => {
+  if (!acDetail.id) return;
+  if (!confirm("Delete this saved check? Its results will be removed.")) return;
+  acCloseStream();
+  await fetch("/api/account/searches/" + acDetail.id, { method: "DELETE" });
+  acShow("list"); acLoadList();
+};
+$("acDownload").onclick = () => {
+  if (!acDetail.id) return;
+  const a = document.createElement("a");
+  a.href = "/api/account/searches/" + acDetail.id + "/export"; a.download = ""; a.click();
+};
+
+// ---- run a new check ----
 $("acRun").onclick = async () => {
   acUpdateCount();
   if (!acCompanies.length) return acMsg("Add at least one company name", true);
@@ -1167,64 +1423,25 @@ $("acRun").onclick = async () => {
   const n = acCompanies.length, CAP = 10000, toRun = Math.min(n, CAP);
   const secs = Math.ceil(Math.ceil(toRun / 40) / 8) * 25; // ~25s per wave of 8 parallel batches
   const estimate = secs <= 90 ? `under ${Math.ceil(secs / 30) * 30} seconds` : `roughly ${Math.max(1, Math.round(secs / 60))} min`;
-  let warn = `Checking ${toRun.toLocaleString()} compan${toRun === 1 ? "y" : "ies"} — ${estimate} (already-checked companies are instant from cache). Runs in the background.`;
+  let warn = `Checking ${toRun.toLocaleString()} compan${toRun === 1 ? "y" : "ies"} — ${estimate} (already-checked companies are instant from cache). Runs in the background — you can close this and come back to it.`;
   if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
   if ((toRun > 150 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
   const search = { keywords: lines("acKeywords"), location: $("acLocation").value.trim() || undefined,
     remote: $("acRemote").value, datePostedDays: Number($("acPosted").value) || 0 };
-  acMsg("", false); $("acRun").disabled = true; $("acDownload").style.display = "none";
-  $("acSummary").style.display = "none"; $("acResults").style.display = "none";
-  $("acProgWrap").style.display = "block"; $("acStatus").textContent = "Starting…"; $("acNums").textContent = ""; $("acBar").style.width = "0%";
+  const name = $("acName").value.trim();
+  acMsg("Starting…", false); $("acRun").disabled = true;
   let id;
   try {
-    const r = await fetch("/api/account-check/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ companies: acCompanies, search }) });
+    const r = await fetch("/api/account/searches", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, companies: acCompanies, search }) });
     if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) {
       throw new Error(r.status === 404 ? "This feature isn't on the running server — restart the app to update it." : `Server error (HTTP ${r.status}).`);
     }
     const d = await r.json(); id = d.id;
-  } catch (e) { acMsg(e.message || "Failed to start", true); $("acRun").disabled = false; $("acProgWrap").style.display = "none"; return; }
-  const es = new EventSource("/api/account-check/stream?id=" + id);
-  es.addEventListener("start", (e) => { $("acNums").textContent = `0 / ${JSON.parse(e.data).total}`; });
-  es.addEventListener("progress", (e) => {
-    const p = JSON.parse(e.data);
-    $("acStatus").textContent = `Checking accounts… ${(p.found || 0).toLocaleString()} hiring so far`;
-    $("acNums").textContent = `${(p.index + 1).toLocaleString()} / ${Number(p.total).toLocaleString()}`;
-    $("acBar").style.width = `${Math.round(((p.index + 1) / p.total) * 100)}%`;
-  });
-  es.addEventListener("done", (e) => { es.close(); acRender(JSON.parse(e.data)); $("acRun").disabled = false; });
-  es.addEventListener("error", (e) => {
-    es.close(); acMsg(e.data ? (JSON.parse(e.data).message || "failed") : "connection lost", true);
-    $("acRun").disabled = false; $("acProgWrap").style.display = "none";
-  });
-};
-function acRender(d) {
-  $("acProgWrap").style.display = "none";
-  acHits = d.results.flatMap((r) => r.hits);
-  $("acSummary").style.display = "flex";
-  $("acSummary").innerHTML = `<span class="k"><b>${d.hiring}</b> / ${d.companies} companies hiring</span><span class="k"><b>${d.totalHits}</b> matching openings</span>`;
-  $("acResults").style.display = "block";
-  if (!acHits.length) {
-    $("acResults").innerHTML = `<table class="ac"><tbody><tr class="none"><td>No matching openings for these companies + filters.</td></tr></tbody></table>`;
-  } else {
-    const rows = acHits.map((h) => `<tr>
-      <td>${esc(h.input_company)}${h.matched_company && acNorm(h.matched_company) !== acNorm(h.input_company) ? `<br><span style="color:var(--faint)">→ ${esc(h.matched_company)}</span>` : ""}</td>
-      <td><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a></td>
-      <td>${esc(h.location || "—")}</td>
-      <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
-      <td>${esc((h.ats || "").split(":")[0] || "—")}</td></tr>`).join("");
-    $("acResults").innerHTML = `<table class="ac"><thead><tr><th>Company</th><th>Role</th><th>Location</th><th>Status</th><th>ATS</th></tr></thead><tbody>${rows}</tbody></table>`;
-  }
-  $("acDownload").style.display = acHits.length ? "inline-flex" : "none";
-  acMsg(acHits.length ? "Done ✓" : "Done — no matches", false);
-}
-$("acDownload").onclick = () => {
-  if (!acHits.length) return;
-  const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "ats", "url"];
-  const cell = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const csv = [cols.join(",")].concat(acHits.map((h) => cols.map((c) => cell(h[c])).join(","))).join("\n");
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-  a.download = "account-check.csv"; a.click(); URL.revokeObjectURL(a.href);
+  } catch (e) { acMsg(e.message || "Failed to start", true); $("acRun").disabled = false; return; }
+  acMsg("", false); $("acRun").disabled = false;
+  $("acName").value = ""; // clear so the next new check starts fresh
+  acOpenDetail(id); // jump to the live detail view
 };
 
 (async () => {

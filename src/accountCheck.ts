@@ -20,10 +20,11 @@ const MAX_RETRIES = Math.max(0, Number(process.env.ACCOUNT_RETRIES ?? 3));     /
 
 /** Fetch one batch's jobs, retrying a Cloudflare block with exponential backoff (so high
  *  concurrency can't turn a transient burst-block into a false "not hiring"). */
-async function fetchBatchJobs(searchState: Record<string, unknown>, maxPages: number): Promise<RawJob[]> {
+async function fetchBatchJobs(searchState: Record<string, unknown>, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
   for (let attempt = 0; ; attempt++) {
+    if (shouldStop?.()) return []; // cancelled before/between retries
     try {
-      return await runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages));
+      return await runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages, shouldStop));
     } catch (e) {
       const blocked = String((e as Error)?.message ?? e).includes("blocked");
       if (blocked && attempt < MAX_RETRIES) {
@@ -61,6 +62,14 @@ export interface AccountHit {
 }
 export interface CompanyResult { input: string; matched: number; companyNames: string[]; hits: AccountHit[] }
 
+/** A progress snapshot: cumulative counters + the hits discovered since the last event (newHits). */
+export interface AccountProgress { checked: number; total: number; found: number; totalHits: number; newHits: AccountHit[] }
+export interface RunOptions {
+  maxPages?: number;
+  control?: { stopped: boolean };               // flip .stopped to cancel remaining batches
+  onProgress?: (p: AccountProgress) => void;
+}
+
 /** Build a throwaway ClientConfig so we can reuse evaluate() for role/seniority/date filters. */
 function searchClient(search: SearchSpec): ClientConfig {
   return { name: "_accountcheck", active: true, sources: [], search };
@@ -69,11 +78,14 @@ function searchClient(search: SearchSpec): ClientConfig {
 /**
  * Run the check. Batches uncached companies into hiring.cafe `companyNames` queries, runs those
  * batches concurrently, caches per-company results, then filters everything with the matcher.
+ * Cooperatively cancellable via opts.control.stopped (in-flight batches finish; queued ones skip).
  */
 export async function runAccountCheck(
-  companies: string[], search: SearchSpec, maxPages = 8,
-  onProgress?: (p: { index: number; total: number; found: number }) => void,
+  companies: string[], search: SearchSpec, opts: RunOptions = {},
 ): Promise<CompanyResult[]> {
+  const maxPages = opts.maxPages ?? 8;
+  const control = opts.control;
+  const onProgress = opts.onProgress;
   const client = searchClient(search);
   const wp = remoteToWorkplace(search.remote);
   const ct = search.jobTypes?.length ? search.jobTypes : undefined;
@@ -96,10 +108,11 @@ export async function runAccountCheck(
 
   const cached = dbGetAccountCache(items.map((i) => i.key), CACHE_TTL_HOURS);
   const results = new Map<string, CompanyResult>();
-  let found = 0, done = 0;
+  let found = 0, done = 0, totalHits = 0;
 
   // Turn a company's jobs into its result (matcher applies role/seniority/date/keyword filters).
-  const record = (it: { name: string; key: string }, jobs: RawJob[]) => {
+  // Returns the AccountHits so the caller can stream them into the live-building results table.
+  const record = (it: { name: string; key: string }, jobs: RawJob[]): AccountHit[] => {
     const hits: AccountHit[] = [];
     const names = new Set<string>();
     for (const j of jobs) {
@@ -116,36 +129,40 @@ export async function runAccountCheck(
       });
     }
     results.set(it.key, { input: it.name, matched: hits.length, companyNames: [...names], hits });
-    if (hits.length) found++;
+    if (hits.length) { found++; totalHits += hits.length; }
+    return hits;
   };
 
   // cache hits → record immediately (instant); the rest go to the fetch queue
   const toFetch: { name: string; key: string }[] = [];
+  const cachedHits: AccountHit[] = [];
   for (const it of items) {
-    if (cached.has(it.key)) { record(it, cached.get(it.key) as RawJob[]); done++; }
+    if (cached.has(it.key)) { cachedHits.push(...record(it, cached.get(it.key) as RawJob[])); done++; }
     else toFetch.push(it);
   }
-  if (done) onProgress?.({ index: done - 1, total, found });
+  if (done) onProgress?.({ checked: done, total, found, totalHits, newHits: cachedHits });
 
   // batch the cache misses and run the batches concurrently
   const batches: { name: string; key: string }[][] = [];
   for (let i = 0; i < toFetch.length; i += BATCH_SIZE) batches.push(toFetch.slice(i, i + BATCH_SIZE));
   const sem = new Semaphore(CONCURRENCY);
   await Promise.all(batches.map((batch) => sem.run(async () => {
+    if (control?.stopped) return; // cancelled before this batch started → skip it
     const searchState: Record<string, unknown> = { companyNames: batch.map((b) => b.name) };
     if (wp) searchState.workplaceTypes = wp;
     if (ct) searchState.commitmentTypes = ct;
     if (locations) searchState.locations = locations;
-    const jobs = await fetchBatchJobs(searchState, maxPages); // retries on a Cloudflare block
+    const jobs = await fetchBatchJobs(searchState, maxPages, () => !!control?.stopped); // retries on block; winds down on stop
+    const batchHits: AccountHit[] = [];
     for (const b of batch) {
       const cj = jobs.filter((j) => companyMatches(b.name, j.company)); // group this batch's jobs by company
       // Only cache when the batch returned data — an all-empty batch is likely a transient block,
       // and we must not poison the cache with false "not hiring" results.
       if (jobs.length > 0) dbSetAccountCache(b.key, cj);
-      record(b, cj);
+      batchHits.push(...record(b, cj));
     }
     done += batch.length;
-    onProgress?.({ index: done - 1, total, found });
+    onProgress?.({ checked: done, total, found, totalHits, newHits: batchHits });
   })));
 
   // assemble results in the original input order

@@ -28,12 +28,14 @@ export async function hiringCafeAdapter(cfg: SourceConfig): Promise<RawJob[]> {
 }
 
 /** Scrape hiring.cafe's structured ssrHits for a given searchState, on an already-open page.
- *  Shared by the adapter (serial) and the account-check (its own concurrency pool). */
-export async function scrapeHiringCafe(page: Page, searchState: Record<string, unknown>, maxPages: number): Promise<RawJob[]> {
+ *  Shared by the adapter (serial) and the account-check (its own concurrency pool).
+ *  shouldStop lets a caller (e.g. a cancelled account-check) wind down between pages. */
+export async function scrapeHiringCafe(page: Page, searchState: Record<string, unknown>, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
   const enc = encodeURIComponent(JSON.stringify(searchState));
   const hits: Hit[] = [];
   const seen = new Set<string>();
   for (let n = 0; n < maxPages; n++) {
+    if (n > 0 && shouldStop?.()) break; // cancelled mid-pagination → keep what we have
     const resp = await page.goto(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
     // Distinguish a Cloudflare block (retryable) from a genuinely-empty result (not retryable).
     if (n === 0 && looksBlocked(await page.content(), resp?.status())) throw new Error("hiringcafe-blocked");

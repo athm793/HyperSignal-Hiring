@@ -58,9 +58,30 @@ db.exec(`
     jobs_json TEXT NOT NULL,        -- that company's hiring.cafe jobs (RawJob[])
     fetched_at TEXT DEFAULT (datetime('now'))
   );
+  -- Saved account-check searches: each is named, persists its params + results, and the
+  -- results table is built incrementally as the run progresses (so it survives a tab close).
+  CREATE TABLE IF NOT EXISTS account_searches (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    params TEXT NOT NULL,                 -- JSON { companies:[], search:{}, maxPages }
+    status TEXT NOT NULL DEFAULT 'running', -- running | done | stopped | error
+    total INTEGER DEFAULT 0,              -- companies to check
+    checked INTEGER DEFAULT 0,            -- companies checked so far
+    found INTEGER DEFAULT 0,              -- companies with ≥1 matching opening
+    total_hits INTEGER DEFAULT 0,         -- matching openings found
+    hits TEXT DEFAULT '[]',               -- AccountHit[] (the export, grown as the run goes)
+    error TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_account_searches_created ON account_searches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
 `);
+
+// A 'running' row can only be live in memory; after a restart there's no run behind it, so any
+// row still marked running at boot is orphaned — mark it stopped (its partial results are kept).
+db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
 
 // Additive migration: matches.dismissed — soft-hide a match from the dashboard (reversible;
 // the raw job stays in the DB and other searches keep it). Added here, NOT in the CREATE above,
@@ -160,6 +181,72 @@ const upsertAccountCache = db.prepare(
 /** Cache a company's jobs (store [] for not-hiring so we don't re-query it). */
 export function dbSetAccountCache(key: string, jobs: unknown[]): void {
   upsertAccountCache.run(key, JSON.stringify(jobs ?? []));
+}
+
+// ---- Saved account-check searches (named, searchable, stoppable, exportable) ----
+export interface AccountSearchSummary {
+  id: string; name: string; status: string;
+  total: number; checked: number; found: number; totalHits: number;
+  createdAt: string; updatedAt: string;
+}
+export interface AccountSearchFull extends AccountSearchSummary {
+  params: { companies?: string[]; search?: Record<string, unknown>; maxPages?: number };
+  hits: unknown[];
+  error: string | null;
+}
+
+const insertAccountSearch = db.prepare(
+  "INSERT INTO account_searches (id, name, params, status, total) VALUES (?, ?, ?, 'running', ?)",
+);
+/** Create a saved search row (status 'running') the moment a check is kicked off. */
+export function dbCreateAccountSearch(id: string, name: string, params: unknown, total: number): void {
+  insertAccountSearch.run(id, name, JSON.stringify(params ?? {}), total);
+}
+
+const updateAccountProgress = db.prepare(
+  `UPDATE account_searches SET checked = ?, found = ?, total_hits = ?, hits = ?, updated_at = datetime('now') WHERE id = ?`,
+);
+/** Persist a progress snapshot mid-run (counters + the full results array so far). */
+export function dbAccountProgress(id: string, p: { checked: number; found: number; totalHits: number; hits: unknown[] }): void {
+  updateAccountProgress.run(p.checked, p.found, p.totalHits, JSON.stringify(p.hits ?? []), id);
+}
+
+const finishAccountSearch = db.prepare(
+  `UPDATE account_searches SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`,
+);
+/** Mark a search done/stopped/error (results were already persisted by dbAccountProgress). */
+export function dbFinishAccountSearch(id: string, status: string, error?: string | null): void {
+  finishAccountSearch.run(status, error ?? null, id);
+}
+
+/** List saved searches (newest first), optionally filtered by a name substring. No heavy payloads. */
+export function dbListAccountSearches(q?: string): AccountSearchSummary[] {
+  const base = `SELECT id, name, status, total, checked, found, total_hits AS totalHits,
+                created_at AS createdAt, updated_at AS updatedAt FROM account_searches`;
+  const rows = q
+    ? db.prepare(`${base} WHERE name LIKE ? ORDER BY created_at DESC`).all(`%${q}%`)
+    : db.prepare(`${base} ORDER BY created_at DESC`).all();
+  return rows as unknown as AccountSearchSummary[];
+}
+
+/** Full saved search incl. params + the results array (for the detail view + export). */
+export function dbGetAccountSearch(id: string): AccountSearchFull | null {
+  const r = db.prepare(
+    `SELECT id, name, params, status, total, checked, found, total_hits AS totalHits, hits, error,
+            created_at AS createdAt, updated_at AS updatedAt FROM account_searches WHERE id = ?`,
+  ).get(id) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  const safeJson = (s: unknown, fb: unknown) => { try { return JSON.parse(String(s)); } catch { return fb; } };
+  return {
+    id: r.id as string, name: r.name as string, status: r.status as string,
+    total: r.total as number, checked: r.checked as number, found: r.found as number,
+    totalHits: r.totalHits as number, createdAt: r.createdAt as string, updatedAt: r.updatedAt as string,
+    params: safeJson(r.params, {}), hits: safeJson(r.hits, []), error: (r.error as string) ?? null,
+  };
+}
+
+export function dbDeleteAccountSearch(id: string): void {
+  db.prepare("DELETE FROM account_searches WHERE id = ?").run(id);
 }
 
 /** How many jobs are older than `days` (by posted_at, falling back to seen_at). */

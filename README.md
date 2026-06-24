@@ -170,21 +170,29 @@ clicking during cooldown shows a warning and lets you override. New postings are
 delivered (realtime searches) right away; historical dupes are skipped. Scheduled crons and
 the manual Fetch use the **exact same adapters**, so the same pagination + filters apply to both.
 
-## Account check (CSV of company names → are they hiring?)
+## Account Check (CSV of company names → are they hiring?)
 
-The **Check accounts** action answers "which of my target accounts are hiring for this role?"
+The **Account Check** section answers "which of my target accounts are hiring for this role?"
+Every check is **saved, named, and searchable** — runs continue server-side (independent of the
+browser tab) and can be stopped, re-opened, and exported at any time.
 
-1. Upload a CSV of **company names** (one per line, or a `company` column).
-2. Set role keywords + filters (location, remote, posted-within).
-3. For each company we query a 40+-ATS aggregator's **company facet** (deterministic — the
+1. **+ New check** → name it, upload a CSV of **company names** (one per line, or a `company`
+   column), and set role keywords + filters (location, remote, posted-within).
+2. For each company we query a 40+-ATS aggregator's **company facet** (deterministic — the
    canonical employer entity, not a text search), then apply your filters with the same matcher
    the dashboard uses. A full-text fallback catches names that differ from the canonical
    (e.g. "Yum Brands" vs "Yum! Brands").
-4. Live progress, then a results table + **Download CSV** — each opening with the **matched
+3. The detail view shows the **search parameters**, a live progress bar, and a results table that
+   **builds row-by-row in real time** as the run progresses — each opening with the **matched
    company name** (so you can confirm the right employer), role, location, status, and apply URL.
+4. **Stop** anytime (queued companies skip; an in-flight batch winds down between pages — partial
+   results are kept), **Export CSV**, or **Delete**. The saved-search list is filterable by name
+   and shows each check's status + hiring counts.
 
 Deterministic on the matched entity; use the employer's listed name (loose variants may miss).
-The export's matched-name column makes any mismatch visible.
+The export's matched-name column makes any mismatch visible. Saved checks persist in the
+`account_searches` table (params + counters + the growing results); a `running` row left behind
+by a restart is automatically marked `stopped` on boot.
 
 ## How it works
 

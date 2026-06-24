@@ -3,12 +3,14 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs,
   dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbSweepClosed, dbStatusCounts,
+  dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
+  dbGetAccountSearch, dbDeleteAccountSearch,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { materializeSources } from "./materialize.ts";
-import { runAccountCheck } from "./accountCheck.ts";
+import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
 
@@ -243,46 +245,119 @@ export function startServer(port: number): void {
     }
   });
 
-  // ---- Account check: upload company names → are they hiring for this role? ----
-  const pendingChecks = new Map<string, { companies: string[]; search: SearchSpec; maxPages: number }>();
-  const ACCOUNT_CAP = Number(process.env.ACCOUNT_MAX ?? 10000); // batched+cached now, so a high ceiling is fine
-  app.post("/api/account-check/start", (req, res) => {
+  // ---- Account Check: saved, named, stoppable searches that build their export in real time ----
+  // Runs live server-side (independent of any open browser tab), persist progress to the DB, and
+  // fan out live updates to subscribed SSE clients. A run survives a tab close; reconnecting
+  // re-syncs from the DB snapshot then tails live events.
+  const ACCOUNT_CAP = Number(process.env.ACCOUNT_MAX ?? 10000); // batched+cached, so a high ceiling is fine
+  interface AcRun { control: { stopped: boolean }; hits: AccountHit[]; listeners: Set<(e: string, d: unknown) => void> }
+  const acRuns = new Map<string, AcRun>();
+
+  function startAccountRun(id: string, name: string, companies: string[], search: SearchSpec, maxPages: number) {
+    dbCreateAccountSearch(id, name, { companies, search, maxPages }, companies.length);
+    const run: AcRun = { control: { stopped: false }, hits: [], listeners: new Set() };
+    acRuns.set(id, run);
+    const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
+    (async () => {
+      try {
+        await runAccountCheck(companies, search, {
+          maxPages,
+          control: run.control,
+          onProgress: (p: AccountProgress) => {
+            run.hits.push(...p.newHits);
+            dbAccountProgress(id, { checked: p.checked, found: p.found, totalHits: p.totalHits, hits: run.hits });
+            broadcast("progress", p); // newHits delta + cumulative counters
+          },
+        });
+        const status = run.control.stopped ? "stopped" : "done";
+        dbFinishAccountSearch(id, status);
+        broadcast("done", { status });
+      } catch (e) {
+        dbFinishAccountSearch(id, "error", (e as Error).message);
+        broadcast("error", { message: (e as Error).message });
+      } finally {
+        acRuns.delete(id);
+      }
+    })();
+  }
+
+  // Create + start a saved search. Returns the new id; the run continues in the background.
+  app.post("/api/account/searches", (req, res) => {
     const all = Array.isArray(req.body?.companies)
       ? req.body.companies.map((s: unknown) => String(s).trim()).filter(Boolean)
       : [];
     const companies = all.slice(0, ACCOUNT_CAP);
     if (!companies.length) return res.status(400).json({ error: "No company names provided" });
     const search = (req.body?.search ?? { keywords: [] }) as SearchSpec;
-    // per-company facet queries only return THAT company's jobs and stop early when exhausted,
-    // so a generous ceiling just means "scan all of a company's openings".
     const maxPages = Math.max(1, Math.min(12, Number(req.body?.maxPages) || 8));
+    const name = String(req.body?.name ?? "").trim() || `Check — ${new Date().toLocaleString()}`;
     const id = randomUUID();
-    pendingChecks.set(id, { companies, search, maxPages });
-    setTimeout(() => pendingChecks.delete(id), 60 * 60 * 1000); // expire stale jobs after 1h
-    res.json({ id, count: companies.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });
+    startAccountRun(id, name, companies, search, maxPages);
+    res.json({ id, name, count: companies.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });
   });
-  app.get("/api/account-check/stream", async (req, res) => {
-    const id = String(req.query.id ?? "");
-    const job = pendingChecks.get(id);
+
+  // List saved searches (newest first); ?q= filters by name.
+  app.get("/api/account/searches", (req, res) => {
+    res.json({ items: dbListAccountSearches(req.query.q ? String(req.query.q) : undefined) });
+  });
+
+  // Full saved search: params (for "see the search params") + the results array + live state.
+  app.get("/api/account/searches/:id", (req, res) => {
+    const s = dbGetAccountSearch(req.params.id);
+    if (!s) return res.status(404).json({ error: "not found" });
+    res.json({ ...s, live: acRuns.has(req.params.id) });
+  });
+
+  // Stop a running search — in-flight batches finish, queued ones skip; partial results are kept.
+  app.post("/api/account/searches/:id/stop", (req, res) => {
+    const run = acRuns.get(req.params.id);
+    if (run) run.control.stopped = true;
+    res.json({ ok: true, stopping: !!run });
+  });
+
+  app.delete("/api/account/searches/:id", (req, res) => {
+    const run = acRuns.get(req.params.id);
+    if (run) run.control.stopped = true; // halt an in-flight run before removing its row
+    dbDeleteAccountSearch(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // Server-side CSV export of a saved search's results.
+  app.get("/api/account/searches/:id/export", (req, res) => {
+    const s = dbGetAccountSearch(req.params.id);
+    if (!s) return res.status(404).send("not found");
+    const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "ats", "url"];
+    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const rows = (s.hits as Record<string, unknown>[]).map((h) => cols.map((c) => cell(h[c])).join(","));
+    const csv = [cols.join(","), ...rows].join("\n");
+    const fname = (s.name || "account-check").replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") || "account-check";
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${fname}.csv"`);
+    res.send(csv);
+  });
+
+  // Live updates for a search. Sends a full snapshot first (re-sync), then tails progress events.
+  app.get("/api/account/searches/:id/stream", (req, res) => {
+    const id = req.params.id;
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
     const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    if (!job) { send("error", { message: "Check not found or expired — start again." }); return res.end(); }
-    pendingChecks.delete(id);
-    send("start", { total: job.companies.length });
-    try {
-      const results = await runAccountCheck(job.companies, job.search, job.maxPages,
-        (p) => send("progress", p));
-      const totalHits = results.reduce((a, r) => a + r.matched, 0);
-      const hiring = results.filter((r) => r.matched > 0).length;
-      send("done", { results, totalHits, hiring, companies: job.companies.length });
-    } catch (e) {
-      send("error", { message: (e as Error).message });
-    } finally {
-      res.end();
-    }
+
+    const s = dbGetAccountSearch(id);
+    if (!s) { send("error", { message: "Search not found." }); return res.end(); }
+    // Snapshot brings the client fully up to date (covers the gap before the listener attaches).
+    send("snapshot", { status: s.status, total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits, hits: s.hits });
+
+    const run = acRuns.get(id);
+    if (!run) { send("done", { status: s.status }); return res.end(); } // already finished
+    const listener = (event: string, data: unknown) => {
+      send(event, data);
+      if (event === "done" || event === "error") { run.listeners.delete(listener); res.end(); }
+    };
+    run.listeners.add(listener);
+    req.on("close", () => run.listeners.delete(listener));
   });
 
   // Send a sample payload to a webhook URL to verify it works.
