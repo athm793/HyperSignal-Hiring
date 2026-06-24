@@ -255,6 +255,8 @@
   table.ac td { padding: 8px 10px; border-bottom: 1px solid var(--line2); vertical-align: top; }
   table.ac tr.none td { color: var(--faint); }
   .ac-results { flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--line); border-radius: 11px; margin-top: 10px; }
+  .ac-preview { border: 1px solid var(--line); border-radius: 9px; margin-top: 10px; max-height: 230px; overflow-y: auto; }
+  .ac-preview table.ac td { color: var(--ink); }
 
   /* panel-head inline actions (Hide old / Restore) */
   .ph-actions { display: flex; align-items: center; gap: 12px; }
@@ -509,14 +511,29 @@
     <button class="x" id="acCloseX" title="Close">&times;</button>
   </header>
   <div class="body">
-    <div class="guide">Upload a CSV of <b>company names</b> (one per line, or a column named "company"). We check each one across 40+ job boards and applicant systems and report any openings that match your filters below. The export lists the <b>matched company name</b> so you can confirm the right employer. Tip: use the company's listed name (e.g. "Yum! Brands"); loose variants may miss.</div>
+    <div class="guide">Upload a CSV of your target accounts and pick the <b>company-name column</b> (preview shown). We check each one across 40+ job boards and applicant systems and report any openings that match your filters below. The export lists the <b>matched company name</b> so you can confirm the right employer. Tip: use the company's listed name (e.g. "Yum! Brands"); loose variants may miss.</div>
 
     <div class="sec">1 · Companies</div>
     <div class="field">
-      <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of company names — or paste below</div>
+      <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of companies</div>
       <input type="file" id="acFile" accept=".csv,text/csv,text/plain" style="display:none" />
-      <textarea id="acNames" rows="3" placeholder="Stripe&#10;Infobip&#10;Shopify" style="margin-top:8px"></textarea>
-      <span class="hint" id="acCount">0 companies</span>
+      <div id="acMapWrap" style="display:none; margin-top:10px">
+        <div class="grid2">
+          <div class="field" style="margin-bottom:0">
+            <label>Which column is the company name?</label>
+            <select id="acColumn"></select>
+          </div>
+          <div class="field" style="margin-bottom:0; display:flex; align-items:flex-end">
+            <label class="check"><input type="checkbox" id="acHeader" checked /> First row is a header</label>
+          </div>
+        </div>
+        <div class="ac-preview" id="acPreview"></div>
+      </div>
+      <textarea id="acNames" rows="3" placeholder="Stripe&#10;Infobip&#10;Shopify" style="display:none; margin-top:8px"></textarea>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px">
+        <span class="hint" id="acCount">No file selected</span>
+        <a class="src-add-link" id="acPasteToggle">or paste a list instead</a>
+      </div>
     </div>
 
     <div class="sec">2 · Role &amp; filters</div>
@@ -1036,26 +1053,88 @@ $("settingsSave").onclick = async () => {
   setTimeout(closeSettings, 500);
 };
 // ---- Account check (upload company names → are they hiring?) ----
-let acCompanies = [], acHits = [];
+let acCompanies = [], acHits = [], acRows = null, acMode = "none";
 const acNorm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const acMsg = (t, err) => { const m = $("acMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
-function acParseNames(text) {
-  const out = text.split(/\r?\n/).map((l) => l.split(",")[0].trim()).filter(Boolean);
-  if (out.length && /^(company|companies|name|account|employer)s?$/i.test(out[0])) out.shift(); // drop header
-  return [...new Set(out)];
+
+// RFC-4180-ish CSV parser (handles quoted fields, embedded commas/newlines).
+function acParseCSV(text) {
+  const rows = []; let row = [], field = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; } else field += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(field); field = ""; }
+    else if (c === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
+    else if (c !== "\r") field += c;
+  }
+  if (field.length || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim() !== "")); // drop blank rows
+}
+const acParseNames = (text) => [...new Set(text.split(/\r?\n/).map((l) => l.split(",")[0].trim()).filter(Boolean))];
+const acHeaderish = (cell) => /^(compan(y|ies)|name|employer|account|organi[sz]ation|org|business|domain|website)s?$/i.test((cell || "").trim());
+function acDetectHeader(rows) { return rows.length > 1 && rows[0].some(acHeaderish); }
+function acColumns() {
+  if (!acRows || !acRows.length) return [];
+  const n = Math.max(...acRows.map((r) => r.length));
+  const useHeader = $("acHeader").checked;
+  return Array.from({ length: n }, (_, i) => (useHeader && acRows[0][i]?.trim()) ? acRows[0][i].trim() : `Column ${i + 1}`);
+}
+function acBestColumn(cols) {
+  let i = cols.findIndex((c) => /^compan|employer|^account|organi[sz]ation|^business/i.test(c));
+  if (i < 0) i = cols.findIndex((c) => /name/i.test(c));
+  return i < 0 ? 0 : i;
+}
+function acColumnValues() {
+  if (!acRows) return [];
+  const idx = Number($("acColumn").value) || 0;
+  const data = $("acHeader").checked ? acRows.slice(1) : acRows;
+  return [...new Set(data.map((r) => (r[idx] || "").trim()).filter(Boolean))];
+}
+function acRenderMap(resetCol) {
+  if (!acRows) { $("acMapWrap").style.display = "none"; return; }
+  $("acMapWrap").style.display = "block";
+  const cols = acColumns();
+  const keep = resetCol ? acBestColumn(cols) : Math.min(Number($("acColumn").value) || 0, cols.length - 1);
+  $("acColumn").innerHTML = cols.map((c, i) => `<option value="${i}">${esc(c)}</option>`).join("");
+  $("acColumn").value = String(keep);
+  acRenderPreview();
+}
+function acRenderPreview() {
+  const vals = acColumnValues();
+  const rows = vals.slice(0, 10).map((v) => `<tr><td>${esc(v)}</td></tr>`).join("") || `<tr class="none"><td>(no values in this column)</td></tr>`;
+  $("acPreview").innerHTML = `<table class="ac"><thead><tr><th>Preview — first ${Math.min(10, vals.length)} of ${vals.length}</th></tr></thead><tbody>${rows}</tbody></table>`;
+  acUpdateCount();
 }
 function acUpdateCount() {
-  acCompanies = acParseNames($("acNames").value);
-  $("acCount").textContent = `${acCompanies.length} compan${acCompanies.length === 1 ? "y" : "ies"}`;
+  acCompanies = acMode === "paste" ? acParseNames($("acNames").value) : acColumnValues();
+  $("acCount").textContent = `${acCompanies.length} compan${acCompanies.length === 1 ? "y" : "ies"} selected`;
 }
-$("acNames").oninput = acUpdateCount;
 $("acDrop").onclick = () => $("acFile").click();
 $("acFile").onchange = async () => {
   const f = $("acFile").files[0]; if (!f) return;
-  $("acNames").value = acParseNames(await f.text()).join("\n");
-  acUpdateCount();
+  acRows = acParseCSV(await f.text()); acMode = "file";
+  $("acNames").style.display = "none";
+  $("acDrop").innerHTML = `📄 <b>${esc(f.name)}</b> — ${acRows.length} row${acRows.length === 1 ? "" : "s"} · click to replace`;
+  $("acHeader").checked = acDetectHeader(acRows);
+  acRenderMap(true);
 };
-const openAc = () => { acUpdateCount(); $("acBg").classList.add("open"); $("acDrawer").classList.add("open"); };
+$("acColumn").onchange = acRenderPreview;
+$("acHeader").onchange = () => acRenderMap(false);
+$("acNames").oninput = acUpdateCount;
+$("acPasteToggle").onclick = () => {
+  if (acMode === "paste") { // toggle back to upload
+    acMode = "none"; $("acNames").style.display = "none"; $("acPasteToggle").textContent = "or paste a list instead";
+    if (acRows) acRenderMap(false); else $("acCount").textContent = "No file selected";
+  } else {
+    acMode = "paste"; acRows = null; $("acMapWrap").style.display = "none";
+    $("acNames").style.display = "block"; $("acNames").focus();
+    $("acDrop").innerHTML = "Click to upload a <b>.csv</b> of companies";
+    $("acPasteToggle").textContent = "use a CSV upload instead";
+    acUpdateCount();
+  }
+};
+const openAc = () => { $("acBg").classList.add("open"); $("acDrawer").classList.add("open"); };
 const closeAc = () => { $("acBg").classList.remove("open"); $("acDrawer").classList.remove("open"); };
 $("acBtn").onclick = openAc;
 $("acCloseX").onclick = closeAc; $("acCancel").onclick = closeAc; $("acBg").onclick = closeAc;
