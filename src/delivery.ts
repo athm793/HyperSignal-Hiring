@@ -1,4 +1,5 @@
-import { getUndelivered, markMatchDelivered } from "./db.ts";
+import { randomUUID } from "node:crypto";
+import { getUndelivered, markMatchDelivered, dbGetSettings } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
 /** True when a client should be delivered the moment new matches land (default). */
@@ -6,7 +7,24 @@ export function isRealtime(client: ClientConfig): boolean {
   return (client.delivery?.mode ?? "realtime") === "realtime";
 }
 
-/** POST any undelivered matches for a client to its webhook, then mark delivered. */
+/** Shape one DB row into a webhook signal. `first_seen_at` is always present (reliable
+ *  timestamp) since `posted_at` can be null for some sources (Craigslist, SimplyHired). */
+function toSignal(r: Record<string, unknown>) {
+  return {
+    id: r.id, company: r.company, title: r.title,
+    location: r.location, state: r.state, remote: !!r.remote,
+    source: r.source, url: r.url,
+    posted_at: r.posted_at ?? null,   // when the employer posted it (may be null)
+    first_seen_at: r.seen_at ?? null, // when we first ingested it (always set) — use as fallback
+    match_reason: r.matchReason,
+  };
+}
+
+/**
+ * POST undelivered matches for a client to its webhook, in batches so a backlog never fires
+ * one giant payload. Each batch carries headers identifying the event/client/batch, and is
+ * only marked delivered on a 2xx. On any failure we stop and leave the rest for next cycle.
+ */
 export async function deliver(client: ClientConfig): Promise<number> {
   const webhook = client.delivery?.webhook_url?.trim();
   const rows = getUndelivered(client.name);
@@ -18,24 +36,46 @@ export async function deliver(client: ClientConfig): Promise<number> {
     return 0;
   }
 
-  const signals = rows.map((r) => ({
-    id: r.id, company: r.company, title: r.title,
-    location: r.location, state: r.state, remote: !!r.remote,
-    source: r.source, url: r.url, posted_at: r.posted_at,
-    match_reason: r.matchReason,
-  }));
+  const { webhookBatchSize } = dbGetSettings();
+  const size = webhookBatchSize > 0 ? webhookBatchSize : rows.length;
+  const batches: (typeof rows)[] = [];
+  for (let i = 0; i < rows.length; i += size) batches.push(rows.slice(i, i + size));
+  const deliveryId = randomUUID();
+  let sent = 0;
 
-  try {
-    const res = await fetch(webhook, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client: client.name, count: signals.length, signals }),
-    });
-    if (!res.ok) { console.warn(`[deliver:${client.name}] webhook HTTP ${res.status} — leaving undelivered for retry`); return 0; }
-    for (const r of rows) markMatchDelivered(Number(r.match_id));
-    return signals.length;
-  } catch (e) {
-    console.warn(`[deliver:${client.name}] webhook error: ${(e as Error).message} — will retry next cycle`);
-    return 0;
+  for (let b = 0; b < batches.length; b++) {
+    const batch = batches[b]!;
+    const signals = batch.map(toSignal);
+    try {
+      const res = await fetch(webhook, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "HyperSignal-Hiring/1.0",
+          "X-HyperSignal-Event": "matches.new",
+          "X-HyperSignal-Client": client.name,
+          "X-HyperSignal-Delivery": deliveryId,
+          "X-HyperSignal-Batch": `${b + 1}/${batches.length}`,
+          "X-HyperSignal-Count": String(signals.length),
+        },
+        body: JSON.stringify({
+          event: "matches.new",
+          client: client.name,
+          delivery_id: deliveryId,
+          batch: { index: b + 1, total: batches.length, size },
+          count: signals.length,        // signals in THIS batch
+          total_count: rows.length,     // signals across the whole delivery
+          signals,
+        }),
+      });
+      if (!res.ok) { console.warn(`[deliver:${client.name}] webhook HTTP ${res.status} on batch ${b + 1}/${batches.length} — stopping, ${rows.length - sent} left for retry`); break; }
+      for (const r of batch) markMatchDelivered(Number(r.match_id));
+      sent += signals.length;
+      if (b < batches.length - 1) await new Promise((r) => setTimeout(r, 400)); // pace batches so we don't flood the receiver
+    } catch (e) {
+      console.warn(`[deliver:${client.name}] webhook error on batch ${b + 1}: ${(e as Error).message} — will retry next cycle`);
+      break;
+    }
   }
+  return sent;
 }

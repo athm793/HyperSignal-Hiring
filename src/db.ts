@@ -48,6 +48,10 @@ db.exec(`
     config TEXT NOT NULL,
     updated_at TEXT DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
 `);
@@ -74,6 +78,53 @@ export function dbDeleteClient(name: string): void {
   db.prepare("DELETE FROM clients WHERE name = ?").run(name);
   db.prepare("DELETE FROM matches WHERE client = ?").run(name);
   db.prepare("DELETE FROM company_rollup WHERE client = ?").run(name);
+}
+// ---- App settings (key/value) + job retention ----
+export interface AppSettings {
+  retentionMode: "off" | "hide" | "delete"; // off = keep+show all; hide = filter old from dashboard; delete = purge old
+  retentionDays: number;                      // jobs older than this are hidden/deleted (by posted_at, else seen_at)
+  webhookBatchSize: number;                   // max signals per webhook POST (0 = unlimited)
+}
+export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100 };
+
+export function dbGetSettings(): AppSettings {
+  const rows = db.prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    retentionMode: (map.get("retentionMode") as AppSettings["retentionMode"]) || DEFAULT_SETTINGS.retentionMode,
+    retentionDays: Number(map.get("retentionDays") ?? DEFAULT_SETTINGS.retentionDays),
+    webhookBatchSize: Number(map.get("webhookBatchSize") ?? DEFAULT_SETTINGS.webhookBatchSize),
+  };
+}
+const setSetting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+export function dbSaveSettings(s: AppSettings): void {
+  setSetting.run("retentionMode", String(s.retentionMode));
+  setSetting.run("retentionDays", String(s.retentionDays));
+  setSetting.run("webhookBatchSize", String(s.webhookBatchSize));
+}
+
+/** How many jobs are older than `days` (by posted_at, falling back to seen_at). */
+export function dbCountOldJobs(days: number): number {
+  const row = db.prepare(
+    "SELECT COUNT(*) c FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)",
+  ).get(`-${days} days`) as { c: number };
+  return row.c;
+}
+/** Hard-delete jobs older than `days` and their matches. Returns deleted job count. */
+export function dbPurgeOldJobs(days: number): number {
+  const cutoff = `-${days} days`;
+  db.prepare(
+    "DELETE FROM matches WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
+  ).run(cutoff);
+  const res = db.prepare("DELETE FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)").run(cutoff);
+  return Number(res.changes);
+}
+
+/** Purge matches + rollups whose client no longer exists (self-heal after deletes/races). */
+export function dbPurgeOrphans(): number {
+  const m = db.prepare("DELETE FROM matches WHERE client NOT IN (SELECT name FROM clients)").run();
+  db.prepare("DELETE FROM company_rollup WHERE client NOT IN (SELECT name FROM clients)").run();
+  return Number(m.changes);
 }
 /** Rename a client across config + matches + rollups (keeps its history). */
 export function dbRenameClient(oldName: string, newName: string, configJson: string): void {
@@ -157,6 +208,7 @@ export function refreshCompanyRollup(client: string): void {
 export interface MatchFilter {
   client?: string; source?: string; state?: string; remote?: boolean;
   sinceHours?: number; postedWithinDays?: number; q?: string; limit?: number; offset?: number;
+  hideOlderThanDays?: number; // retention "hide" mode: drop jobs older than this (posted_at, else seen_at)
 }
 
 function buildWhere(opts: MatchFilter): { clause: string; params: (string | number | bigint | null)[] } {
@@ -174,6 +226,7 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   if (opts.remote !== undefined) { where.push("j.remote = ?"); params.push(opts.remote ? 1 : 0); }
   if (opts.sinceHours) { where.push("m.created_at >= datetime('now', ?)"); params.push(`-${opts.sinceHours} hours`); }
   if (opts.postedWithinDays) { where.push("(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))"); params.push(`-${opts.postedWithinDays} days`); }
+  if (opts.hideOlderThanDays) { where.push("COALESCE(j.posted_at, j.seen_at) >= datetime('now', ?)"); params.push(`-${opts.hideOlderThanDays} days`); }
   if (opts.q) { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
   return { clause: where.length ? "WHERE " + where.join(" AND ") : "", params };
 }

@@ -1,7 +1,7 @@
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { db, queryMatches, countMatches, type MatchFilter } from "./db.ts";
+import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs, DEFAULT_SETTINGS, type MatchFilter, type AppSettings } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -24,6 +24,7 @@ export function startServer(port: number): void {
     const q = req.query;
     const limit = q.limit ? Math.min(Number(q.limit), 200) : 25;
     const offset = q.offset ? Math.max(Number(q.offset), 0) : 0;
+    const settings = dbGetSettings();
     const filter: MatchFilter = {
       client: q.client ? String(q.client) : undefined,
       source: q.source ? String(q.source) : undefined,
@@ -31,6 +32,8 @@ export function startServer(port: number): void {
       remote: q.remote === "1" ? true : q.remote === "0" ? false : undefined,
       sinceHours: q.sinceHours ? Number(q.sinceHours) : undefined,
       postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
+      // retention "hide" mode quietly drops jobs older than the cutoff from the dashboard
+      hideOlderThanDays: settings.retentionMode === "hide" ? settings.retentionDays : undefined,
       q: q.q ? String(q.q) : undefined,
     };
     res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
@@ -74,6 +77,34 @@ export function startServer(port: number): void {
       deliverySchedule: c.delivery?.schedule ?? null,
       matches: cmap.get(c.name) ?? 0,
     })));
+  });
+
+  // ---- App settings (job retention + webhook batching) ----
+  app.get("/api/settings", (_req, res) => {
+    const s = dbGetSettings();
+    res.json({ ...s, oldJobCount: dbCountOldJobs(s.retentionDays) });
+  });
+  app.put("/api/settings", (req, res) => {
+    const b = req.body ?? {};
+    const mode = ["off", "hide", "delete"].includes(b.retentionMode) ? b.retentionMode : DEFAULT_SETTINGS.retentionMode;
+    const days = Math.max(1, Math.min(3650, Number(b.retentionDays) || DEFAULT_SETTINGS.retentionDays));
+    const batch = Math.max(0, Math.min(10000, Number(b.webhookBatchSize) ?? DEFAULT_SETTINGS.webhookBatchSize));
+    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch };
+    dbSaveSettings(next);
+    res.json({ ok: true, ...next, oldJobCount: dbCountOldJobs(days) });
+  });
+  // Live count of jobs older than ?days (for the settings preview, before saving).
+  app.get("/api/jobs/old-count", (req, res) => {
+    const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
+    res.json({ days, count: dbCountOldJobs(days) });
+  });
+  // Manual one-off purge of jobs older than ?days (defaults to the configured retentionDays).
+  app.post("/api/jobs/purge-old", (req, res) => {
+    const s = dbGetSettings();
+    const days = Math.max(1, Number(req.query.days) || s.retentionDays);
+    const removed = dbPurgeOldJobs(days);
+    reload({ backfill: false });
+    res.json({ ok: true, removed, days });
   });
 
   // Full editable config for one client (stored form, pre env-interpolation).
@@ -156,12 +187,28 @@ export function startServer(port: number): void {
     const url = String(req.body?.url ?? "").trim();
     if (!/^https?:\/\//.test(url)) return res.status(400).json({ error: "Provide a valid http(s) URL" });
     try {
+      const client = req.body?.client ?? "test";
       const r = await fetch(url, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client: req.body?.client ?? "test", count: 1, test: true, signals: [{
-          id: "test", company: "Acme Co", title: "Customer Support Specialist", location: "Austin, TX",
-          state: "TX", remote: false, source: "test", url: "https://example.com/job", match_reason: "test payload",
-        }] }),
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "HyperSignal-Hiring/1.0",
+          "X-HyperSignal-Event": "matches.new",
+          "X-HyperSignal-Client": String(client),
+          "X-HyperSignal-Delivery": "test-delivery",
+          "X-HyperSignal-Batch": "1/1",
+          "X-HyperSignal-Count": "1",
+        },
+        body: JSON.stringify({
+          event: "matches.new", client, delivery_id: "test-delivery", test: true,
+          batch: { index: 1, total: 1, size: 1 }, count: 1, total_count: 1,
+          signals: [{
+            id: "test", company: "Acme Co", title: "Customer Support Specialist", location: "Austin, TX",
+            state: "TX", remote: false, source: "test", url: "https://example.com/job",
+            posted_at: new Date(Date.now() - 86400e3).toISOString(), first_seen_at: new Date().toISOString(),
+            match_reason: "test payload",
+          }],
+        }),
       });
       res.json({ ok: r.ok, status: r.status });
     } catch (e) {

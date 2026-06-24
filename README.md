@@ -1,9 +1,9 @@
 # HyperSignal-Hiring
 
-Local, multi-client **hiring-signal radar**. Polls open RSS feeds, truly public
-(keyless) job APIs, and Craigslist HTML; matches every new posting against each
-client's ICP filters; surfaces matches on a local dashboard and POSTs them to
-per-client webhooks.
+**Find hiring signals for free.** Local, multi-tenant **hiring-signal radar**. Polls open
+RSS feeds, truly public (keyless) job APIs, Craigslist HTML, and browser-scraped boards;
+matches every new posting against each search's standardized filters; surfaces matches on a
+local dashboard and POSTs them to per-search webhooks. No logins, no API keys, no proxies.
 
 Built for signals like Hiring4Less's: a US business posting a fresh listing for an
 **outsourceable role** (customer support, data entry, VA, bookkeeping, receptionist…)
@@ -79,58 +79,70 @@ npm run probe     # re-probe every candidate source live
 Dashboard: http://localhost:4000 — filter matches by client / source / state /
 remote / recency, search, and see top hiring companies by velocity.
 
-## Configure a client
+## Configure a search
 
-Everything for a client lives in `clients/<name>.yaml` (see `clients/_example.yaml`):
+You fill in **one standardized search** (built for a non-technical user — no JSON, no
+per-source setup). It's mapped automatically onto every source you tick, and the matcher
+applies the same filters uniformly on top. A "search" is a tenant — the same posting can
+match several searches, each with its own filters and webhook.
 
-| What | Where in the YAML |
-|---|---|
-| **Which keywords are searched/pulled** | `sources:` — Craigslist `queries:`, Muse `category:`, ATS `boards:`, RSS `urls:` |
-| **Which postings are kept** | `filters.include_keywords` / `filters.exclude_keywords` |
-| **Geo / remote scope** | `filters.geos` (`country`, `states`, `cities`) / `filters.remote_only` |
-| **Company-velocity thresholds** | `company_signals.min_open_roles`, `flag_repeat_postings` |
-| **Where matches are sent** | `delivery.webhook_url` (per client) |
+| Field | What it does | Mapped onto |
+|---|---|---|
+| **Job titles / keywords** | one per line — searched natively *and* used as the match filter | every source's query |
+| **Match keywords in** | title only, or title + company + location | matcher |
+| **Require** | any keyword (default) or all keywords | matcher |
+| **Job function** | Customer service, Admin, Accounting, Sales, … | Craigslist category, Muse category |
+| **Experience level** | entry / mid / senior | Muse level + a title heuristic on every source |
+| **Location** | "Houston, TX" / blank = anywhere | Craigslist cities, SimplyHired/hiring.cafe location |
+| **Remote** | any / remote / hybrid / on-site | hiring.cafe workplace + matcher |
+| **Job type** | Full/Part/Contract/Intern/Temp | Craigslist employment type, hiring.cafe commitment |
+| **Posted within** | any / 1 / 3 / 7 / 14 / 30 days | freshness filter (keeps undated jobs) |
+| **Search depth** | All pages (default) / Balanced / Fast | per-keyword page ceiling (see below) |
+| **Exclude words / companies** | drop postings containing these | matcher |
+| **Notify me** | webhook URL — blank = dashboard only | `delivery.webhook_url` |
 
-**Two ways to configure** — they stay in sync:
-- **Dashboard editor** (no restart): **+ New client** / **Edit** opens a slide-over to set
-  keywords, geo, sources (JSON), and the webhook. Saving validates, hot-reloads the
-  scheduler, and writes the YAML back as a backup.
-- **YAML files** — edit `clients/*.yaml` directly and restart.
+**Search depth & multi-keyword:** every keyword is searched on every source with its own
+full pagination — no keyword cap. `searchDepth` only sets the per-keyword page ceiling
+(All pages exhausts each query; adapters stop early when a query runs out, so a narrow
+keyword ends after a few pages). 15+ keywords are fine.
+
+**Two ways to configure, kept in sync:**
+- **Dashboard editor** (no restart): **+ New search** / **Edit** opens a slide-over with the
+  fields above. Saving validates, hot-reloads the scheduler, and writes a YAML backup.
+- **YAML files** — edit `clients/*.yaml` directly and restart. Legacy per-source configs are
+  auto-migrated to the standardized shape on read.
 
 Config is stored in SQLite (`clients` table) as the runtime source of truth; YAML files
-seed new clients on first boot and serve as human-readable backups. Add a client = new
-file *or* the New-client button. The same posting can match several clients (multi-tenant).
-On start (and on every save) **backfill** re-matches the existing job pool against each
-client — so a new client populates immediately, and those historical matches are marked
-delivered so they don't flood a freshly-set webhook.
+seed new searches on first boot and serve as backups. On start and on every save,
+**backfill** re-matches the existing job pool against each search (so a new search populates
+immediately, with historical matches marked delivered so they don't flood a fresh webhook).
+Deleting a search removes it and its matches; a **self-healing purge on every reload** drops
+any matches whose search no longer exists, so a deleted search never lingers in the dashboard.
 `${ENV_VAR}` is interpolated in config strings (webhook secrets, scrape unblocker URL).
-
-### Per-source filters (editor sidebar)
-
-The editor renders a **structured card per source** with that source's native filters —
-no JSON required (an "advanced JSON" fallback is still there). Examples:
-
-| Source | Native filters exposed |
-|---|---|
-| Craigslist | cities, queries, category/subcategory, employment type, ZIP + radius, max pages |
-| SimplyHired | query, location, **posted-within (1–30 days)**, max pages |
-| hiring.cafe | query, **workplace (Remote/Hybrid/Onsite)**, **job type (Full/Part/Contract/Intern/Temp)**, max pages |
-| The Muse | locations, categories, levels, companies, max pages |
-| Remotive | search, category, limit | Himalayas | search, category, per-page, pages |
-| ATS | per-company boards (provider + token) | Hacker News | query, max pages |
-
-These are applied at the *source* (so you pull a tighter set), then the client-level
-include/exclude/geo/remote filters apply on top. **Scheduled crons and the manual Fetch use
-the exact same adapters**, so deep pagination + native filters apply to both.
 
 ### Webhook delivery
 
-Per client, in `delivery`:
+Per search, in `delivery`:
 - `webhook_url` — Slack / Zapier / LGM / Sendkit / anything. Blank = dashboard-only.
-- `mode: realtime` (default) — fires the moment a poll finds new matches for the client.
+- `mode: realtime` (default) — fires the moment a poll finds new matches for the search.
 - `mode: scheduled` + `schedule: "0 9 * * *"` — batches matches and POSTs a digest on the cron.
 
-The editor's **Test** button sends a sample payload so you can confirm the endpoint works.
+Deliveries are **batched** so a backlog never lands as one giant request: at most
+`webhookBatchSize` signals per POST (set in **Settings**, default 100; `0` = unlimited).
+Each request carries identifying headers and is only marked delivered on a `2xx` — a failed
+batch stops delivery and retries next cycle, so you never get duplicates. Only *new* matches
+fire; historical/backfilled jobs never do.
+
+```
+X-HyperSignal-Event: matches.new
+X-HyperSignal-Client: <search name>
+X-HyperSignal-Delivery: <uuid, shared across a delivery's batches>
+X-HyperSignal-Batch: 2/5
+X-HyperSignal-Count: <signals in this batch>
+```
+
+The editor's **Test** button sends a sample payload (with the same headers) so you can
+confirm the endpoint works.
 
 ## Dashboard views
 
@@ -144,44 +156,79 @@ pick any combination), plus state / recency and full-text search.
 
 ### Fetch New Jobs (on-demand)
 
-Each client view has a **Fetch New Jobs** button that runs all of that client's sources
+Each search view has a **Fetch New Jobs** button that runs all of that search's sources
 immediately with a **live progress bar** (Server-Sent Events — per-source counts stream in
-without a refresh). It has a **5-minute cooldown** per client; clicking during cooldown shows
-a warning and lets you override. New postings are matched and delivered (realtime clients)
-right away; historical dupes are skipped.
+without a refresh). It scrapes every keyword across all pages (per the search's depth), so it
+can take a few minutes. A **5-minute cooldown** per search guards against hammering sites;
+clicking during cooldown shows a warning and lets you override. New postings are matched and
+delivered (realtime searches) right away; historical dupes are skipped. Scheduled crons and
+the manual Fetch use the **exact same adapters**, so the same pagination + filters apply to both.
 
 ## How it works
 
 ```
-clients/*.yaml → adapters (rss | publicApi | craigslist | scrape)
+one standardized search → materialize onto each source → adapters
+  (rss | publicApi | craigslist | browser: simplyhired/hiringcafe/refereeai)
   → normalize → raw_jobs (SQLite, dedup by source+external_id)
-  → matcher (per client: include/exclude/geo/remote → match_reason)
-  → matches (dedup by job+client) → dashboard + per-client webhook
+  → matcher (exclude words/companies · keyword any/all · match-in · seniority ·
+             remote · date-posted → match_reason)
+  → matches (dedup by job+client) → dashboard + per-search webhook (batched)
 ```
 
 - **Storage:** `node:sqlite` (built into Node ≥22.5 — no native build). DB lives in
   `data/signals.db`; access is isolated in `src/db.ts` (swap point for Postgres/Neon).
-- **Scheduling:** `node-cron`, one job per (client, source), each on its own interval.
+- **Scheduling:** `node-cron`, one job per search (default hourly) running all its sources,
+  plus a daily 3am retention-purge job.
 - **Dedup:** `raw_jobs UNIQUE(source, external_id)` and `matches UNIQUE(job_id, client)`.
 
 ## Webhook payload
 
 ```json
-{ "client": "hire4less", "count": 12, "signals": [
-  { "id": "...", "company": null, "title": "Bilingual Receptionist",
-    "location": "Houston", "state": "TX", "remote": false,
-    "source": "craigslist:houston", "url": "https://...", "posted_at": null,
-    "match_reason": "kw:\"receptionist\" · geo:TX · src:craigslist" }
-]}
+{
+  "event": "matches.new",
+  "client": "hire4less",
+  "delivery_id": "1f9c…",
+  "batch": { "index": 1, "total": 1, "size": 100 },
+  "count": 12,
+  "total_count": 12,
+  "signals": [
+    { "id": "...", "company": null, "title": "Bilingual Receptionist",
+      "location": "Houston", "state": "TX", "remote": false,
+      "source": "craigslist:houston", "url": "https://...",
+      "posted_at": null, "first_seen_at": "2026-06-24T09:55:33.712Z",
+      "match_reason": "kw:\"receptionist\" · geo:TX · src:craigslist" }
+  ]
+}
 ```
+
+`count` is signals in this batch; `total_count` is the whole delivery. `posted_at` can be
+null (some sources don't expose it), so each signal also carries **`first_seen_at`** — when
+we first ingested it — as a reliable fallback timestamp.
 
 Point `delivery.webhook_url` at a Slack incoming webhook, an LGM/Sendkit inbox
 webhook, or Zapier/Make — no code change.
+
+## Settings: job retention & webhook batching
+
+The **⚙ Settings** drawer (and `GET/PUT /api/settings`) holds app-wide options:
+
+- **When a job gets old…** — `Keep all` (default), `Hide it` (filtered off the dashboard but
+  kept in the DB; reversible), or `Delete it` (permanently removed — a cleanup runs daily at
+  3am, plus a **Delete old jobs now** button). "Old" is measured from `posted_at`, falling
+  back to when we first saw it.
+- **Consider a job old after** N days — with a live count of how many jobs that affects.
+- **Max jobs per webhook POST** — the batch size above.
+
+The dashboard also opens with a dismissible **How it works** guide, and key controls carry
+inline tooltips — so it's clear what every action does before you take it.
 
 ## Known limits (v1)
 
 - **Company-velocity signal needs company names**, which Craigslist/RSS list views
   don't include — it's populated mainly by ATS sources. Add `ats` boards (or fetch
   Craigslist detail pages) to enrich it.
+- **Posted dates:** every source provides them except **Craigslist** (its static search
+  list omits the date — only the posting's detail page has it) and occasionally
+  **SimplyHired** (parsed from the card's date chip when present). Missing dates show as "—".
 - **Indeed/LinkedIn/ZipRecruiter** stay off until a paid unblocker is configured.
 - HN Algolia OR-queries are weak (Algolia treats the query as text); low yield.

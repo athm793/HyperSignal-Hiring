@@ -9,6 +9,30 @@ import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://www.simplyhired.com";
 
+// SimplyHired shows the post age as a small chip ("14d", "3 hours ago", "Today", "30+ days").
+// It often renders outside the text we capture, so we read a <time datetime> when present and
+// otherwise pick the one card line that is ONLY a date token (so "8 hour shift" can't be misread).
+const REL = /^(\d+)\s*\+?\s*(year|yr|month|mo|week|wk|day|d|hour|hr|h|minute|min|m)s?(?:\s+ago)?$/i;
+const NOWISH = /^(just posted|just now|today|posted today|new|moments? ago)$/i;
+function unitMs(u: string): number {
+  const map: Record<string, number> = {
+    year: 31536e6, yr: 31536e6, month: 2592e6, mo: 2592e6, week: 6048e5, wk: 6048e5,
+    day: 864e5, d: 864e5, hour: 36e5, hr: 36e5, h: 36e5, minute: 6e4, min: 6e4, m: 6e4,
+  };
+  return map[u.toLowerCase()] ?? 0;
+}
+/** Parse SimplyHired's relative date chip → ISO. Best-effort; null when no usable token. */
+export function parsePosted(dateAttr: string, lines: string[]): string | null {
+  if (dateAttr) { const t = Date.parse(dateAttr); if (!isNaN(t)) return new Date(t).toISOString(); }
+  const cand = lines.map((l) => l.trim()).find((l) => NOWISH.test(l) || REL.test(l));
+  if (!cand) return null;
+  if (NOWISH.test(cand)) return new Date().toISOString();
+  const m = cand.match(REL);
+  if (!m) return null;
+  const ms = unitMs(m[2]!);
+  return ms ? new Date(Date.now() - Number(m[1]) * ms).toISOString() : null;
+}
+
 /** type: simplyhired — { query, location?, maxPages?, enabled? } */
 export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (cfg.enabled === false) return [];
@@ -33,19 +57,21 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
 
       // SimplyHired paginates via numbered links: a[data-testid="paginationBlock{N}"].
       const { cards, next } = await page.evaluate((nextPage) => {
-        const cards: { href: string; lines: string[] }[] = [];
+        const cards: { href: string; lines: string[]; dateAttr: string }[] = [];
         for (const el of Array.from(document.querySelectorAll("[data-testid=searchSerpJob]"))) {
           const a = el.querySelector('a[href*="/job/"]');
           const href = a?.getAttribute("href");
           if (!href) continue;
-          cards.push({ href, lines: ((el as HTMLElement).innerText || "").split("\n").map((s) => s.trim()).filter(Boolean) });
+          const timeEl = el.querySelector("time[datetime], [datetime]");
+          const dateAttr = timeEl?.getAttribute("datetime") || "";
+          cards.push({ href, lines: ((el as HTMLElement).innerText || "").split("\n").map((s) => s.trim()).filter(Boolean), dateAttr });
         }
         const nextEl = document.querySelector(`a[data-testid="paginationBlock${nextPage}"]`) || document.querySelector('a[rel="next"], a[aria-label="Next"]');
         return { cards, next: nextEl?.getAttribute("href") || null };
       }, pageN + 1);
       console.log(`[simplyhired]   page ${pageN}: ${cards.length} cards`);
 
-      for (const { href, lines } of cards) {
+      for (const { href, lines, dateAttr } of cards) {
         if (seen.has(href)) continue;
         seen.add(href);
         const coLine = lines[1] || "";
@@ -60,8 +86,8 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
           location: loc || null,
           url: href.startsWith("http") ? href : BASE + href,
           remote: /\bremote\b|work from home/i.test(lines.join(" ")),
-          postedAt: null,
-          raw: { href, lines },
+          postedAt: parsePosted(dateAttr, lines),
+          raw: { href, lines, dateAttr },
         }));
       }
 

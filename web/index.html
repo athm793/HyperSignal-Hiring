@@ -215,6 +215,30 @@
   .roster .rnote { display: block; color: var(--faint); font-size: 11px; font-weight: 400; }
   @media (max-width: 520px) { .roster { grid-template-columns: 1fr; } }
 
+  /* inline help tooltip (ⓘ badge with hover bubble) */
+  .tip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
+    border-radius: 50%; background: #e7e9ee; color: #6b7280; font-size: 10px; font-weight: 700; cursor: help; margin-left: 5px; vertical-align: middle; flex: none; }
+  .tip:hover { background: var(--accent); color: #fff; }
+  .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+    width: max-content; max-width: 250px; background: #111827; color: #fff; font-size: 11.5px; font-weight: 400; line-height: 1.45;
+    text-align: left; padding: 8px 10px; border-radius: 8px; box-shadow: 0 6px 20px rgba(16,24,40,.22); opacity: 0; pointer-events: none; transition: opacity .14s; z-index: 60; white-space: normal; }
+  .tip:hover::after { opacity: 1; }
+
+  /* "how it works" help banner */
+  .help-banner { background: linear-gradient(135deg, #eef2ff, #f5f3ff); border: 1px solid #e0e7ff; border-radius: 14px;
+    padding: 14px 16px; margin-bottom: 18px; display: flex; gap: 14px; align-items: flex-start; }
+  .help-banner.hidden { display: none; }
+  .help-banner .ico { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); color: #fff; display: grid; place-items: center; flex: none; font-size: 17px; }
+  .help-banner h3 { margin: 0 0 4px; font-size: 13.5px; }
+  .help-banner p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .help-banner ul { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--muted); }
+  .help-banner ul li { margin: 3px 0; }
+  .help-banner .x { margin-left: auto; border: none; background: none; color: var(--faint); font-size: 20px; cursor: pointer; line-height: 1; align-self: flex-start; }
+
+  /* settings guide blocks */
+  .guide { background: #f7f8fb; border: 1px solid var(--line2); border-radius: 9px; padding: 10px 12px; font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; }
+  .guide b { color: var(--ink); } .guide code { background: #eef0f4; border-radius: 4px; padding: 0 4px; font-size: 11px; }
+
   /* On narrow screens, abandon the viewport-lock and let the whole page scroll normally. */
   @media (max-width: 1080px) {
     html, body { height: auto; overflow: auto; }
@@ -230,7 +254,7 @@
 <body>
 <header>
   <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
-  <div class="brand"><h1>HyperSignal-Hiring</h1><p>Local hiring radar — Craigslist · public APIs · RSS · ATS</p></div>
+  <div class="brand"><h1>HyperSignal-Hiring</h1><p>Find hiring signals for free.</p></div>
   <div class="live"><span class="dot"></span> live</div>
 </header>
 
@@ -241,8 +265,26 @@
     <div class="vbtns">
       <button class="pill fetch" id="fetchBtn" disabled>Fetch New Jobs</button>
       <button class="pill" id="editBtn">Edit</button>
-      <button class="pill primary" id="newBtn">+ New client</button>
+      <button class="pill primary" id="newBtn">+ New search</button>
+      <button class="pill" id="settingsBtn" title="Settings — retention & webhooks">⚙ Settings</button>
+      <button class="pill" id="helpBtn" title="How this works">?</button>
     </div>
+  </div>
+
+  <div class="help-banner hidden" id="helpBanner">
+    <div class="ico">✦</div>
+    <div>
+      <h3>How HyperSignal-Hiring works</h3>
+      <p>Each <b>search</b> (the tabs above) scans the sources you pick and lists matching jobs below. Nothing leaves your machine unless you add a webhook to a search.</p>
+      <ul>
+        <li><b>Fetch New Jobs</b> pulls fresh postings now for the selected search. It scrapes every keyword across all pages, so it can take a few minutes. A 5-minute cooldown stops you hammering sites — you can override with a warning.</li>
+        <li><b>Posted</b> shows the age when the source provides it. Craigslist &amp; SimplyHired sometimes don't, shown as “—”. Use <b>Posted within</b> to filter by freshness.</li>
+        <li><b>Editing</b> a search and saving re-checks stored jobs against the new rules. <b>Deleting</b> a search removes it and its matches; jobs other searches still match are kept.</li>
+        <li><b>Webhook</b> (set per search) POSTs new matches to your URL in batches — never old/historical jobs, and never duplicates.</li>
+        <li><b>⚙ Settings</b> lets you auto-hide or delete jobs once they're old, and cap webhook batch size.</li>
+      </ul>
+    </div>
+    <button class="x" id="helpClose" title="Dismiss">&times;</button>
   </div>
 
   <div class="fetchwrap" id="fetchwrap">
@@ -319,14 +361,14 @@
     </div>
     <div class="grid2">
       <div class="field">
-        <label>Match keywords in</label>
+        <label>Match keywords in <span class="tip" data-tip="Where a keyword must appear to count as a match. 'Job title only' is stricter than title, company or location.">i</span></label>
         <select id="fMatchIn">
           <option value="all">Title, company or location</option>
           <option value="title">Job title only</option>
         </select>
       </div>
       <div class="field">
-        <label>Require</label>
+        <label>Require <span class="tip" data-tip="Any = a job needs just one of your keywords. All = it must contain every keyword.">i</span></label>
         <select id="fKeywordMode">
           <option value="any">Any keyword</option>
           <option value="all">All keywords</option>
@@ -395,7 +437,7 @@
         </select>
       </div>
       <div class="field">
-        <label>Search depth <span class="hint">how many pages per keyword</span></label>
+        <label>Search depth <span class="hint">pages/keyword</span> <span class="tip" data-tip="All pages scrapes every result page per keyword (most thorough, slowest). Fast stops after a few pages. The matcher still filters on all your keywords.">i</span></label>
         <select id="fSearchDepth">
           <option value="deep">All pages (default)</option>
           <option value="standard">Balanced</option>
@@ -417,7 +459,7 @@
       <textarea id="fExcludeCompanies" rows="2" placeholder="Robert Half&#10;Randstad"></textarea>
     </div>
     <div class="field">
-      <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span></label>
+      <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <span class="tip" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</span></label>
       <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
     </div>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="fActive" checked /> Active — keep this search running</label>
@@ -427,6 +469,47 @@
     <button class="btn ghost" id="cancelBtn" type="button">Cancel</button>
     <button class="btn primary" id="saveBtn" type="button">Save</button>
     <span class="msg" id="drawerMsg"></span>
+  </footer>
+</aside>
+
+<div class="drawer-bg" id="settingsBg"></div>
+<aside class="drawer" id="settingsDrawer" aria-hidden="true">
+  <header>
+    <h2>Settings</h2>
+    <button class="x" id="settingsCloseX" title="Close">&times;</button>
+  </header>
+  <div class="body">
+    <div class="sec">Old jobs</div>
+    <div class="field">
+      <label>When a job gets old… <span class="tip" data-tip="Applies to every search. 'Old' is measured from the posted date, or when we first saw it if the source gave no date.">i</span></label>
+      <div class="seg2" id="setRetMode">
+        <button type="button" data-v="off" class="active">Keep all</button>
+        <button type="button" data-v="hide">Hide it</button>
+        <button type="button" data-v="delete">Delete it</button>
+      </div>
+      <div class="guide" id="retGuide"></div>
+    </div>
+    <div class="field">
+      <label>Consider a job “old” after</label>
+      <div class="inline" style="gap:8px"><input type="number" id="setRetDays" min="1" max="3650" style="max-width:110px"/><span style="color:var(--muted);font-size:12.5px">days</span></div>
+      <div class="guide" id="oldCountGuide">—</div>
+    </div>
+    <div class="field">
+      <button class="btn danger" id="purgeNowBtn" type="button">Delete old jobs now</button>
+      <span class="hint" style="display:block;margin-top:6px">One-time cleanup using the day count above. Permanently removes those job rows and their matches from every search. This can't be undone.</span>
+    </div>
+
+    <div class="sec">Webhook delivery</div>
+    <div class="field">
+      <label>Max jobs per webhook POST <span class="tip" data-tip="When new matches are sent to a search's webhook, they're split into requests of at most this many jobs.">i</span></label>
+      <input type="number" id="setBatch" min="0" max="10000" style="max-width:120px"/>
+      <div class="guide">New matches POST to a search's webhook in batches of this size, so a big backlog never lands as one giant request. <b>0 = no limit</b> (everything in one POST). Each request carries <code>X-HyperSignal-Event</code>, <code>-Client</code>, <code>-Batch</code> (e.g. 2/5) and <code>-Count</code> headers, plus a per-job <code>first_seen_at</code> timestamp (reliable even when <code>posted_at</code> is missing). A failed batch stops delivery and retries next cycle — so no duplicates.</div>
+    </div>
+  </div>
+  <footer>
+    <button class="btn ghost" id="settingsCancel" type="button">Close</button>
+    <button class="btn primary" id="settingsSave" type="button">Save settings</button>
+    <span class="msg" id="settingsMsg"></span>
   </footer>
 </aside>
 
@@ -913,6 +996,73 @@ $("newBtn").onclick = () => openEditor(null);
 $("editBtn").onclick = () => { if (state.client) openEditor(state.client); };
 $("drawerClose").onclick = closeEditor; $("cancelBtn").onclick = closeEditor; $("drawerBg").onclick = closeEditor;
 $("saveBtn").onclick = saveClient; $("deleteBtn").onclick = deleteClient; $("testWebhook").onclick = testWebhook;
+
+// ---- Help banner (first-run guide; dismissible + reopenable) ----
+const HELP_KEY = "se_help_dismissed";
+if (!localStorage.getItem(HELP_KEY)) $("helpBanner").classList.remove("hidden");
+$("helpClose").onclick = () => { $("helpBanner").classList.add("hidden"); localStorage.setItem(HELP_KEY, "1"); };
+$("helpBtn").onclick = () => $("helpBanner").classList.toggle("hidden");
+
+// ---- Settings drawer (job retention + webhook batching) ----
+const RET_GUIDE = {
+  off: "<b>Keep all</b> — every job stays and shows on the dashboard, no matter how old.",
+  hide: "<b>Hide it</b> — old jobs drop off the dashboard but stay in the database, so webhooks and history are untouched. Fully reversible.",
+  delete: "<b>Delete it</b> — old jobs are permanently removed (a cleanup runs daily at 3am, plus the button below). Frees space; can't be undone.",
+};
+let setRetModeVal = "off";
+function paintRetMode(v) {
+  setRetModeVal = v;
+  $("setRetMode").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.v === v));
+  $("retGuide").innerHTML = RET_GUIDE[v] || "";
+  refreshOldCount();
+}
+$("setRetMode").querySelectorAll("button").forEach(b => b.onclick = () => paintRetMode(b.dataset.v));
+
+async function refreshOldCount() {
+  const days = Math.max(1, Number($("setRetDays").value) || 30);
+  try {
+    const r = await (await fetch("/api/jobs/old-count?days=" + days)).json();
+    const verb = setRetModeVal === "delete" ? "would be deleted" : setRetModeVal === "hide" ? "would be hidden now" : "are older than this";
+    $("oldCountGuide").innerHTML = `<b>${r.count.toLocaleString()}</b> job${r.count === 1 ? "" : "s"} ${verb} (older than ${days} days).`;
+  } catch {}
+}
+let ocTimer;
+$("setRetDays").oninput = () => { clearTimeout(ocTimer); ocTimer = setTimeout(refreshOldCount, 250); };
+
+async function openSettings() {
+  const s = await (await fetch("/api/settings")).json();
+  $("setRetDays").value = s.retentionDays;
+  $("setBatch").value = s.webhookBatchSize;
+  paintRetMode(s.retentionMode);
+  $("settingsMsg").textContent = "";
+  $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
+}
+const closeSettings = () => { $("settingsBg").classList.remove("open"); $("settingsDrawer").classList.remove("open"); };
+const setMsg = (t, err) => { const m = $("settingsMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
+
+$("settingsBtn").onclick = openSettings;
+$("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
+$("settingsSave").onclick = async () => {
+  setMsg("Saving…", false);
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0) };
+  const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) return setMsg(data.error || "Save failed", true);
+  setMsg("Saved ✓", false);
+  loadStats(); loadMatches(); // hide-mode toggles affect the table immediately
+  setTimeout(closeSettings, 500);
+};
+$("purgeNowBtn").onclick = async () => {
+  const days = Math.max(1, Number($("setRetDays").value) || 30);
+  const r0 = await (await fetch("/api/jobs/old-count?days=" + days)).json();
+  if (!r0.count) return setMsg("No jobs older than " + days + " days.", false);
+  if (!confirm(`Permanently delete ${r0.count.toLocaleString()} job(s) older than ${days} days, plus their matches across every search?\n\nThis cannot be undone.`)) return;
+  setMsg("Deleting…", false);
+  const res = await fetch("/api/jobs/purge-old?days=" + days, { method: "POST" });
+  const data = await res.json();
+  setMsg(`Deleted ${data.removed.toLocaleString()} job(s) ✓`, false);
+  refreshOldCount(); loadConfig(); loadStats(); loadMatches();
+};
 
 (async () => {
   await loadConfig();

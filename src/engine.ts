@@ -3,6 +3,7 @@
 import { loadClients, seedFromYaml } from "./config.ts";
 import { startSchedules, stopSchedules } from "./scheduler.ts";
 import { backfillMatches } from "./ingest.ts";
+import { dbPurgeOrphans } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
 let clients: ClientConfig[] = [];
@@ -14,6 +15,8 @@ export function getClients(): ClientConfig[] {
 /** Reload config from the DB, restart all schedules, and backfill matches. */
 export function reload(opts: { backfill?: boolean } = {}): ClientConfig[] {
   clients = loadClients();
+  const purged = dbPurgeOrphans(); // drop matches/rollups for clients that no longer exist
+  if (purged) console.log(`[engine] purged ${purged} orphaned match(es) from deleted client(s)`);
   stopSchedules();
   startSchedules(clients);
   if (opts.backfill !== false) backfillMatches(clients);
