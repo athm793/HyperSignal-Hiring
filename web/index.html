@@ -1,0 +1,925 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HyperSignal-Hiring — Hiring Radar</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --ink: #111827; --muted: #6b7280; --faint: #9ca3af;
+    --line: #e7e9ee; --line2: #eef0f4; --accent: #4f46e5; --accent-soft: #eef2ff;
+    --good: #0f9d6b; --good-soft: #e7f6ef; --warn: #b45309;
+    --shadow: 0 1px 2px rgba(16,24,40,.04), 0 1px 3px rgba(16,24,40,.06);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  /* App shell: viewport-locked so the page chrome (tabs, stats, filters) stays put and
+     only the results region scrolls. Falls back to normal page scroll on narrow screens. */
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 28px;
+    display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 10; }
+  .logo { width: 32px; height: 32px; border-radius: 9px; background: linear-gradient(135deg, #6366f1, #4f46e5);
+    display: grid; place-items: center; color: #fff; box-shadow: var(--shadow); flex: none; }
+  .logo svg { width: 18px; height: 18px; }
+  .brand h1 { font-size: 16px; margin: 0; font-weight: 680; letter-spacing: -.01em; }
+  .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .live { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px var(--good-soft); }
+
+  .wrap { width: 100%; max-width: 1480px; margin: 0 auto; padding: 22px 28px 0;
+    flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+  /* view switcher */
+  .viewbar { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 4px; gap: 3px; box-shadow: var(--shadow); }
+  .seg button { border: none; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600;
+    padding: 7px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; transition: all .12s; }
+  .seg button:hover { color: var(--ink); }
+  .seg button.active { background: var(--accent); color: #fff; }
+  .seg button .cnt { font-size: 11px; opacity: .8; background: rgba(0,0,0,.08); border-radius: 999px; padding: 0 6px; }
+  .seg button.active .cnt { background: rgba(255,255,255,.22); }
+  .setup { font-size: 12.5px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .setup b { color: var(--ink); font-weight: 600; }
+  .setup .wh { display: inline-flex; align-items: center; gap: 5px; }
+  .setup .wh .d { width: 7px; height: 7px; border-radius: 50%; }
+  .setup .wh.on .d { background: var(--good); } .setup .wh.off .d { background: var(--faint); }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 20px; }
+  @media (max-width: 720px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow); }
+  .stat .n { font-size: 26px; font-weight: 720; letter-spacing: -.02em; line-height: 1.1; }
+  .stat .l { color: var(--muted); font-size: 12px; margin-top: 3px; }
+
+  .toolbar { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+    padding: 12px 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 18px; }
+  select, input[type=search] { appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 12px; font-size: 13px; font-family: inherit; outline: none; transition: border-color .12s, box-shadow .12s; }
+  select { padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 10px center; cursor: pointer; }
+  input[type=search] { min-width: 240px; flex: 1; }
+  select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .pill { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 9px 13px; font-size: 13px; font-family: inherit; cursor: pointer; color: var(--ink); transition: all .12s; }
+  .pill:hover { border-color: #d1d5db; }
+  .pill.active { background: var(--accent-soft); border-color: #c7d2fe; color: var(--accent); font-weight: 600; }
+
+  .layout { display: grid; grid-template-columns: 1fr 320px; gap: 18px; align-items: stretch;
+    flex: 1; min-height: 0; padding-bottom: 18px; }
+  @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+    overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+  /* the matched-postings table scrolls inside its panel; head + pager stay pinned */
+  .tbl-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+  thead th { position: sticky; top: 0; z-index: 1; }
+  #companies { flex: 1; min-height: 0; overflow-y: auto; }
+  .panel-head { padding: 14px 18px; border-bottom: 1px solid var(--line2); display: flex; align-items: center; justify-content: space-between; }
+  .panel-head h2 { margin: 0; font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: .03em; }
+  .panel-head .meta { font-size: 12.5px; color: var(--muted); }
+
+  table { width: 100%; border-collapse: collapse; }
+  thead th { text-align: left; font-size: 11px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .05em; padding: 11px 18px; border-bottom: 1px solid var(--line2); background: #fcfcfd; }
+  tbody td { padding: 13px 18px; border-bottom: 1px solid var(--line2); vertical-align: top; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: #fafbff; }
+  td.role a { font-weight: 600; color: var(--ink); }
+  td.role a:hover { color: var(--accent); }
+  td.company { color: var(--ink); font-weight: 500; }
+  td.company .none { color: var(--faint); font-weight: 400; }
+  .reason { color: var(--muted); font-size: 12px; }
+  .hide-client .col-client { display: none; }
+
+  .chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .chip.state { background: #f3f4f6; color: #4b5563; }
+  .chip.remote { background: var(--good-soft); color: var(--good); }
+  .chip.client { background: var(--accent-soft); color: var(--accent); }
+  .src { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; text-transform: capitalize; }
+
+  .pager { display: flex; align-items: center; justify-content: space-between; padding: 13px 18px; border-top: 1px solid var(--line2); gap: 12px; }
+  .pager .info { font-size: 12.5px; color: var(--muted); }
+  .pager .ctrls { display: flex; align-items: center; gap: 8px; }
+  .pager button { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 7px 13px; font-size: 13px; font-family: inherit; cursor: pointer; color: var(--ink); transition: all .12s; }
+  .pager button:hover:not(:disabled) { border-color: #c7cdd6; background: #fafbfc; }
+  .pager button:disabled { opacity: .45; cursor: not-allowed; }
+  .pager .page { font-size: 13px; color: var(--muted); min-width: 96px; text-align: center; }
+
+  .vrow { display: flex; align-items: center; justify-content: space-between; padding: 11px 18px; border-bottom: 1px solid var(--line2); }
+  .vrow:last-child { border-bottom: none; }
+  .vrow .co { font-weight: 550; } .vrow .n { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .vrow .badge { font-size: 11px; color: var(--warn); margin-left: 6px; }
+  .vempty { padding: 22px 18px; color: var(--faint); font-size: 13px; }
+  .empty { padding: 56px 18px; text-align: center; color: var(--faint); }
+  .skel { color: var(--faint); padding: 40px; text-align: center; }
+
+  .vbtns { margin-left: auto; display: flex; gap: 8px; }
+  .pill.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .pill.primary:hover { background: #4338ca; border-color: #4338ca; }
+  .pill:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* slide-over editor */
+  .drawer-bg { position: fixed; inset: 0; background: rgba(17,24,39,.34); opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 50; }
+  .drawer-bg.open { opacity: 1; pointer-events: auto; }
+  .drawer { position: fixed; top: 0; right: 0; height: 100vh; width: 480px; max-width: 94vw; background: var(--card);
+    box-shadow: -8px 0 30px rgba(16,24,40,.16); transform: translateX(100%); transition: transform .22s ease; z-index: 51;
+    display: flex; flex-direction: column; }
+  .drawer.open { transform: translateX(0); }
+  .drawer header { padding: 18px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; position: static; }
+  .drawer header h2 { margin: 0; font-size: 16px; font-weight: 680; }
+  .drawer header .x { border: none; background: none; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1; }
+  .drawer .body { padding: 18px 22px; overflow-y: auto; flex: 1; }
+  .drawer footer { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+  .field { margin-bottom: 16px; }
+  .field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 5px; }
+  .field .hint { font-weight: 400; color: var(--faint); font-size: 11.5px; }
+  .field input[type=text], .field input[type=url], .field textarea, .field select {
+    width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 13px; color: var(--ink); outline: none; }
+  .field textarea { resize: vertical; min-height: 60px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.5; }
+  .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+  .check input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .inline { display: flex; gap: 8px; align-items: center; }
+  .inline input { flex: 1; }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 9px 15px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--ink); }
+  .btn:hover { border-color: #c7cdd6; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: #4338ca; }
+  .btn.danger { color: #b91c1c; border-color: #fecaca; background: #fff; }
+  .btn.danger:hover { background: #fef2f2; }
+  .btn.ghost { background: transparent; }
+  .msg { font-size: 12.5px; margin-left: auto; }
+  .msg.err { color: #b91c1c; } .msg.ok { color: var(--good); }
+  .sec { font-size: 11px; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin: 22px 0 12px; border-top: 1px solid var(--line2); padding-top: 16px; }
+  .sec:first-child { margin-top: 0; border-top: none; padding-top: 0; }
+
+  /* Fetch New Jobs button + progress */
+  .pill.fetch { background: #0f9d6b; border-color: #0f9d6b; color: #fff; font-weight: 600; }
+  .pill.fetch:hover:not(:disabled) { background: #0c8a5d; border-color: #0c8a5d; }
+  .pill.fetch:disabled { opacity: .55; cursor: default; }
+  .fetchwrap { margin-bottom: 18px; display: none; }
+  .fetchwrap.show { display: block; }
+  .progress { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 14px 16px; }
+  .progress .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; font-size: 13px; }
+  .progress .top .status { font-weight: 600; }
+  .progress .top .nums { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: #eef0f4; border-radius: 999px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0%; background: linear-gradient(90deg, #34d399, #0f9d6b); border-radius: 999px; transition: width .35s ease; }
+  .progress .log { margin-top: 10px; max-height: 120px; overflow-y: auto; font-size: 12px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .progress .log div { padding: 1px 0; }
+  .progress .log .ok { color: var(--good); } .progress .log .err { color: #b91c1c; }
+
+  /* multi-select dropdown */
+  .ms { position: relative; }
+  .ms-btn { display: inline-flex; align-items: center; gap: 8px; }
+  .ms-btn .caret { color: var(--faint); font-size: 10px; }
+  .ms-btn .badge { background: var(--accent-soft); color: var(--accent); border-radius: 999px; font-size: 11px; font-weight: 700; padding: 0 6px; }
+  .ms-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; background: var(--card); border: 1px solid var(--line);
+    border-radius: 11px; box-shadow: var(--shadow-lg, 0 8px 24px rgba(16,24,40,.12)); padding: 6px; min-width: 190px; display: none; max-height: 320px; overflow-y: auto; }
+  .ms-panel.open { display: block; }
+  .ms-opt { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 8px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .ms-opt:hover { background: #f6f7fb; }
+  .ms-opt input { width: 15px; height: 15px; accent-color: var(--accent); }
+  .ms-foot { display: flex; justify-content: space-between; padding: 6px 9px 2px; border-top: 1px solid var(--line2); margin-top: 4px; }
+  .ms-foot a { font-size: 12px; cursor: pointer; }
+
+  /* per-source structured editor */
+  .src-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #fcfcfd; }
+  .src-head { display: flex; gap: 8px; align-items: center; margin-bottom: 11px; }
+  .src-head select { flex: 1; font-weight: 600; }
+  .src-head .rm { border: none; background: none; color: #b91c1c; cursor: pointer; font-size: 19px; line-height: 1; padding: 0 4px; }
+  .src-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .src-fields .full { grid-column: 1 / -1; }
+  .src-fields label { display: block; font-size: 11.5px; font-weight: 600; margin-bottom: 4px; color: var(--muted); }
+  .src-fields input[type=text], .src-fields input[type=number], .src-fields textarea, .src-fields select {
+    width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 12.5px; }
+  .src-fields textarea { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; min-height: 44px; resize: vertical; }
+  .chkrow { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+  .chkrow label { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; font-size: 12.5px; color: var(--ink); margin: 0; }
+  .chkrow input { width: 14px; height: 14px; accent-color: var(--accent); }
+  .ats-row { display: flex; gap: 6px; margin-bottom: 6px; }
+  .ats-row select { width: 120px; flex: none; } .ats-row input { flex: 1; }
+  .ats-row .rm { border: none; background: none; color: #b91c1c; cursor: pointer; font-size: 16px; }
+  .src-add-link { font-size: 12px; cursor: pointer; color: var(--accent); }
+
+  /* simple editor controls */
+  .seg2 { display: inline-flex; gap: 3px; background: #f1f2f5; border-radius: 9px; padding: 3px; }
+  .seg2 button { border: none; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 7px 14px; border-radius: 7px; cursor: pointer; }
+  .seg2 button.active { background: #fff; color: var(--accent); box-shadow: var(--shadow); }
+  .roster { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 14px; }
+  .roster label { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; cursor: pointer; font-weight: 500; }
+  .roster label input { margin-top: 2px; width: 15px; height: 15px; accent-color: var(--accent); flex: none; }
+  .roster .rnote { display: block; color: var(--faint); font-size: 11px; font-weight: 400; }
+  @media (max-width: 520px) { .roster { grid-template-columns: 1fr; } }
+
+  /* On narrow screens, abandon the viewport-lock and let the whole page scroll normally. */
+  @media (max-width: 1080px) {
+    html, body { height: auto; overflow: auto; }
+    .wrap { display: block; padding-bottom: 40px; }
+    .layout { display: block; }
+    .panel { display: block; }
+    .layout > .panel { margin-bottom: 18px; }
+    .tbl-scroll, #companies { overflow: visible; }
+    thead th { position: static; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
+  <div class="brand"><h1>HyperSignal-Hiring</h1><p>Local hiring radar — Craigslist · public APIs · RSS · ATS</p></div>
+  <div class="live"><span class="dot"></span> live</div>
+</header>
+
+<div class="wrap">
+  <div class="viewbar">
+    <div class="seg" id="clientTabs"></div>
+    <div class="setup" id="setup"></div>
+    <div class="vbtns">
+      <button class="pill fetch" id="fetchBtn" disabled>Fetch New Jobs</button>
+      <button class="pill" id="editBtn">Edit</button>
+      <button class="pill primary" id="newBtn">+ New client</button>
+    </div>
+  </div>
+
+  <div class="fetchwrap" id="fetchwrap">
+    <div class="progress">
+      <div class="top"><span class="status" id="fpStatus">Starting…</span><span class="nums" id="fpNums"></span></div>
+      <div class="bar"><div id="fpBar"></div></div>
+      <div class="log" id="fpLog"></div>
+    </div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="toolbar">
+    <div class="ms" id="msSource">
+      <button class="pill ms-btn" id="msSourceBtn">All sources <span class="caret">▾</span></button>
+      <div class="ms-panel" id="msSourcePanel"></div>
+    </div>
+    <div class="ms" id="msRemote">
+      <button class="pill ms-btn" id="msRemoteBtn">Remote: any <span class="caret">▾</span></button>
+      <div class="ms-panel" id="msRemotePanel"></div>
+    </div>
+    <select id="state"><option value="">All states</option></select>
+    <select id="since" title="Filter by when the job was posted">
+      <option value="">Posted: any time</option>
+      <option value="1">Posted: 24 hours</option>
+      <option value="3">Posted: 3 days</option>
+      <option value="7">Posted: 7 days</option>
+      <option value="14">Posted: 14 days</option>
+      <option value="30">Posted: 30 days</option>
+    </select>
+    <input type="search" id="q" placeholder="Search role or company…" />
+  </div>
+
+  <div class="layout">
+    <div class="panel hide-client" id="tablePanel">
+      <div class="panel-head"><h2>Matched postings</h2><span class="meta" id="resultMeta"></span></div>
+      <div class="tbl-scroll" id="tblScroll">
+        <table>
+          <thead><tr>
+            <th class="col-client">Client</th><th>Company</th><th>Role</th><th>Location</th><th>State</th><th>Source</th><th>Posted</th><th>Found</th><th>Why</th>
+          </tr></thead>
+          <tbody id="rows"><tr><td colspan="8" class="skel">Loading…</td></tr></tbody>
+        </table>
+        <div class="empty" id="empty" style="display:none">No matches for these filters.</div>
+      </div>
+      <div class="pager">
+        <span class="info" id="pageInfo"></span>
+        <div class="ctrls">
+          <select id="pageSize"><option value="25">25 / page</option><option value="50">50 / page</option><option value="100">100 / page</option></select>
+          <button id="prev">‹ Prev</button><span class="page" id="pageNum"></span><button id="next">Next ›</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Top hiring companies</h2><span class="meta">by open roles</span></div>
+      <div id="companies"><div class="vempty">Loading…</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="drawer-bg" id="drawerBg"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <header>
+    <h2 id="drawerTitle">Edit client</h2>
+    <button class="x" id="drawerClose" title="Close">&times;</button>
+  </header>
+  <div class="body">
+    <div class="field"><label>Name this search</label><input type="text" id="fName" placeholder="My job search" /></div>
+
+    <div class="sec">What you're looking for</div>
+    <div class="field">
+      <label>Job titles or keywords <span class="hint">one per line — all of them are searched</span></label>
+      <textarea id="fKeywords" rows="3" placeholder="customer service&#10;data entry&#10;virtual assistant"></textarea>
+    </div>
+    <div class="grid2">
+      <div class="field">
+        <label>Match keywords in</label>
+        <select id="fMatchIn">
+          <option value="all">Title, company or location</option>
+          <option value="title">Job title only</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Require</label>
+        <select id="fKeywordMode">
+          <option value="any">Any keyword</option>
+          <option value="all">All keywords</option>
+        </select>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="field">
+        <label>Job function <span class="hint">narrows sources</span></label>
+        <select id="fCategory">
+          <option value="">Any function</option>
+          <option value="customer_service">Customer service / support</option>
+          <option value="admin">Admin / office</option>
+          <option value="data_entry">Data entry</option>
+          <option value="accounting">Bookkeeping / accounting</option>
+          <option value="sales">Sales</option>
+          <option value="marketing">Marketing</option>
+          <option value="healthcare">Healthcare</option>
+          <option value="software_it">Software / IT</option>
+          <option value="general_labor">General labor</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Experience level</label>
+        <select id="fSeniority">
+          <option value="any">Any level</option>
+          <option value="entry">Entry level</option>
+          <option value="mid">Mid level</option>
+          <option value="senior">Senior</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label>Location <span class="hint">city, state — leave blank for anywhere</span></label>
+      <input type="text" id="fLocation" placeholder="Houston, TX" />
+    </div>
+    <div class="field">
+      <label>Remote</label>
+      <div class="seg2" id="fRemote">
+        <button type="button" data-v="any" class="active">Any</button>
+        <button type="button" data-v="remote">Remote</button>
+        <button type="button" data-v="hybrid">Hybrid</button>
+        <button type="button" data-v="onsite">On-site</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Job type</label>
+      <div class="chkrow" id="fJobTypes">
+        <label><input type="checkbox" value="Full Time" /> Full-time</label>
+        <label><input type="checkbox" value="Part Time" /> Part-time</label>
+        <label><input type="checkbox" value="Contract" /> Contract</label>
+        <label><input type="checkbox" value="Internship" /> Internship</label>
+        <label><input type="checkbox" value="Temporary" /> Temporary</label>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="field">
+        <label>Posted within</label>
+        <select id="fDatePosted">
+          <option value="0">Any time</option>
+          <option value="1">Last 24 hours</option>
+          <option value="3">Last 3 days</option>
+          <option value="7">Last 7 days</option>
+          <option value="14">Last 14 days</option>
+          <option value="30">Last 30 days</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Search depth <span class="hint">how many pages per keyword</span></label>
+        <select id="fSearchDepth">
+          <option value="deep">All pages (default)</option>
+          <option value="standard">Balanced</option>
+          <option value="quick">Fast — fewer pages</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="sec">Where to search</div>
+    <div class="field"><div class="roster" id="fSourceRoster"></div></div>
+
+    <div class="sec">Optional</div>
+    <div class="field">
+      <label>Exclude words <span class="hint">drop postings containing these</span></label>
+      <textarea id="fExclude" rows="2" placeholder="senior&#10;manager"></textarea>
+    </div>
+    <div class="field">
+      <label>Exclude companies <span class="hint">one per line — skip these employers</span></label>
+      <textarea id="fExcludeCompanies" rows="2" placeholder="Robert Half&#10;Randstad"></textarea>
+    </div>
+    <div class="field">
+      <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span></label>
+      <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
+    </div>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="fActive" checked /> Active — keep this search running</label>
+  </div>
+  <footer>
+    <button class="btn danger" id="deleteBtn" type="button">Delete</button>
+    <button class="btn ghost" id="cancelBtn" type="button">Cancel</button>
+    <button class="btn primary" id="saveBtn" type="button">Save</button>
+    <span class="msg" id="drawerMsg"></span>
+  </footer>
+</aside>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [] };
+
+const SRC_COLORS = {
+  craigslist: ["#fff4e6", "#b45309"], rss: ["#e6fbf6", "#0f766e"], ats: ["#eef2ff", "#4f46e5"],
+  muse: ["#fdf2f8", "#be185d"], remotive: ["#ecfdf3", "#15803d"], hnalgolia: ["#fff7ed", "#c2410c"],
+  wpjm: ["#eff6ff", "#1d4ed8"], himalayas: ["#eef2ff", "#3730a3"],
+  hiringcafe: ["#fef3c7", "#92400e"], refereeai: ["#e0f2fe", "#0369a1"], simplyhired: ["#dcfce7", "#166534"],
+  default: ["#f3f4f6", "#4b5563"],
+};
+const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
+const fmtNum = (n) => Number(n).toLocaleString();
+const fmtTime = (s) => s ? new Date(s.replace(" ", "T") + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+function fmtAgo(s) {
+  if (!s) return '<span style="color:var(--faint)">—</span>';
+  const iso = s.includes("T") ? s : s.replace(" ", "T") + "Z";
+  const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (isNaN(mins) || mins < 0) return '<span style="color:var(--faint)">—</span>';
+  const txt = mins < 60 ? (mins <= 1 ? "just now" : mins + "m ago")
+    : mins < 1440 ? Math.floor(mins / 60) + "h ago"
+    : mins < 43200 ? Math.floor(mins / 1440) + "d ago"
+    : Math.floor(mins / 43200) + "mo ago";
+  return `<span style="color:${mins < 2880 ? "var(--good)" : "var(--muted)"}">${txt}</span>`;
+}
+function srcChip(source) { const k = String(source).split(":")[0]; const [bg, fg] = SRC_COLORS[k] || SRC_COLORS.default; return `<span class="src" style="background:${bg};color:${fg}">${esc(k)}</span>`; }
+
+let CONFIGS = [];
+
+async function loadConfig() {
+  CONFIGS = await (await fetch("/api/config")).json();
+  // segmented client tabs: All + each client
+  const allCount = CONFIGS.reduce((a, c) => a + c.matches, 0);
+  const tabs = [`<button data-c="" class="${state.client === "" ? "active" : ""}">All clients <span class="cnt">${fmtNum(allCount)}</span></button>`]
+    .concat(CONFIGS.map(c => `<button data-c="${esc(c.name)}" class="${state.client === c.name ? "active" : ""}">${esc(c.name)} <span class="cnt">${fmtNum(c.matches)}</span></button>`));
+  $("clientTabs").innerHTML = tabs.join("");
+  $("clientTabs").querySelectorAll("button").forEach(b => b.onclick = () => selectClient(b.dataset.c));
+  renderSetup();
+}
+
+function renderSetup() {
+  $("editBtn").disabled = !state.client;
+  $("fetchBtn").disabled = !state.client;
+  if (state.client) refreshFetchStatus();
+  const c = CONFIGS.find(x => x.name === state.client);
+  if (!c) {
+    $("setup").innerHTML = `<span><b>${CONFIGS.length}</b> clients configured · combined view</span>`;
+    return;
+  }
+  const dpd = c.datePostedDays ? `≤${c.datePostedDays}d` : "any time";
+  const CAT_LABELS = { customer_service: "customer service", admin: "admin / office", data_entry: "data entry", accounting: "accounting", sales: "sales", marketing: "marketing", healthcare: "healthcare", software_it: "software / IT", general_labor: "general labor" };
+  $("setup").innerHTML = `
+    <span><b>${c.keywords}</b> keyword${c.keywords === 1 ? "" : "s"}</span>
+    ${c.category ? `<span>🏷 <b>${esc(CAT_LABELS[c.category] || c.category)}</b></span>` : ""}
+    ${c.seniority && c.seniority !== "any" ? `<span><b>${esc(c.seniority)}</b> level</span>` : ""}
+    <span>📍 <b>${esc(c.location || "anywhere")}</b></span>
+    <span>${esc(c.remote === "any" ? "any workplace" : c.remote)}</span>
+    <span>posted: <b>${dpd}</b></span>
+    <span><b>${c.sourceCount}</b> sources · <b>${esc(c.searchDepth || "standard")}</b></span>
+    <span class="wh ${c.hasWebhook ? "on" : "off"}"><span class="d"></span>${c.hasWebhook ? "webhook set" : "dashboard only"}</span>`;
+}
+
+function selectClient(name) {
+  state.client = name; state.offset = 0;
+  localStorage.setItem("se_client", name);
+  $("clientTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.c === name));
+  $("tablePanel").classList.toggle("hide-client", name !== ""); // show Client column only in All view
+  renderSetup(); loadStats(); loadMatches();
+}
+
+async function loadStats() {
+  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
+  const s = await (await fetch("/api/stats" + p)).json();
+  $("stats").innerHTML = [
+    ["Jobs scanned", fmtNum(s.totalJobs)],
+    [state.client ? "Matches (this client)" : "Total matches", fmtNum(s.totalMatches)],
+    ["Sources matching", s.bySource.length],
+    ["Companies hiring", s.topCompanies.length],
+  ].map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
+
+  const stSel = $("state"), cur = stSel.value;
+  stSel.innerHTML = '<option value="">All states</option>' + s.byState.map(r => `<option value="${r.state}">${r.state} (${r.c})</option>`).join("");
+  stSel.value = cur;
+
+  $("companies").innerHTML = s.topCompanies.length
+    ? s.topCompanies.map(c => `<div class="vrow"><span class="co">${esc(c.company)}${c.has_repeat ? '<span class="badge" title="re-posted role">⟳ repeat</span>' : ''}</span><span class="n">${c.open_roles} roles${!state.client ? ' · ' + esc(c.client) : ''}</span></div>`).join("")
+    : '<div class="vempty">No company has ≥2 matched roles in this view yet.</div>';
+}
+
+function filterParams() {
+  const p = new URLSearchParams();
+  if (state.client) p.set("client", state.client);
+  if (state.sources.length) p.set("source", state.sources.join(","));
+  if ($("state").value) p.set("state", $("state").value);
+  if ($("q").value) p.set("q", $("q").value);
+  if ($("since").value) p.set("postedWithinDays", $("since").value);
+  if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
+  return p;
+}
+
+async function loadMatches() {
+  const p = filterParams();
+  p.set("limit", state.limit); p.set("offset", state.offset);
+  const data = await (await fetch("/api/matches?" + p)).json();
+  state.total = data.total;
+  $("empty").style.display = data.items.length ? "none" : "block";
+  $("rows").innerHTML = data.items.map(r => `
+    <tr>
+      <td class="col-client"><span class="chip client">${esc(r.client)}</span></td>
+      <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}</td>
+      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
+      <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
+      <td>${r.state ? `<span class="chip state">${r.state}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
+      <td>${srcChip(r.source)}</td>
+      <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
+      <td style="color:var(--faint);white-space:nowrap">${fmtAgo(r.matchedAt)}</td>
+      <td class="reason">${esc(r.matchReason)}</td>
+    </tr>`).join("");
+  renderPager();
+}
+
+function renderPager() {
+  const start = state.total ? state.offset + 1 : 0;
+  const end = Math.min(state.offset + state.limit, state.total);
+  const pages = Math.max(1, Math.ceil(state.total / state.limit));
+  $("resultMeta").textContent = `${fmtNum(state.total)} match${state.total === 1 ? "" : "es"}`;
+  $("pageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(state.total)}`;
+  $("pageNum").textContent = `Page ${Math.floor(state.offset / state.limit) + 1} of ${pages}`;
+  $("prev").disabled = state.offset === 0;
+  $("next").disabled = end >= state.total;
+}
+
+function resetAndLoad() { state.offset = 0; loadMatches(); }
+for (const id of ["state", "since"]) $(id).onchange = resetAndLoad;
+$("pageSize").onchange = () => { state.limit = Number($("pageSize").value); resetAndLoad(); };
+const scrollResultsTop = () => $("tblScroll")?.scrollTo({ top: 0, behavior: "smooth" });
+$("prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); loadMatches(); scrollResultsTop(); };
+$("next").onclick = () => { state.offset += state.limit; loadMatches(); scrollResultsTop(); };
+let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(resetAndLoad, 250); };
+
+// ---- multi-select dropdowns (sources + remote) ----
+const SOURCE_OPTS = [
+  ["craigslist", "Craigslist"], ["simplyhired", "SimplyHired"], ["refereeai", "RefereeAI"],
+  ["hiringcafe", "hiring.cafe"], ["himalayas", "Himalayas"], ["rss", "RSS boards"],
+  ["ats", "ATS"], ["muse", "The Muse"], ["remotive", "Remotive"], ["wpjm", "Career pages"], ["hnalgolia", "Hacker News"],
+];
+const REMOTE_OPTS = [["remote", "Remote"], ["onsite", "On-site"]];
+
+function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
+  const panel = $(panelId), btn = $(btnId);
+  panel.innerHTML = opts.map(([v, l]) => `<label class="ms-opt"><input type="checkbox" value="${v}" ${sel.includes(v) ? "checked" : ""}/> ${l}</label>`).join("")
+    + `<div class="ms-foot"><a data-act="all">Select all</a><a data-act="none">Clear</a></div>`;
+  const sync = () => {
+    sel.length = 0;
+    panel.querySelectorAll('input:checked').forEach((c) => sel.push(c.value));
+    btn.innerHTML = `${label}${sel.length ? ` <span class="badge">${sel.length}</span>` : ""} <span class="caret">▾</span>`;
+    onChange();
+  };
+  panel.onclick = (e) => e.stopPropagation(); // keep dropdown open while checking boxes
+  panel.querySelectorAll('input').forEach((c) => c.onchange = sync);
+  panel.querySelectorAll('.ms-foot a').forEach((a) => a.onclick = (e) => {
+    e.stopPropagation();
+    panel.querySelectorAll('input').forEach((c) => c.checked = a.dataset.act === "all");
+    sync();
+  });
+  btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
+}
+document.addEventListener('click', () => document.querySelectorAll('.ms-panel').forEach((p) => p.classList.remove('open')));
+buildMultiselect("msSourcePanel", "msSourceBtn", SOURCE_OPTS, state.sources, "Sources", resetAndLoad);
+buildMultiselect("msRemotePanel", "msRemoteBtn", REMOTE_OPTS, state.remoteSel, "Remote", () => { $("msRemoteBtn").innerHTML = `Remote: ${state.remoteSel.length === 1 ? (state.remoteSel[0] === "remote" ? "remote" : "on-site") : "any"} <span class="caret">▾</span>`; resetAndLoad(); });
+
+// ---- Fetch New Jobs (live SSE progress + cooldown) ----
+let cooldownTimer = null;
+async function refreshFetchStatus() {
+  if (!state.client) return;
+  try {
+    const s = await (await fetch(`/api/clients/${encodeURIComponent(state.client)}/fetch-status`)).json();
+    paintFetchBtn(s.inProgress, s.cooldownMs);
+  } catch {}
+}
+function paintFetchBtn(running, cooldownMs) {
+  const btn = $("fetchBtn");
+  clearInterval(cooldownTimer);
+  if (running) { btn.disabled = true; btn.textContent = "Fetching…"; return; }
+  btn.disabled = !state.client;
+  if (cooldownMs > 0) {
+    const tick = () => {
+      const left = Math.max(0, cooldownMs - (Date.now() - start));
+      const s = Math.ceil(left / 1000);
+      btn.textContent = `Fetch (${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")})`;
+      if (left <= 0) { clearInterval(cooldownTimer); btn.textContent = "Fetch New Jobs"; }
+    };
+    const start = Date.now();
+    tick(); cooldownTimer = setInterval(tick, 1000);
+  } else btn.textContent = "Fetch New Jobs";
+}
+function startFetch(override) {
+  const client = state.client;
+  if (!client) return;
+  $("fetchwrap").classList.add("show");
+  $("fpStatus").textContent = "Starting…"; $("fpNums").textContent = ""; $("fpBar").style.width = "0%"; $("fpLog").innerHTML = "";
+  $("fetchBtn").disabled = true; $("fetchBtn").textContent = "Fetching…";
+  let total = 0, done = 0;
+  const es = new EventSource(`/api/clients/${encodeURIComponent(client)}/fetch-stream${override ? "?override=1" : ""}`);
+  const log = (msg, cls) => { const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = msg; $("fpLog").prepend(d); };
+  es.addEventListener("start", (e) => { total = JSON.parse(e.data).total; $("fpNums").textContent = `0 / ${total}`; });
+  es.addEventListener("progress", (e) => {
+    const p = JSON.parse(e.data);
+    if (p.phase === "start") $("fpStatus").textContent = `Fetching ${p.source}…`;
+    else {
+      done = p.index + 1;
+      $("fpBar").style.width = `${Math.round((done / total) * 100)}%`;
+      $("fpNums").textContent = `${done} / ${total}`;
+      if (p.error && p.error !== "disabled") log(`${p.source}: ${p.error}`, "err");
+      else log(`${p.source}: ${p.fetched} fetched, ${p.fresh} new, ${p.matched} matched`, "ok");
+    }
+  });
+  es.addEventListener("cooldown", (e) => {
+    es.close();
+    const sec = Math.ceil(JSON.parse(e.data).remainingMs / 1000);
+    $("fetchwrap").classList.remove("show");
+    if (confirm(`This client was fetched recently (cooldown ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} left).\n\nFetching again now uses browser sessions and may trip rate limits. Fetch anyway?`)) startFetch(true);
+    else refreshFetchStatus();
+  });
+  es.addEventListener("done", (e) => {
+    es.close();
+    const d = JSON.parse(e.data);
+    $("fpBar").style.width = "100%";
+    $("fpStatus").textContent = `Done — ${d.fresh} new jobs, ${d.matched} matched`;
+    loadConfig(); loadStats(); loadMatches();
+    paintFetchBtn(false, d.cooldownMs);
+    setTimeout(() => $("fetchwrap").classList.remove("show"), 4000);
+  });
+  es.addEventListener("error", (e) => {
+    es.close();
+    const msg = e.data ? (JSON.parse(e.data).message || "fetch failed") : "connection lost";
+    $("fpStatus").textContent = "Error: " + msg;
+    paintFetchBtn(false, 0);
+  });
+}
+$("fetchBtn").onclick = () => startFetch(false);
+
+// ---- Client editor (slide-over) ----
+let editingName = null, editingConfig = null;
+const NEW_DEFAULT = {
+  name: "", active: true,
+  search: { keywords: [], exclude: [], excludeCompanies: [], location: "", remote: "any", jobTypes: [], datePostedDays: 0,
+    category: "", seniority: "any", matchIn: "all", keywordMode: "any", searchDepth: "deep" },
+  sources: ["simplyhired", "craigslist", "hiringcafe", "refereeai", "ats", "muse", "himalayas", "rss", "hnalgolia"],
+  delivery: { webhook_url: "", mode: "realtime" }
+};
+const SOURCE_ROSTER = [
+  ["simplyhired", "SimplyHired", "local jobs, company names"],
+  ["craigslist", "Craigslist", "local / small business"],
+  ["hiringcafe", "hiring.cafe", "aggregator, 40+ ATS"],
+  ["refereeai", "RefereeAI", "direct from company pages"],
+  ["ats", "Company career pages", "Greenhouse / Lever / Ashby"],
+  ["muse", "The Muse", "curated employers"],
+  ["himalayas", "Himalayas", "remote jobs"],
+  ["rss", "Remote boards", "RemoteOK, We Work Remotely…"],
+  ["hnalgolia", "Hacker News", "Who's Hiring"],
+];
+const lines = (id) => $(id).value.split(/\n+/).map(s => s.trim()).filter(Boolean);
+const showMsg = (text, isErr) => { const m = $("drawerMsg"); m.textContent = text; m.className = "msg " + (isErr ? "err" : "ok"); };
+function renderRoster(selected) {
+  $("fSourceRoster").innerHTML = SOURCE_ROSTER.map(([v, l, note]) =>
+    `<label><input type="checkbox" value="${v}" ${selected.includes(v) ? "checked" : ""}/> <span>${l}<span class="rnote">${note}</span></span></label>`).join("");
+}
+function setRemote(v) { $("fRemote").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.v === v)); }
+$("fRemote").querySelectorAll("button").forEach(b => b.onclick = () => setRemote(b.dataset.v));
+
+// ---- per-source filter schemas (drives the structured sources editor) ----
+const SOURCE_SCHEMAS = {
+  craigslist: { label: "Craigslist (local · HTML)", fields: [
+    { key: "cities", label: "Cities", type: "list", hint: "craigslist subdomains", placeholder: "newyork\nhouston" },
+    { key: "queries", label: "Search queries", type: "list", placeholder: "bookkeeper\ndata entry" },
+    { key: "category", label: "Category", type: "select", default: "jjj", options: [["jjj","All jobs"],["acc","Accounting/Finance"],["ofc","Admin/Office"],["csr","Customer Service"],["sls","Sales"],["mar","Marketing/PR/Ad"],["hea","Healthcare"],["sof","Software/QA/DBA"],["tch","Tech support"],["lab","General labor"]] },
+    { key: "employment_type", label: "Employment type", type: "multiselect", options: [["1","Full-time"],["2","Part-time"],["3","Contract"],["4","Employee's choice"]] },
+    { key: "postal", label: "ZIP (radius center)", type: "text", placeholder: "77001" },
+    { key: "search_distance", label: "Radius (miles)", type: "number", placeholder: "25" },
+    { key: "maxPages", label: "Max pages", type: "number", placeholder: "10" } ] },
+  simplyhired: { label: "SimplyHired (local · browser)", fields: [
+    { key: "query", label: "Search query", type: "text", placeholder: "bookkeeper" },
+    { key: "location", label: "Location", type: "text", placeholder: "Houston, TX" },
+    { key: "datePostedDays", label: "Posted within", type: "select", options: [["","Any time"],["1","1 day"],["3","3 days"],["7","7 days"],["14","14 days"],["30","30 days"]] },
+    { key: "maxPages", label: "Max pages (20/pg)", type: "number", placeholder: "20" } ] },
+  hiringcafe: { label: "hiring.cafe (aggregator · browser)", fields: [
+    { key: "query", label: "Search query", type: "text", placeholder: "customer support United States" },
+    { key: "workplaceTypes", label: "Workplace", type: "multiselect", options: ["Remote","Hybrid","Onsite"] },
+    { key: "commitmentTypes", label: "Job type", type: "multiselect", options: ["Full Time","Part Time","Contract","Internship","Temporary"] },
+    { key: "maxPages", label: "Max pages (40/pg)", type: "number", placeholder: "25" } ] },
+  refereeai: { label: "RefereeAI (US · browser)", fields: [
+    { key: "query", label: "Search query", type: "text", placeholder: "customer support" },
+    { key: "maxPages", label: "Max pages (10/pg)", type: "number", placeholder: "30" } ] },
+  ats: { label: "ATS boards (Greenhouse/Lever/Ashby)", fields: [
+    { key: "boards", label: "Company boards", type: "atsboards" } ] },
+  muse: { label: "The Muse (aggregator API)", fields: [
+    { key: "location", label: "Locations", type: "list", placeholder: "New York City, NY" },
+    { key: "category", label: "Categories", type: "multiselect", options: ["Customer Service","Data Science","Finance","Accounting","Engineering","Sales","Marketing & PR","Operations","HR & Recruiting","IT","Healthcare","Project & Product Management"] },
+    { key: "level", label: "Levels", type: "multiselect", options: ["Entry Level","Mid Level","Senior Level","Management","Internship"] },
+    { key: "company", label: "Companies", type: "list", placeholder: "optional" },
+    { key: "maxPages", label: "Max pages", type: "number", placeholder: "30" } ] },
+  remotive: { label: "Remotive (remote API)", fields: [
+    { key: "query", label: "Search", type: "text" },
+    { key: "category", label: "Category", type: "select", options: [["","Any"],["software-dev","Software Dev"],["customer-support","Customer Support"],["data","Data"],["design","Design"],["sales","Sales"],["marketing","Marketing"],["finance-legal","Finance/Legal"],["hr","HR"],["all-others","All Others"]] },
+    { key: "limit", label: "Limit", type: "number", placeholder: "100" } ] },
+  himalayas: { label: "Himalayas (remote API)", fields: [
+    { key: "query", label: "Search", type: "text" },
+    { key: "category", label: "Category", type: "text" },
+    { key: "limit", label: "Per page", type: "number", placeholder: "50" },
+    { key: "pages", label: "Pages", type: "number", placeholder: "20" } ] },
+  arbeitnow: { label: "Arbeitnow (remote/EU API)", fields: [
+    { key: "maxPages", label: "Max pages", type: "number", placeholder: "20" } ] },
+  hnalgolia: { label: "Hacker News — Who's Hiring", fields: [
+    { key: "query", label: "Query", type: "text", placeholder: "virtual assistant OR data entry" },
+    { key: "maxPages", label: "Max pages", type: "number", placeholder: "10" } ] },
+  rss: { label: "RSS feeds", fields: [
+    { key: "urls", label: "Feed URLs", type: "list", placeholder: "https://remoteok.com/rss" } ] },
+  wp_job_manager: { label: "Career pages (WP Job Manager)", fields: [
+    { key: "sites", label: "Career-page URLs", type: "list", placeholder: "https://company.com" } ] },
+  scrape: { label: "Walled scrape (Indeed/ZipRecruiter — needs unblocker)", fields: [
+    { key: "provider", label: "Provider", type: "select", options: [["indeed","Indeed"],["ziprecruiter","ZipRecruiter"]] },
+    { key: "query", label: "Query", type: "text" },
+    { key: "location", label: "Location", type: "text" },
+    { key: "enabled", label: "Enabled", type: "boolean" },
+    { key: "unblocker", label: "Unblocker URL", type: "text", placeholder: "https://..." } ] },
+};
+function defaultSource(type) {
+  const base = { type, interval: "0 */3 * * *" };
+  const d = {
+    craigslist: { cities: ["newyork"], category: "jjj", queries: ["data entry"], interval: "*/15 * * * *" },
+    rss: { urls: ["https://remoteok.com/rss"], interval: "*/10 * * * *" },
+    wp_job_manager: { sites: [] }, ats: { boards: [{ provider: "greenhouse", client: "stripe" }] },
+    simplyhired: { query: "bookkeeper", location: "Houston, TX" },
+    hiringcafe: { query: "customer support United States" }, refereeai: { query: "customer support" },
+    muse: { category: ["Customer Service"], interval: "*/30 * * * *" }, remotive: { limit: 100, interval: "0 * * * *" },
+    himalayas: { limit: 50, pages: 20, interval: "0 * * * *" }, arbeitnow: { interval: "0 * * * *" },
+    hnalgolia: { query: "hiring", interval: "0 */4 * * *" }, scrape: { provider: "indeed", enabled: false },
+  }[type] || {};
+  return { ...base, ...d };
+}
+
+let editingSources = [], lastSourcesJson = "";
+function syncSourcesJson() { lastSourcesJson = JSON.stringify(editingSources, null, 2); if ($("fSources")) $("fSources").value = lastSourcesJson; }
+
+function renderField(src, f, idx) {
+  const v = src[f.key];
+  const lab = `<label>${f.label}${f.hint ? ` <span class="hint">${f.hint}</span>` : ""}</label>`;
+  const wrap = (inner, full) => `<div class="${full ? "full" : ""}">${lab}${inner}</div>`;
+  if (f.type === "text") return wrap(`<input type="text" data-i="${idx}" data-k="${f.key}" data-t="text" value="${esc(v ?? "")}" placeholder="${esc(f.placeholder || "")}"/>`);
+  if (f.type === "number") return wrap(`<input type="number" data-i="${idx}" data-k="${f.key}" data-t="number" value="${v ?? ""}" placeholder="${esc(f.placeholder || "")}"/>`);
+  if (f.type === "boolean") return wrap(`<div class="chkrow"><label><input type="checkbox" data-i="${idx}" data-k="${f.key}" data-t="bool" ${v ? "checked" : ""}/> on</label></div>`, true);
+  if (f.type === "list") return wrap(`<textarea data-i="${idx}" data-k="${f.key}" data-t="list" placeholder="${esc(f.placeholder || "")}">${esc((Array.isArray(v) ? v : []).join("\n"))}</textarea>`, true);
+  if (f.type === "select") { const o = f.options.map(x => { const [val, l] = Array.isArray(x) ? x : [x, x]; return `<option value="${esc(val)}" ${String(v ?? f.default ?? "") === String(val) ? "selected" : ""}>${esc(l)}</option>`; }).join(""); return wrap(`<select data-i="${idx}" data-k="${f.key}" data-t="text">${o}</select>`); }
+  if (f.type === "multiselect") { const arr = (Array.isArray(v) ? v : []).map(String); const o = f.options.map(x => { const [val, l] = Array.isArray(x) ? x : [x, x]; return `<label><input type="checkbox" data-i="${idx}" data-k="${f.key}" data-t="multi" value="${esc(val)}" ${arr.includes(String(val)) ? "checked" : ""}/> ${esc(l)}</label>`; }).join(""); return wrap(`<div class="chkrow">${o}</div>`, true); }
+  if (f.type === "atsboards") { const rows = (Array.isArray(v) ? v : []).map((b, ri) => atsRow(idx, ri, b)).join(""); return wrap(`<div>${rows}</div><span class="src-add-link" data-atsadd="${idx}">+ add board</span>`, true); }
+  return "";
+}
+function atsRow(idx, ri, b) { const opts = ["greenhouse", "lever", "ashby", "workable"].map(x => `<option value="${x}" ${b.provider === x ? "selected" : ""}>${x}</option>`).join(""); return `<div class="ats-row"><select data-atsp="${idx}_${ri}">${opts}</select><input type="text" data-atsc="${idx}_${ri}" value="${esc(b.client || "")}" placeholder="board token e.g. stripe"/><button type="button" class="rm" data-atsrm="${idx}_${ri}">×</button></div>`; }
+
+function renderSourcesEditor() {
+  const types = Object.keys(SOURCE_SCHEMAS);
+  $("sourcesEditor").innerHTML = editingSources.map((src, idx) => {
+    const schema = SOURCE_SCHEMAS[src.type] || { fields: [] };
+    const typeOpts = types.map(t => `<option value="${t}" ${src.type === t ? "selected" : ""}>${SOURCE_SCHEMAS[t].label}</option>`).join("");
+    return `<div class="src-card"><div class="src-head"><select data-typesel="${idx}">${typeOpts}</select><input type="text" data-i="${idx}" data-k="interval" data-t="text" value="${esc(src.interval || "0 */3 * * *")}" title="cron interval" style="width:128px"/><button type="button" class="rm" data-rmsrc="${idx}">×</button></div><div class="src-fields">${schema.fields.map(f => renderField(src, f, idx)).join("")}</div></div>`;
+  }).join("");
+  wireSourcesEditor(); syncSourcesJson();
+}
+function wireSourcesEditor() {
+  const root = $("sourcesEditor");
+  root.querySelectorAll("[data-k]").forEach(el => el.onchange = () => {
+    const i = +el.dataset.i, k = el.dataset.k, t = el.dataset.t, src = editingSources[i];
+    if (t === "number") src[k] = el.value === "" ? undefined : Number(el.value);
+    else if (t === "bool") src[k] = el.checked;
+    else if (t === "list") src[k] = el.value.split(/\n+/).map(s => s.trim()).filter(Boolean);
+    else if (t === "multi") src[k] = [...root.querySelectorAll(`[data-k="${k}"][data-t="multi"]`)].filter(c => +c.dataset.i === i && c.checked).map(c => c.value);
+    else src[k] = el.value;
+    syncSourcesJson();
+  });
+  root.querySelectorAll("[data-typesel]").forEach(sel => sel.onchange = () => { const i = +sel.dataset.typesel, interval = editingSources[i].interval; editingSources[i] = { ...defaultSource(sel.value), interval }; renderSourcesEditor(); });
+  root.querySelectorAll("[data-rmsrc]").forEach(b => b.onclick = () => { editingSources.splice(+b.dataset.rmsrc, 1); renderSourcesEditor(); });
+  root.querySelectorAll("[data-atsp]").forEach(sel => sel.onchange = () => { const [i, ri] = sel.dataset.atsp.split("_").map(Number); editingSources[i].boards[ri].provider = sel.value; syncSourcesJson(); });
+  root.querySelectorAll("[data-atsc]").forEach(inp => inp.onchange = () => { const [i, ri] = inp.dataset.atsc.split("_").map(Number); editingSources[i].boards[ri].client = inp.value.trim(); syncSourcesJson(); });
+  root.querySelectorAll("[data-atsrm]").forEach(b => b.onclick = () => { const [i, ri] = b.dataset.atsrm.split("_").map(Number); editingSources[i].boards.splice(ri, 1); renderSourcesEditor(); });
+  root.querySelectorAll("[data-atsadd]").forEach(b => b.onclick = () => { const i = +b.dataset.atsadd; (editingSources[i].boards = editingSources[i].boards || []).push({ provider: "greenhouse", client: "" }); renderSourcesEditor(); });
+}
+function fillForm(c) {
+  const s = c.search || {};
+  $("fName").value = c.name || "";
+  $("fActive").checked = c.active !== false;
+  $("fKeywords").value = (s.keywords || []).join("\n");
+  $("fExclude").value = (s.exclude || []).join("\n");
+  $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
+  $("fLocation").value = s.location || "";
+  setRemote(s.remote || "any");
+  const jt = s.jobTypes || [];
+  $("fJobTypes").querySelectorAll("input").forEach(i => i.checked = jt.includes(i.value));
+  $("fDatePosted").value = String(s.datePostedDays || 0);
+  $("fCategory").value = s.category || "";
+  $("fSeniority").value = s.seniority || "any";
+  $("fMatchIn").value = s.matchIn || "all";
+  $("fKeywordMode").value = s.keywordMode || "any";
+  $("fSearchDepth").value = s.searchDepth || "deep";
+  renderRoster(c.sources || []);
+  $("fWebhook").value = c.delivery?.webhook_url || "";
+}
+
+function collectForm() {
+  const remote = $("fRemote").querySelector("button.active")?.dataset.v || "any";
+  const jobTypes = [...$("fJobTypes").querySelectorAll("input:checked")].map(i => i.value);
+  const sources = [...$("fSourceRoster").querySelectorAll("input:checked")].map(i => i.value);
+  if (!sources.length) throw new Error("Pick at least one place to search");
+  return {
+    name: $("fName").value.trim(), active: $("fActive").checked,
+    search: {
+      keywords: lines("fKeywords"), exclude: lines("fExclude"),
+      excludeCompanies: lines("fExcludeCompanies"),
+      location: $("fLocation").value.trim() || undefined,
+      remote, jobTypes, datePostedDays: Number($("fDatePosted").value) || 0,
+      category: $("fCategory").value || undefined,
+      seniority: $("fSeniority").value || "any",
+      matchIn: $("fMatchIn").value || "all",
+      keywordMode: $("fKeywordMode").value || "any",
+      searchDepth: $("fSearchDepth").value || "deep",
+    },
+    sources,
+    delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
+  };
+}
+
+async function openEditor(name) {
+  editingName = name; editingConfig = null;
+  $("drawerTitle").textContent = name ? "Edit search · " + name : "New search";
+  $("deleteBtn").style.display = name ? "inline-flex" : "none";
+  const cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT);
+  editingConfig = cfg; fillForm(cfg); showMsg("", false);
+  $("drawerBg").classList.add("open"); $("drawer").classList.add("open");
+}
+const closeEditor = () => { $("drawerBg").classList.remove("open"); $("drawer").classList.remove("open"); };
+
+async function saveClient() {
+  let cfg; try { cfg = collectForm(); } catch (e) { return showMsg(e.message, true); }
+  if (!cfg.name) return showMsg("Name is required", true);
+  showMsg("Saving…", false);
+  const editing = !!editingName;
+  const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(editingName) : "/api/clients", {
+    method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg)
+  });
+  const data = await res.json();
+  if (!res.ok) return showMsg(data.error || "Save failed", true);
+  showMsg("Saved ✓", false);
+  await loadConfig();
+  if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
+  setTimeout(closeEditor, 450);
+}
+
+async function deleteClient() {
+  if (!editingName) return;
+  if (!confirm(`Delete client "${editingName}"? This removes its matches.`)) return;
+  await fetch("/api/clients/" + encodeURIComponent(editingName), { method: "DELETE" });
+  if (state.client === editingName) { state.client = ""; localStorage.setItem("se_client", ""); }
+  closeEditor(); await loadConfig();
+  $("tablePanel").classList.toggle("hide-client", state.client !== "");
+  loadStats(); loadMatches();
+}
+
+async function testWebhook() {
+  const url = $("fWebhook").value.trim();
+  if (!url) return showMsg("Enter a webhook URL first", true);
+  showMsg("Sending test…", false);
+  try {
+    const res = await fetch("/api/test-webhook", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, client: $("fName").value || "test" }) });
+    const data = await res.json();
+    if (res.ok && data.ok) showMsg(`Test delivered (HTTP ${data.status})`, false);
+    else showMsg("Test failed: " + (data.error || ("HTTP " + data.status)), true);
+  } catch (e) { showMsg("Test failed: " + e.message, true); }
+}
+
+$("newBtn").onclick = () => openEditor(null);
+$("editBtn").onclick = () => { if (state.client) openEditor(state.client); };
+$("drawerClose").onclick = closeEditor; $("cancelBtn").onclick = closeEditor; $("drawerBg").onclick = closeEditor;
+$("saveBtn").onclick = saveClient; $("deleteBtn").onclick = deleteClient; $("testWebhook").onclick = testWebhook;
+
+(async () => {
+  await loadConfig();
+  $("tablePanel").classList.toggle("hide-client", state.client !== "");
+  loadStats(); loadMatches();
+  setInterval(() => { loadConfig(); loadStats(); }, 60000);
+})();
+</script>
+</body>
+</html>

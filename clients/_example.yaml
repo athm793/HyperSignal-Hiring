@@ -1,0 +1,63 @@
+# Template client. Files starting with "_" are ignored by the loader.
+# Copy to <yourclient>.yaml and edit. Adding a client = drop a file, no code change.
+name: example
+active: true
+
+sources:
+  # Craigslist HTML (local backbone). cities = craigslist subdomains.
+  - type: craigslist
+    interval: "*/15 * * * *"
+    cities: [newyork, sfbay, chicago]
+    category: jjj                       # jobs section
+    queries: ["bookkeeper", "data entry"]
+
+  # Any native RSS/Atom feed URL, polled directly.
+  - type: rss
+    interval: "*/10 * * * *"
+    urls: [https://remoteok.com/rss]
+
+  # Watch specific company career pages (WordPress WP Job Manager plugin).
+  - type: wp_job_manager
+    interval: "0 */6 * * *"
+    sites: ["https://somecompany.com"]
+
+  # Public keyless ATS boards — best company-level signal (company name + velocity).
+  - type: ats
+    interval: "0 */6 * * *"
+    boards:
+      - { provider: greenhouse, client: stripe }
+      - { provider: lever, client: leverdemo }
+      - { provider: ashby, client: ramp }
+
+  # Keyless aggregators
+  - type: muse
+    interval: "*/30 * * * *"
+    location: ["New York City, NY"]
+    category: ["Customer Service"]
+  - type: remotive   # interval limit param optional
+    interval: "0 * * * *"
+    limit: 100
+  - type: arbeitnow
+    interval: "0 * * * *"
+  - type: himalayas
+    interval: "0 * * * *"
+    limit: 50
+  - type: hnalgolia
+    interval: "0 */4 * * *"
+    query: "hiring remote"
+
+filters:
+  include_keywords: ["bookkeeper", "data entry", "customer support"]
+  exclude_keywords: ["senior", "director"]
+  geos:
+    country: US
+    # states: ["NY", "CA"]     # optional: restrict to states (remote jobs still pass)
+    # cities: ["new york"]     # optional: substring match on location
+  # remote_only: true          # only remote postings
+
+company_signals:
+  min_open_roles: 2
+  flag_repeat_postings: true
+
+delivery:
+  # webhook_url: ${EXAMPLE_WEBHOOK}   # POSTs only new matches; supports ${ENV_VAR}

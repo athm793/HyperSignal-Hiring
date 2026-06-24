@@ -1,0 +1,44 @@
+# Second client — a DIFFERENT ICP, to show per-client views.
+# A recruiter sourcing REMOTE software/design/product roles. Rename or delete freely.
+name: remote-tech
+active: true
+
+sources:
+  - type: rss
+    interval: "*/10 * * * *"
+    urls:
+      - https://remoteok.com/rss
+      - https://remotive.com/remote-jobs/feed
+  - type: remotive
+    interval: "0 * * * *"
+    limit: 100
+  - type: ats
+    interval: "0 */6 * * *"
+    boards:
+      - { provider: greenhouse, client: gitlab }
+      - { provider: ashby, client: linear }
+      - { provider: ashby, client: vanta }
+
+filters:
+  include_keywords:
+    - engineer
+    - developer
+    - designer
+    - "data scientist"
+    - "product manager"
+    - devops
+    - frontend
+    - backend
+    - "full stack"
+  exclude_keywords:
+    - intern
+    - unpaid
+    - manager        # keep IC roles; recruiter wants builders not managers
+  remote_only: true
+
+company_signals:
+  min_open_roles: 3
+  flag_repeat_postings: true
+
+delivery:
+  # webhook_url: ${REMOTE_TECH_WEBHOOK}

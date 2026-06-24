@@ -1,0 +1,36 @@
+{
+  "name": "hypersignal-hiring",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local multi-client hiring-signal engine. Polls open RSS feeds, public keyless job APIs, and Craigslist HTML; matches postings against per-client ICP filters; delivers to a local dashboard and per-client webhooks.",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "probe": "node probe.mjs",
+    "probe:cl": "node probe-craigslist.mjs",
+    "probe:browser": "tsx src/probeBrowser.ts",
+    "cycle": "tsx src/cli.ts cycle",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "express": "^4.21.2",
+    "fingerprint-generator": "^2.1.58",
+    "fingerprint-injector": "^2.1.58",
+    "js-yaml": "^4.1.0",
+    "node-cron": "^3.0.3",
+    "playwright": "^1.49.1",
+    "rss-parser": "^3.13.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.10.5",
+    "@types/node-cron": "^3.0.11",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
