@@ -586,7 +586,26 @@
         <textarea id="acKeywords" rows="2" placeholder="customer support&#10;data entry"></textarea>
       </div>
       <div class="grid2">
-        <div class="field"><label>Location <span class="hint">blank = anywhere</span></label><input type="text" id="acLocation" placeholder="United States" /></div>
+        <div class="field"><label>Country <span class="hint">filters by the job's location</span></label>
+          <select id="acLocation">
+            <option value="">Anywhere</option>
+            <option value="United States">United States</option>
+            <option value="Canada">Canada</option>
+            <option value="United Kingdom">United Kingdom</option>
+            <option value="Ireland">Ireland</option>
+            <option value="Australia">Australia</option>
+            <option value="New Zealand">New Zealand</option>
+            <option value="India">India</option>
+            <option value="Germany">Germany</option>
+            <option value="France">France</option>
+            <option value="Netherlands">Netherlands</option>
+            <option value="Spain">Spain</option>
+            <option value="Singapore">Singapore</option>
+            <option value="Philippines">Philippines</option>
+            <option value="Mexico">Mexico</option>
+            <option value="Brazil">Brazil</option>
+          </select>
+        </div>
         <div class="field"><label>Remote</label>
           <select id="acRemote"><option value="any">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select>
         </div>
@@ -1324,7 +1343,7 @@ function acParamsHtml(p, total) {
   return [
     `<span class="ac-pchip"><b>${(total || 0).toLocaleString()}</b> companies</span>`,
     `<span class="ac-pchip">Roles: ${kw.length ? esc(kw.join(", ")) : "any"}</span>`,
-    `<span class="ac-pchip">Location: ${s.location ? esc(s.location) : "anywhere"}</span>`,
+    `<span class="ac-pchip">Country: ${s.location ? esc(s.location) : "anywhere"}</span>`,
     `<span class="ac-pchip">Remote: ${esc(s.remote || "any")}</span>`,
     `<span class="ac-pchip">Posted: ${s.datePostedDays ? "≤ " + s.datePostedDays + "d" : "any time"}</span>`,
   ].join("");

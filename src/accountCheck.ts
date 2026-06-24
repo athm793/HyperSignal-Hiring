@@ -54,6 +54,35 @@ export function companyMatches(target: string, jobCompany: string | null): boole
   return a === b || b.includes(a) || a.includes(b);
 }
 
+// Country → name fragments that appear in a job's formatted location ("Orlando, Florida, United
+// States"). We post-filter on these because hiring.cafe's location facet doesn't honor a bare
+// country string. Keys must match the UI dropdown's option values exactly.
+const COUNTRY_ALIASES: Record<string, string[]> = {
+  "United States": ["united states", "u.s.a", "u.s.", "usa"],
+  "Canada": ["canada"],
+  "United Kingdom": ["united kingdom", "england", "scotland", "wales", "britain"],
+  "Ireland": ["ireland"],
+  "Australia": ["australia"],
+  "New Zealand": ["new zealand"],
+  "India": ["india"],
+  "Germany": ["germany", "deutschland"],
+  "France": ["france"],
+  "Netherlands": ["netherlands", "holland"],
+  "Spain": ["spain"],
+  "Singapore": ["singapore"],
+  "Philippines": ["philippines"],
+  "Mexico": ["mexico"],
+  "Brazil": ["brazil", "brasil"],
+};
+/** Does a job's location belong to the chosen country? Empty filter or unknown location → keep. */
+export function locationMatchesCountry(jobLocation: string | null, country?: string): boolean {
+  if (!country) return true;                 // "Anywhere"
+  const loc = (jobLocation ?? "").toLowerCase().trim();
+  if (!loc) return true;                      // location unknown → don't drop (treated like undated jobs)
+  const aliases = COUNTRY_ALIASES[country] ?? [country.toLowerCase()];
+  return aliases.some((a) => loc.includes(a));
+}
+
 export interface AccountHit {
   input_company: string; matched_company: string | null; title: string;
   location: string | null; state: string | null; remote: boolean;
@@ -89,11 +118,10 @@ export async function runAccountCheck(
   const client = searchClient(search);
   const wp = remoteToWorkplace(search.remote);
   const ct = search.jobTypes?.length ? search.jobTypes : undefined;
-  const locations = search.location ? [search.location] : undefined;
-  // The cache key includes the facets that change hiring.cafe's results (remote / job type /
-  // location), so the cached jobs are correct for those. Keywords/seniority/date are applied by
-  // the matcher per request, so tweaking them reuses the cache.
-  const facetKey = `${search.remote ?? "any"}|${(search.jobTypes ?? []).join(",")}|${search.location ?? ""}`;
+  // The cache key includes only the facets we actually send to hiring.cafe (remote / job type).
+  // Location is applied as a LOCAL post-filter (hiring.cafe ignores a bare country string), and
+  // keywords/seniority/date are applied per request — so changing any of those reuses the cache.
+  const facetKey = `${search.remote ?? "any"}|${(search.jobTypes ?? []).join(",")}`;
 
   // de-dupe input companies (case-insensitive) → cache keys
   const seenKey = new Set<string>();
@@ -119,6 +147,7 @@ export async function runAccountCheck(
     for (const j of jobs) {
       const m = evaluate(j, client);
       if (!m) continue;
+      if (!locationMatchesCountry(j.location, search.location)) continue; // country post-filter
       const dedupKey = (j.url || j.externalId || `${j.company}|${j.title}|${j.location}`).toLowerCase();
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
@@ -155,7 +184,8 @@ export async function runAccountCheck(
     const searchState: Record<string, unknown> = { companyNames: batch.map((b) => b.name) };
     if (wp) searchState.workplaceTypes = wp;
     if (ct) searchState.commitmentTypes = ct;
-    if (locations) searchState.locations = locations;
+    // Note: no `locations` here — we fetch all of a company's jobs and apply the country filter
+    // locally (hiring.cafe ignores a plain country string, which is why foreign jobs leaked).
     const jobs = await fetchBatchJobs(searchState, maxPages, () => !!control?.stopped); // retries on block; winds down on stop
     const batchHits: AccountHit[] = [];
     for (const b of batch) {

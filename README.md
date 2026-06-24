@@ -177,11 +177,13 @@ Every check is **saved, named, and searchable** — runs continue server-side (i
 browser tab) and can be stopped, re-opened, and exported at any time.
 
 1. **+ New check** → name it, upload a CSV of **company names** (one per line, or a `company`
-   column), and set role keywords + filters (location, remote, posted-within).
+   column), and set role keywords + filters (**country** dropdown, remote, posted-within).
 2. For each company we query a 40+-ATS aggregator's **company facet** (deterministic — the
-   canonical employer entity, not a text search), then apply your filters with the same matcher
-   the dashboard uses. A full-text fallback catches names that differ from the canonical
-   (e.g. "Yum Brands" vs "Yum! Brands").
+   canonical employer entity, not a text search), pull all of that company's openings, then apply
+   your filters with the same matcher the dashboard uses. A full-text fallback catches names that
+   differ from the canonical (e.g. "Yum Brands" vs "Yum! Brands"). The **country** filter is a
+   local post-filter on each job's location (the aggregator ignores a bare country string), so a
+   US check won't surface London/India roles; switching country re-filters instantly from cache.
 3. The detail view shows the **search parameters**, a live progress bar, and a results table that
    **builds row-by-row in real time** as the run progresses — each opening with the **matched
    company name** (so you can confirm the right employer), role, location, status, and apply URL.
