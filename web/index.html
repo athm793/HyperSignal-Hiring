@@ -515,7 +515,7 @@
 
     <div class="sec">1 · Companies</div>
     <div class="field">
-      <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of companies</div>
+      <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of companies<span class="rnote" style="display:block">up to 50 MB</span></div>
       <input type="file" id="acFile" accept=".csv,text/csv,text/plain" style="display:none" />
       <div id="acMapWrap" style="display:none; margin-top:10px">
         <div class="grid2">
@@ -1150,7 +1150,7 @@ $("acPasteToggle").onclick = () => {
   } else {
     acMode = "paste"; acRows = null; $("acMapWrap").style.display = "none";
     $("acNames").style.display = "block"; $("acNames").focus();
-    $("acDrop").innerHTML = "Click to upload a <b>.csv</b> of companies";
+    $("acDrop").innerHTML = 'Click to upload a <b>.csv</b> of companies<span class="rnote" style="display:block">up to 50 MB</span>';
     $("acPasteToggle").textContent = "use a CSV upload instead";
     acUpdateCount();
   }

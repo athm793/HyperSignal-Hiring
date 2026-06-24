@@ -22,7 +22,7 @@ const WEB_DIR = join(__dirname, "..", "web");
 
 export function startServer(port: number): void {
   const app = express();
-  app.use(express.json({ limit: "10mb" })); // account-check can POST a large company list
+  app.use(express.json({ limit: "50mb" })); // account-check can POST a large company list
   app.use(express.static(WEB_DIR));
 
   app.get("/api/matches", (req, res) => {
