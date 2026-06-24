@@ -1071,7 +1071,6 @@ function acParseCSV(text) {
   if (field.length || row.length) { row.push(field); rows.push(row); }
   return rows.filter((r) => r.some((c) => c.trim() !== "")); // drop blank rows
 }
-const acParseNames = (text) => [...new Set(text.split(/\r?\n/).map((l) => l.split(",")[0].trim()).filter(Boolean))];
 const acHeaderish = (cell) => /^(compan(y|ies)|name|employer|account|organi[sz]ation|org|business|domain|website)s?$/i.test((cell || "").trim());
 function acDetectHeader(rows) { return rows.length > 1 && rows[0].some(acHeaderish); }
 function acColumns() {
@@ -1085,11 +1084,24 @@ function acBestColumn(cols) {
   if (i < 0) i = cols.findIndex((c) => /name/i.test(c));
   return i < 0 ? 0 : i;
 }
-function acColumnValues() {
+// Raw cell strings for the chosen column (file) or the pasted lines.
+function acCells() {
+  if (acMode === "paste") return $("acNames").value.split(/\r?\n/).map((l) => l.split(",")[0]);
   if (!acRows) return [];
   const idx = Number($("acColumn").value) || 0;
   const data = $("acHeader").checked ? acRows.slice(1) : acRows;
-  return [...new Set(data.map((r) => (r[idx] || "").trim()).filter(Boolean))];
+  return data.map((r) => r[idx] || "");
+}
+// Dedup case-insensitively (keep first-seen casing); report blanks + duplicates dropped.
+function acDedup(cells) {
+  const seen = new Set(); const values = []; let dupes = 0, blanks = 0;
+  for (const raw of cells) {
+    const v = (raw || "").trim();
+    if (!v) { blanks++; continue; }
+    const k = v.toLowerCase();
+    if (seen.has(k)) dupes++; else { seen.add(k); values.push(v); }
+  }
+  return { values, dupes, blanks };
 }
 function acRenderMap(resetCol) {
   if (!acRows) { $("acMapWrap").style.display = "none"; return; }
@@ -1101,14 +1113,19 @@ function acRenderMap(resetCol) {
   acRenderPreview();
 }
 function acRenderPreview() {
-  const vals = acColumnValues();
-  const rows = vals.slice(0, 10).map((v) => `<tr><td>${esc(v)}</td></tr>`).join("") || `<tr class="none"><td>(no values in this column)</td></tr>`;
-  $("acPreview").innerHTML = `<table class="ac"><thead><tr><th>Preview — first ${Math.min(10, vals.length)} of ${vals.length}</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const { values } = acDedup(acCells());
+  const rows = values.slice(0, 10).map((v) => `<tr><td>${esc(v)}</td></tr>`).join("") || `<tr class="none"><td>(no values in this column)</td></tr>`;
+  $("acPreview").innerHTML = `<table class="ac"><thead><tr><th>Preview — first ${Math.min(10, values.length)} of ${values.length}</th></tr></thead><tbody>${rows}</tbody></table>`;
   acUpdateCount();
 }
 function acUpdateCount() {
-  acCompanies = acMode === "paste" ? acParseNames($("acNames").value) : acColumnValues();
-  $("acCount").textContent = `${acCompanies.length} compan${acCompanies.length === 1 ? "y" : "ies"} selected`;
+  const { values, dupes, blanks } = acDedup(acCells());
+  acCompanies = values;
+  const drops = [];
+  if (dupes) drops.push(`${dupes} duplicate${dupes === 1 ? "" : "s"}`);
+  if (blanks) drops.push(`${blanks} blank${blanks === 1 ? "" : "s"}`);
+  $("acCount").innerHTML = `${values.length} compan${values.length === 1 ? "y" : "ies"} selected`
+    + (drops.length ? ` <span style="color:var(--faint)">· ${drops.join(" & ")} skipped</span>` : "");
 }
 $("acDrop").onclick = () => $("acFile").click();
 $("acFile").onchange = async () => {
