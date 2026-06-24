@@ -1071,8 +1071,12 @@ function acParseCSV(text) {
   if (field.length || row.length) { row.push(field); rows.push(row); }
   return rows.filter((r) => r.some((c) => c.trim() !== "")); // drop blank rows
 }
-const acHeaderish = (cell) => /^(compan(y|ies)|name|employer|account|organi[sz]ation|org|business|domain|website)s?$/i.test((cell || "").trim());
-function acDetectHeader(rows) { return rows.length > 1 && rows[0].some(acHeaderish); }
+const acHeaderish = (cell) => { const c = (cell || "").trim(); return c.length > 0 && c.length <= 28 && /\b(compan(y|ies)|names?|employer|account|organi[sz]ation|org|business|vendor|supplier|domain|website|url)\b/i.test(c); };
+function acDetectHeader(rows) {
+  if (rows.length < 2) return false;
+  const cols = Math.max(...rows.map((r) => r.length));
+  return cols > 1 ? true : acHeaderish(rows[0][0]); // multi-column CSVs essentially always have a header row
+}
 function acColumns() {
   if (!acRows || !acRows.length) return [];
   const n = Math.max(...acRows.map((r) => r.length));
