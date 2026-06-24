@@ -53,6 +53,11 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS account_cache (
+    company_key TEXT PRIMARY KEY,   -- normalized company name
+    jobs_json TEXT NOT NULL,        -- that company's hiring.cafe jobs (RawJob[])
+    fetched_at TEXT DEFAULT (datetime('now'))
+  );
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
 `);
@@ -133,6 +138,28 @@ export function dbSaveSettings(s: AppSettings): void {
   setSetting.run("retentionMode", String(s.retentionMode));
   setSetting.run("retentionDays", String(s.retentionDays));
   setSetting.run("webhookBatchSize", String(s.webhookBatchSize));
+}
+
+// ---- Account-check cache (per company → its hiring.cafe jobs, with a TTL) ----
+/** Return cached jobs for the given normalized keys that are still fresh (within ttlHours). */
+export function dbGetAccountCache(keys: string[], ttlHours: number): Map<string, unknown[]> {
+  const out = new Map<string, unknown[]>();
+  if (!keys.length) return out;
+  const ph = keys.map(() => "?").join(",");
+  const rows = db.prepare(
+    `SELECT company_key, jobs_json FROM account_cache
+     WHERE company_key IN (${ph}) AND fetched_at >= datetime('now', ?)`,
+  ).all(...keys, `-${ttlHours} hours`) as { company_key: string; jobs_json: string }[];
+  for (const r of rows) { try { out.set(r.company_key, JSON.parse(r.jobs_json)); } catch { /* skip bad json */ } }
+  return out;
+}
+const upsertAccountCache = db.prepare(
+  `INSERT INTO account_cache (company_key, jobs_json, fetched_at) VALUES (?, ?, datetime('now'))
+   ON CONFLICT(company_key) DO UPDATE SET jobs_json = excluded.jobs_json, fetched_at = excluded.fetched_at`,
+);
+/** Cache a company's jobs (store [] for not-hiring so we don't re-query it). */
+export function dbSetAccountCache(key: string, jobs: unknown[]): void {
+  upsertAccountCache.run(key, JSON.stringify(jobs ?? []));
 }
 
 /** How many jobs are older than `days` (by posted_at, falling back to seen_at). */

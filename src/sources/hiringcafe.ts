@@ -6,6 +6,7 @@
 // deep facet set (industry, size, funding, seniority, YOE, visa, clearance, compensation).
 import { withPage, jitter } from "./browser.ts";
 import { makeJob, extractDomain } from "../normalize.ts";
+import type { Page } from "playwright";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://hiring.cafe";
@@ -20,32 +21,34 @@ export async function hiringCafeAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (Array.isArray(cfg.commitmentTypes) && cfg.commitmentTypes.length) searchState.commitmentTypes = cfg.commitmentTypes;
   if (Array.isArray(cfg.locations) && cfg.locations.length) searchState.locations = cfg.locations;
   Object.assign(searchState, (cfg.searchState as object) ?? {});
+
+  const jobs = await withPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages));
+  console.log(`[hiringcafe] "${query || JSON.stringify(searchState).slice(0, 40)}" → ${jobs.length} jobs (structured)`);
+  return jobs;
+}
+
+/** Scrape hiring.cafe's structured ssrHits for a given searchState, on an already-open page.
+ *  Shared by the adapter (serial) and the account-check (its own concurrency pool). */
+export async function scrapeHiringCafe(page: Page, searchState: Record<string, unknown>, maxPages: number): Promise<RawJob[]> {
   const enc = encodeURIComponent(JSON.stringify(searchState));
-
-  return withPage({ site: "hiringcafe", timeoutMs: 45000 }, async (page) => {
-    const hits: Hit[] = [];
-    const seen = new Set<string>();
-    for (let n = 0; n < maxPages; n++) {
-      await page.goto(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
-      try { await page.waitForSelector('a[href^="/job/"]', { timeout: 15000 }); }
-      catch { if (n === 0) console.warn(`[hiringcafe] "${query}" — no results rendered`); break; }
-      await page.waitForTimeout(400);
-      // pull the structured ssrHits straight out of __NEXT_DATA__
-      const batch = (await page.evaluate(() => {
-        const nd = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__;
-        return (nd?.props?.pageProps?.ssrHits ?? []) as unknown[];
-      })) as Hit[];
-      if (!batch.length) break;
-      let fresh = 0;
-      for (const h of batch) { const id = h?.id; if (id && !seen.has(id)) { seen.add(id); hits.push(h); fresh++; } }
-      if (fresh === 0) break; // page returned only dupes → end of results
-      await jitter(800, 1600);
-    }
-
-    const jobs = hits.map((h) => mapHit(h)).filter((j): j is RawJob => !!j && !!j.title && j.title !== "(untitled)");
-    console.log(`[hiringcafe] "${query}" → ${jobs.length} jobs (structured)`);
-    return jobs;
-  });
+  const hits: Hit[] = [];
+  const seen = new Set<string>();
+  for (let n = 0; n < maxPages; n++) {
+    await page.goto(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
+    try { await page.waitForSelector('a[href^="/job/"]', { timeout: 15000 }); }
+    catch { break; }
+    await page.waitForTimeout(400);
+    const batch = (await page.evaluate(() => {
+      const nd = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__;
+      return (nd?.props?.pageProps?.ssrHits ?? []) as unknown[];
+    })) as Hit[];
+    if (!batch.length) break;
+    let fresh = 0;
+    for (const h of batch) { const id = h?.id; if (id && !seen.has(id)) { seen.add(id); hits.push(h); fresh++; } }
+    if (fresh === 0) break; // only dupes → end of results
+    await jitter(800, 1600);
+  }
+  return hits.map((h) => mapHit(h)).filter((j): j is RawJob => !!j && !!j.title && j.title !== "(untitled)");
 }
 
 interface Hit {

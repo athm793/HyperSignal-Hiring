@@ -1,14 +1,22 @@
 // Account check: "are these companies hiring for this role?" Input is a CSV of COMPANY NAMES.
-// For each name we query hiring.cafe (its structured ssrHits give a clean company_name on every
-// job), keep jobs whose company matches the target (variant-tolerant, deterministic on our side),
-// then apply the user's role/location/etc. filters via the same matcher the dashboard uses.
+//
+// Fast path: hiring.cafe's `companyNames` facet accepts an ARRAY, so we query MANY companies per
+// browser session (batched) instead of one-at-a-time, run those batches concurrently, and CACHE
+// each company's jobs so repeat checks are near-instant. The matcher then applies the user's
+// role/seniority/date/keyword filters per request (so changing keywords reuses the cache).
 //
 // NOTE: a domain-first / ATS-board resolver is intentionally PARKED below (disabled) until we
 // re-enable domain inputs — see resolveViaAtsDomain_DISABLED.
-import { hiringCafeAdapter } from "./sources/hiringcafe.ts";
+import { runPage, Semaphore } from "./sources/browser.ts";
+import { scrapeHiringCafe } from "./sources/hiringcafe.ts";
+import { dbGetAccountCache, dbSetAccountCache } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { remoteToWorkplace } from "./materialize.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
+
+const BATCH_SIZE = Math.max(1, Number(process.env.ACCOUNT_BATCH ?? 40));      // companies per browser query
+const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 6)); // parallel browser sessions (tune via env; higher = faster but more Cloudflare-burst risk)
+const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
 
 /** Strip punctuation + legal/suffix noise so "Domino's Pizza LLC" ≈ "Dominos". */
 export function normalizeCompany(s: string | null | undefined): string {
@@ -35,57 +43,92 @@ export interface AccountHit {
 }
 export interface CompanyResult { input: string; matched: number; companyNames: string[]; hits: AccountHit[] }
 
-/** Build a throwaway ClientConfig so we can reuse evaluate() for role/location/seniority/date filters. */
+/** Build a throwaway ClientConfig so we can reuse evaluate() for role/seniority/date filters. */
 function searchClient(search: SearchSpec): ClientConfig {
   return { name: "_accountcheck", active: true, sources: [], search };
 }
 
 /**
- * Run the check. For each company: query hiring.cafe (company name as searchQuery, plus the user's
- * workplace/commitment/location facets), keep this-company jobs that pass the filters.
+ * Run the check. Batches uncached companies into hiring.cafe `companyNames` queries, runs those
+ * batches concurrently, caches per-company results, then filters everything with the matcher.
  */
 export async function runAccountCheck(
-  companies: string[], search: SearchSpec, maxPagesPerCompany = 2,
+  companies: string[], search: SearchSpec, maxPages = 8,
   onProgress?: (p: { index: number; total: number; company: string; matched: number }) => void,
 ): Promise<CompanyResult[]> {
   const client = searchClient(search);
   const wp = remoteToWorkplace(search.remote);
   const ct = search.jobTypes?.length ? search.jobTypes : undefined;
-  const out: CompanyResult[] = [];
-
   const locations = search.location ? [search.location] : undefined;
-  const hc = (over: Record<string, unknown>): Promise<RawJob[]> =>
-    hiringCafeAdapter({ type: "hiringcafe", interval: "", query: "", workplaceTypes: wp, commitmentTypes: ct, locations, maxPages: maxPagesPerCompany, ...over } as never)
-      .catch(() => [] as RawJob[]);
+  // The cache key includes the facets that change hiring.cafe's results (remote / job type /
+  // location), so the cached jobs are correct for those. Keywords/seniority/date are applied by
+  // the matcher per request, so tweaking them reuses the cache.
+  const facetKey = `${search.remote ?? "any"}|${(search.jobTypes ?? []).join(",")}|${search.location ?? ""}`;
 
-  for (let i = 0; i < companies.length; i++) {
-    const company = companies[i]!.trim();
-    if (!company) { onProgress?.({ index: i, total: companies.length, company, matched: 0 }); continue; }
+  // de-dupe input companies (case-insensitive) → cache keys
+  const seenKey = new Set<string>();
+  const items: { name: string; key: string }[] = [];
+  for (const raw of companies) {
+    const name = (raw ?? "").trim(); if (!name) continue;
+    const norm = normalizeCompany(name); if (!norm) continue;
+    const key = `${norm}|${facetKey}`;
+    if (!seenKey.has(key)) { seenKey.add(key); items.push({ name, key }); }
+  }
+  const total = items.length;
 
-    // Pass 1: hiring.cafe's exact Company facet (deterministic, canonical entity).
-    let jobs = (await hc({ searchState: { companyNames: [company] } })).filter((j) => companyMatches(company, j.company));
-    // Pass 2 (fallback only if the exact name missed): full-text search, then keep real company matches —
-    // catches CSV names that differ from hiring.cafe's canonical (e.g. "Yum Brands" vs "Yum! Brands").
-    if (!jobs.length) jobs = (await hc({ query: company })).filter((j) => companyMatches(company, j.company));
+  const cached = dbGetAccountCache(items.map((i) => i.key), CACHE_TTL_HOURS);
+  const jobsByKey = new Map<string, RawJob[]>();
+  const toFetch: { name: string; key: string }[] = [];
+  for (const it of items) {
+    if (cached.has(it.key)) jobsByKey.set(it.key, cached.get(it.key) as RawJob[]);
+    else toFetch.push(it);
+  }
+  let done = total - toFetch.length;
+  if (done) onProgress?.({ index: done - 1, total, company: `${done} cached`, matched: 0 });
 
+  // batch the cache misses and run the batches concurrently
+  const batches: { name: string; key: string }[][] = [];
+  for (let i = 0; i < toFetch.length; i += BATCH_SIZE) batches.push(toFetch.slice(i, i + BATCH_SIZE));
+  const sem = new Semaphore(CONCURRENCY);
+  await Promise.all(batches.map((batch) => sem.run(async () => {
+    const searchState: Record<string, unknown> = { companyNames: batch.map((b) => b.name) };
+    if (wp) searchState.workplaceTypes = wp;
+    if (ct) searchState.commitmentTypes = ct;
+    if (locations) searchState.locations = locations;
+    let jobs: RawJob[] = [];
+    try { jobs = await runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages)); }
+    catch { jobs = []; }
+    for (const b of batch) {
+      const cj = jobs.filter((j) => companyMatches(b.name, j.company)); // group this batch's jobs by company
+      jobsByKey.set(b.key, cj);
+      // Only cache when the batch actually returned data — an all-empty batch is likely a
+      // transient block, and we must not poison the cache with false "not hiring" results.
+      if (jobs.length > 0) dbSetAccountCache(b.key, cj);
+    }
+    done += batch.length;
+    onProgress?.({ index: done - 1, total, company: batch.length === 1 ? batch[0]!.name : `${batch.length} companies`, matched: 0 });
+  })));
+
+  // filter each company's jobs by the role-level matcher, build results
+  const out: CompanyResult[] = [];
+  for (const it of items) {
+    const jobs = jobsByKey.get(it.key) ?? [];
     const hits: AccountHit[] = [];
     const names = new Set<string>();
     for (const j of jobs) {
-      if (!companyMatches(company, j.company)) continue; // deterministic company-entity match
-      const m = evaluate(j, client); // role keywords / location / remote / seniority / date / exclude
+      const m = evaluate(j, client);
       if (!m) continue;
       if (j.company) names.add(j.company);
       const raw = (j.raw ?? {}) as Record<string, unknown>;
       hits.push({
-        input_company: company, matched_company: j.company, title: j.title,
+        input_company: it.name, matched_company: j.company, title: j.title,
         location: j.location, state: j.state, remote: j.remote, posted_at: j.postedAt,
         status: j.status ?? "open", url: j.url, source: j.source,
         ats: (raw.ats as string) ?? null, industry: raw.industry ?? null, seniority: raw.seniority ?? null,
         reason: m.matchReason,
       });
     }
-    out.push({ input: company, matched: hits.length, companyNames: [...names], hits });
-    onProgress?.({ index: i, total: companies.length, company, matched: hits.length });
+    out.push({ input: it.name, matched: hits.length, companyNames: [...names], hits });
   }
   return out;
 }
