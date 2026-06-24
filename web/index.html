@@ -1171,8 +1171,11 @@ $("acRun").onclick = async () => {
   let id;
   try {
     const r = await fetch("/api/account-check/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ companies: acCompanies, search }) });
-    const d = await r.json(); if (!r.ok) throw new Error(d.error || "failed to start"); id = d.id;
-  } catch (e) { acMsg(e.message, true); $("acRun").disabled = false; $("acProgWrap").style.display = "none"; return; }
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) {
+      throw new Error(r.status === 404 ? "This feature isn't on the running server — restart the app to update it." : `Server error (HTTP ${r.status}).`);
+    }
+    const d = await r.json(); id = d.id;
+  } catch (e) { acMsg(e.message || "Failed to start", true); $("acRun").disabled = false; $("acProgWrap").style.display = "none"; return; }
   const es = new EventSource("/api/account-check/stream?id=" + id);
   es.addEventListener("start", (e) => { $("acNums").textContent = `0 / ${JSON.parse(e.data).total}`; });
   es.addEventListener("progress", (e) => {

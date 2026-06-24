@@ -317,5 +317,10 @@ export function startServer(port: number): void {
     }
   });
 
-  app.listen(port, () => console.log(`[server] dashboard on http://localhost:${port}`));
+  const srv = app.listen(port, () => console.log(`[server] dashboard on http://localhost:${port}`));
+  srv.on("error", (e: NodeJS.ErrnoException) => {
+    if (e.code === "EADDRINUSE") console.error(`[server] port ${port} is already in use — another copy of the app is running. Close it (or set PORT) and retry.`);
+    else console.error("[server] listen error:", e.message);
+    process.exit(1);
+  });
 }
