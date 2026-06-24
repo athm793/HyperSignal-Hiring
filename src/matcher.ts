@@ -63,9 +63,8 @@ export function evaluate(job: RawJob, client: ClientConfig): Match | null {
   }
 
   const reason = [
-    includeHit ? `kw:"${includeHit}"` : "all-postings",
+    includeHit ? `kw:"${includeHit}"` : "all postings",
     job.remote ? "remote" : job.state ? `geo:${job.state}` : null,
-    `src:${job.source.split(":")[0]}`,
   ].filter(Boolean).join(" · ");
 
   return { jobId: job.id, client: client.name, matchReason: reason };

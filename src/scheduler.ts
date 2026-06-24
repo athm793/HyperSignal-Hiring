@@ -1,14 +1,16 @@
 import cron from "node-cron";
 import { runClientSources } from "./ingest.ts";
 import { deliver, isRealtime } from "./delivery.ts";
-import { dbGetSettings, dbPurgeOldJobs } from "./db.ts";
+import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
 let tasks: cron.ScheduledTask[] = [];
 
-/** Daily 3am maintenance: if retention is in "delete" mode, hard-purge jobs past the cutoff. */
+/** Daily 3am maintenance: close expired/disappeared jobs, then (if enabled) hard-purge old ones. */
 function startMaintenance(): void {
   tasks.push(cron.schedule("0 3 * * *", () => {
+    const swept = dbSweepClosed();
+    if (swept.expired || swept.stale) console.log(`[retention] closed ${swept.expired} expired + ${swept.stale} stale job(s)`);
     const s = dbGetSettings();
     if (s.retentionMode !== "delete") return;
     const removed = dbPurgeOldJobs(s.retentionDays);

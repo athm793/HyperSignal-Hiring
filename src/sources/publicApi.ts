@@ -14,7 +14,7 @@ async function greenhouse(client: string): Promise<RawJob[]> {
   return (d.jobs ?? []).map((j) => makeJob({
     source: `ats:greenhouse:${client}`, externalId: String(j.id),
     title: j.title, company: client, location: s(j.location?.name),
-    url: j.absolute_url, postedAt: s(j.updated_at), raw: j,
+    url: j.absolute_url, postedAt: s(j.updated_at), expiresAt: s(j.application_deadline), raw: j,
   }));
 }
 
@@ -146,6 +146,7 @@ async function himalayas(cfg: SourceConfig): Promise<RawJob[]> {
         title: j.title, company: s(j.companyName ?? j.company),
         location: s(Array.isArray(j.locationRestrictions) ? j.locationRestrictions.join(", ") : j.locationRestrictions),
         url: j.applicationLink ?? j.guid, postedAt: j.pubDate ? new Date(j.pubDate * 1000 || j.pubDate).toISOString() : null,
+        expiresAt: j.expiryDate ? new Date(j.expiryDate * 1000 || j.expiryDate).toISOString() : null,
         remote: true, raw: j,
       }));
     }

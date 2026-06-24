@@ -1,11 +1,16 @@
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs, DEFAULT_SETTINGS, type MatchFilter, type AppSettings } from "./db.ts";
+import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs,
+  dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbSweepClosed, dbStatusCounts,
+  DEFAULT_SETTINGS, type MatchFilter, type AppSettings } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { materializeSources } from "./materialize.ts";
+import { runAccountCheck } from "./accountCheck.ts";
+import { randomUUID } from "node:crypto";
+import type { SearchSpec } from "./types.ts";
 
 const FETCH_COOLDOWN_MS = 5 * 60 * 1000; // 5 min between manual fetches
 const lastManualFetch = new Map<string, number>();
@@ -34,6 +39,7 @@ export function startServer(port: number): void {
       postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
       // retention "hide" mode quietly drops jobs older than the cutoff from the dashboard
       hideOlderThanDays: settings.retentionMode === "hide" ? settings.retentionDays : undefined,
+      status: q.status === "open" || q.status === "closed" ? q.status : undefined,
       q: q.q ? String(q.q) : undefined,
     };
     res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
@@ -42,25 +48,27 @@ export function startServer(port: number): void {
   app.get("/api/stats", (req, res) => {
     const client = req.query.client ? String(req.query.client) : null;
     const cp = client ? [client] : [];
-    const mWhere = client ? "WHERE m.client = ?" : "";
+    // hidden (dismissed) matches are excluded everywhere so counts match the table
+    const mWhere = client ? "WHERE m.dismissed = 0 AND m.client = ?" : "WHERE m.dismissed = 0";
     const totalJobs = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as any).c;
     const totalMatches = (db.prepare(`SELECT COUNT(*) c FROM matches m ${mWhere}`).get(...cp) as any).c;
     const bySource = db.prepare(
       `SELECT substr(j.source,1,instr(j.source||':',':')-1) src, COUNT(*) c
        FROM matches m JOIN raw_jobs j ON j.id=m.job_id ${mWhere} GROUP BY src ORDER BY c DESC`).all(...cp);
-    const byClient = db.prepare("SELECT client, COUNT(*) c FROM matches GROUP BY client ORDER BY c DESC").all();
+    const byClient = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client ORDER BY c DESC").all();
     const byState = db.prepare(
       `SELECT j.state, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
-       WHERE j.state IS NOT NULL ${client ? "AND m.client = ?" : ""} GROUP BY j.state ORDER BY c DESC LIMIT 15`).all(...cp);
+       WHERE j.state IS NOT NULL AND m.dismissed = 0 ${client ? "AND m.client = ?" : ""} GROUP BY j.state ORDER BY c DESC LIMIT 15`).all(...cp);
     const topCompanies = db.prepare(
       `SELECT client, company, open_roles, has_repeat FROM company_rollup
        WHERE open_roles >= 2 ${client ? "AND client = ?" : ""} ORDER BY open_roles DESC LIMIT 25`).all(...cp);
-    res.json({ client, totalJobs, totalMatches, bySource, byClient, byState, topCompanies });
+    const statusCounts = dbStatusCounts(client ?? undefined);
+    res.json({ client, totalJobs, totalMatches, bySource, byClient, byState, topCompanies, statusCounts });
   });
 
   // Configured clients + setup summary + live match counts (drives the view tabs).
   app.get("/api/config", (_req, res) => {
-    const counts = db.prepare("SELECT client, COUNT(*) c FROM matches GROUP BY client").all() as { client: string; c: number }[];
+    const counts = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client").all() as { client: string; c: number }[];
     const cmap = new Map(counts.map((r) => [r.client, r.c]));
     res.json(getClients().map((c) => ({
       name: c.name, active: c.active,
@@ -97,6 +105,59 @@ export function startServer(port: number): void {
   app.get("/api/jobs/old-count", (req, res) => {
     const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
     res.json({ days, count: dbCountOldJobs(days) });
+  });
+
+  // ---- Reversible "hide old jobs", scoped to a search (?client=) or ALL ----
+  // Summary drives the dashboard buttons: how many old jobs could be hidden, how many are hidden now.
+  app.get("/api/jobs/old-summary", (req, res) => {
+    const client = req.query.client ? String(req.query.client) : undefined;
+    const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
+    res.json({ days, scope: client ?? "all", oldCount: dbCountOldMatches(days, client), hiddenCount: dbCountHidden(client) });
+  });
+  // Hide old jobs (reversible) for one search or all. Jobs stay in the DB.
+  app.post("/api/jobs/hide-old", (req, res) => {
+    const client = req.query.client ? String(req.query.client) : undefined;
+    const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
+    res.json({ ok: true, hidden: dbHideOldMatches(days, client), scope: client ?? "all", days });
+  });
+  // Restore everything previously hidden in scope.
+  app.post("/api/jobs/restore", (req, res) => {
+    const client = req.query.client ? String(req.query.client) : undefined;
+    res.json({ ok: true, restored: dbRestoreHidden(client), scope: client ?? "all" });
+  });
+
+  // ---- Open/Closed lifecycle ----
+  // Automatic sweep: close expired + long-unseen (disappeared) jobs. Safe to run anytime.
+  app.post("/api/jobs/sweep", (_req, res) => {
+    const r = dbSweepClosed();
+    res.json({ ok: true, ...r });
+  });
+  // On-demand "verify": re-check OPEN job URLs in scope; close ones that 404/410 (gone). Bounded.
+  app.post("/api/jobs/verify", async (req, res) => {
+    const client = req.query.client ? String(req.query.client) : undefined;
+    const limit = Math.min(Math.max(1, Number(req.query.limit) || 150), 400);
+    const rows = db.prepare(
+      `SELECT DISTINCT j.id, j.url FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+       WHERE m.dismissed = 0 AND j.status = 'open' AND j.url IS NOT NULL ${client ? "AND m.client = ?" : ""}
+       ORDER BY j.last_seen_at ASC LIMIT ?`,
+    ).all(...(client ? [client, limit] : [limit])) as { id: string; url: string }[];
+    const close = db.prepare("UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE id=?");
+
+    let checked = 0, closed = 0, idx = 0;
+    async function worker() {
+      while (idx < rows.length) {
+        const r = rows[idx++]!;
+        checked++;
+        try {
+          const ctl = AbortSignal.timeout(8000);
+          let resp = await fetch(r.url, { method: "HEAD", redirect: "follow", signal: ctl }).catch(() => null);
+          if (!resp || resp.status === 405) resp = await fetch(r.url, { method: "GET", redirect: "follow", signal: ctl }).catch(() => null);
+          if (resp && (resp.status === 404 || resp.status === 410)) { close.run(r.id); closed++; } // only hard-gone; 403/bot-walls left open
+        } catch { /* network error → leave open (unknown) */ }
+      }
+    }
+    await Promise.all(Array.from({ length: 8 }, worker)); // small concurrency pool
+    res.json({ ok: true, scope: client ?? "all", checked, closed });
   });
   // Manual one-off purge of jobs older than ?days (defaults to the configured retentionDays).
   app.post("/api/jobs/purge-old", (req, res) => {
@@ -178,6 +239,46 @@ export function startServer(port: number): void {
       send("error", { message: (e as Error).message });
     } finally {
       fetchInProgress.delete(name);
+      res.end();
+    }
+  });
+
+  // ---- Account check: upload company names → are they hiring for this role? ----
+  const pendingChecks = new Map<string, { companies: string[]; search: SearchSpec; maxPages: number }>();
+  app.post("/api/account-check/start", (req, res) => {
+    const companies = Array.isArray(req.body?.companies)
+      ? req.body.companies.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 500)
+      : [];
+    if (!companies.length) return res.status(400).json({ error: "No company names provided" });
+    const search = (req.body?.search ?? { keywords: [] }) as SearchSpec;
+    // per-company facet queries only return THAT company's jobs and stop early when exhausted,
+    // so a generous ceiling just means "scan all of a company's openings".
+    const maxPages = Math.max(1, Math.min(12, Number(req.body?.maxPages) || 8));
+    const id = randomUUID();
+    pendingChecks.set(id, { companies, search, maxPages });
+    setTimeout(() => pendingChecks.delete(id), 10 * 60 * 1000); // expire stale jobs
+    res.json({ id, count: companies.length });
+  });
+  app.get("/api/account-check/stream", async (req, res) => {
+    const id = String(req.query.id ?? "");
+    const job = pendingChecks.get(id);
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (!job) { send("error", { message: "Check not found or expired — start again." }); return res.end(); }
+    pendingChecks.delete(id);
+    send("start", { total: job.companies.length });
+    try {
+      const results = await runAccountCheck(job.companies, job.search, job.maxPages,
+        (p) => send("progress", p));
+      const totalHits = results.reduce((a, r) => a + r.matched, 0);
+      const hiring = results.filter((r) => r.matched > 0).length;
+      send("done", { results, totalHits, hiring, companies: job.companies.length });
+    } catch (e) {
+      send("error", { message: (e as Error).message });
+    } finally {
       res.end();
     }
   });

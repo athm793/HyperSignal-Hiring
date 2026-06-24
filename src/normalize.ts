@@ -36,11 +36,54 @@ export function looksRemote(...fields: (string | null | undefined)[]): boolean {
   return fields.some((f) => f && /\bremote\b|work from home|wfh|anywhere/i.test(f));
 }
 
+// Job-board / ATS / aggregator hosts whose URL is NOT the company's own site. For these we
+// can't read a company domain from the URL (only a name). Everything else: the URL host IS
+// the employer's domain (true for Greenhouse "absolute_url" → stripe.com, RefereeAI, etc.).
+const PLATFORM_HOSTS = new Set([
+  // our own sources / aggregators
+  "hiring.cafe", "simplyhired.com", "themuse.com", "craigslist.org", "weworkremotely.com",
+  "remoteok.com", "remoteok.io", "jobicy.com", "arbeitnow.com", "remotive.com", "himalayas.app",
+  "ycombinator.com", "indeed.com", "ziprecruiter.com", "glassdoor.com", "linkedin.com", "refereeai.us",
+  "monster.com", "dice.com", "builtin.com", "wellfound.com", "angel.co", "google.com",
+  // ATS / recruiting platforms (URL host is the ATS, not the employer)
+  "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "recruitee.com", "personio.com",
+  "myworkdayjobs.com", "workday.com", "icims.com", "smartrecruiters.com", "jobvite.com",
+  "bamboohr.com", "breezy.hr", "applytojob.com", "jazzhr.com", "taleo.net", "brassring.com",
+  "successfactors.com", "oraclecloud.com", "paylocity.com", "paycomonline.net", "ultipro.com",
+  "dayforcehcm.com", "adp.com", "eightfold.ai", "teamtailor.com", "rippling.com", "gusto.com",
+  "paycor.com", "jobscore.com", "avature.net", "phenompeople.com", "hiringthing.com",
+  "clearcompany.com", "trakstar.com", "pinpointhq.com", "ripplingats.com", "rec.co",
+  "gem.com", "ashby.hq", "myworkdaysite.com", "wd1.myworkdayjobs.com", "oraclecloud.com",
+  "censuswide.com", "applicantpro.com", "paycomonline.com", "isolvedhire.com", "hrmdirect.com",
+  "zohorecruit.com", "zohorecruit.in", "zohorecruit.ca", "zohorecruit.eu", "zohorecruit.com.au", "zoho.com",
+  "freshteam.com", "csod.com", "ukgpro.com", "ukg.com", "recruiterbox.com", "hireology.com", "jobylon.com",
+  "keka.com", "kekahire.com", "darwinbox.com", "darwinbox.in", "zwayam.com", "peoplehum.com", "sapsf.com",
+  "factorialhr.com", "jobdiva.com", "bullhorn.com", "crelate.com", "manatal.com", "workforcenow.com",
+  "applytojobs.com", "snaphunt.com", "turbohire.co", "skillate.com", "ceipal.com", "jobvite.com",
+  "jibeapply.com", "jobs.jibe.com", "myworkday.com", "successfactors.com", "brassring.com", "kenexa.com",
+]);
+/** Registrable domain (naive last-two-labels) of a hostname. */
+function registrable(host: string): string {
+  const parts = host.split(".");
+  return parts.length <= 2 ? host : parts.slice(-2).join(".");
+}
+/** The employer's domain from a job URL, or null for aggregator/ATS-hosted URLs. */
+export function extractDomain(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+    const reg = registrable(host);
+    if (PLATFORM_HOSTS.has(reg) || PLATFORM_HOSTS.has(host)) return null;
+    return reg;
+  } catch { return null; }
+}
+
 /** Build a normalized RawJob, filling id/state/remote consistently. */
 export function makeJob(input: {
   source: string; externalId: string; title: string;
   company?: string | null; location?: string | null;
-  url: string; postedAt?: string | null; remote?: boolean; raw?: unknown;
+  url: string; postedAt?: string | null; remote?: boolean;
+  domain?: string | null; expiresAt?: string | null; status?: "open" | "closed"; raw?: unknown;
 }): RawJob {
   const location = input.location ?? null;
   return {
@@ -54,6 +97,9 @@ export function makeJob(input: {
     remote: input.remote ?? looksRemote(location, input.title),
     url: input.url,
     postedAt: input.postedAt ?? null,
+    domain: input.domain !== undefined ? input.domain : extractDomain(input.url),
+    expiresAt: input.expiresAt ?? null,
+    status: input.status,
     raw: input.raw ?? null,
   };
 }

@@ -3,6 +3,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { extractDomain } from "./normalize.ts";
 import type { RawJob, Match } from "./types.ts";
 
 const DB_PATH = process.env.SIGNAL_DB ?? "data/signals.db";
@@ -55,6 +56,37 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
 `);
+
+// Additive migration: matches.dismissed — soft-hide a match from the dashboard (reversible;
+// the raw job stays in the DB and other searches keep it). Added here, NOT in the CREATE above,
+// so it runs on pre-existing DBs too. Index created unconditionally right after.
+{
+  const cols = db.prepare("PRAGMA table_info(matches)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "dismissed")) db.exec("ALTER TABLE matches ADD COLUMN dismissed INTEGER DEFAULT 0");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_matches_dismissed ON matches(dismissed)");
+}
+
+// Additive migration: raw_jobs gains company domain + open/closed lifecycle tracking.
+//   domain      — employer domain parsed from the job URL (null for aggregator-hosted URLs)
+//   status      — 'open' (default) | 'closed'
+//   last_seen_at— refreshed every time a fetch still lists the job (drives disappearance close)
+//   expires_at  — explicit close date where a source provides one (Himalayas, ATS)
+//   closed_at   — when we marked it closed
+{
+  const cols = db.prepare("PRAGMA table_info(raw_jobs)").all() as { name: string }[];
+  const has = (n: string) => cols.some((c) => c.name === n);
+  if (!has("domain")) db.exec("ALTER TABLE raw_jobs ADD COLUMN domain TEXT");
+  if (!has("status")) db.exec("ALTER TABLE raw_jobs ADD COLUMN status TEXT DEFAULT 'open'");
+  if (!has("last_seen_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN last_seen_at TEXT");
+  if (!has("expires_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN expires_at TEXT");
+  if (!has("closed_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN closed_at TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_status ON raw_jobs(status)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_domain ON raw_jobs(domain)");
+  // first run after migration: seed last_seen_at from seen_at so existing jobs aren't instantly stale
+  db.exec("UPDATE raw_jobs SET last_seen_at = COALESCE(last_seen_at, seen_at, datetime('now')) WHERE last_seen_at IS NULL");
+  // strip the legacy "· src:<source>" suffix from stored match reasons (we no longer surface sources)
+  db.exec("UPDATE matches SET match_reason = rtrim(substr(match_reason, 1, instr(match_reason, ' · src:') - 1)) WHERE match_reason LIKE '% · src:%'");
+}
 
 // ---- Client config store (UI-editable; YAML seeds it once) ----
 export function dbGetAllClientConfigs(): Array<{ name: string; config: string }> {
@@ -120,11 +152,82 @@ export function dbPurgeOldJobs(days: number): number {
   return Number(res.changes);
 }
 
+// ---- Reversible "hide old jobs" (per-search or all) ----
+// Hiding sets matches.dismissed=1 so the job drops off the dashboard but stays in the DB and
+// can be restored. Scope by `client` (one search's tab) or omit for ALL searches.
+
+/** Count not-yet-hidden matches older than `days` (by posted_at, else seen_at), in scope. */
+export function dbCountOldMatches(days: number, client?: string): number {
+  const sql = `SELECT COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+    WHERE m.dismissed = 0 AND COALESCE(j.posted_at, j.seen_at) < datetime('now', ?)${client ? " AND m.client = ?" : ""}`;
+  const params: (string)[] = client ? [`-${days} days`, client] : [`-${days} days`];
+  return (db.prepare(sql).get(...params) as { c: number }).c;
+}
+/** Hide matches older than `days` in scope. Returns how many were hidden. */
+export function dbHideOldMatches(days: number, client?: string): number {
+  const sql = `UPDATE matches SET dismissed = 1
+    WHERE dismissed = 0 AND job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))${client ? " AND client = ?" : ""}`;
+  const params: (string)[] = client ? [`-${days} days`, client] : [`-${days} days`];
+  return Number(db.prepare(sql).run(...params).changes);
+}
+/** How many hidden matches exist in scope (drives the Restore button). */
+export function dbCountHidden(client?: string): number {
+  const row = client
+    ? db.prepare("SELECT COUNT(*) c FROM matches WHERE dismissed = 1 AND client = ?").get(client)
+    : db.prepare("SELECT COUNT(*) c FROM matches WHERE dismissed = 1").get();
+  return (row as { c: number }).c;
+}
+/** Un-hide every hidden match in scope. Returns how many were restored. */
+export function dbRestoreHidden(client?: string): number {
+  const res = client
+    ? db.prepare("UPDATE matches SET dismissed = 0 WHERE dismissed = 1 AND client = ?").run(client)
+    : db.prepare("UPDATE matches SET dismissed = 0 WHERE dismissed = 1").run();
+  return Number(res.changes);
+}
+
 /** Purge matches + rollups whose client no longer exists (self-heal after deletes/races). */
 export function dbPurgeOrphans(): number {
   const m = db.prepare("DELETE FROM matches WHERE client NOT IN (SELECT name FROM clients)").run();
   db.prepare("DELETE FROM company_rollup WHERE client NOT IN (SELECT name FROM clients)").run();
   return Number(m.changes);
+}
+
+// ---- Open/Closed lifecycle + domain backfill ----
+
+/** (Re)compute employer domain. Targets rows not yet computed (NULL) and rows that DID resolve
+ *  to a domain (non-empty) so an expanded platform denylist corrects them; pure-'' rows are skipped. */
+export function dbBackfillDomains(): number {
+  const rows = db.prepare("SELECT id, url FROM raw_jobs WHERE domain IS NULL OR domain <> ''").all() as { id: string; url: string }[];
+  if (!rows.length) return 0;
+  const upd = db.prepare("UPDATE raw_jobs SET domain = ? WHERE id = ?");
+  let changed = 0;
+  db.exec("BEGIN");
+  try {
+    for (const r of rows) { const d = extractDomain(r.url) ?? ""; const res = upd.run(d, r.id); changed += Number(res.changes); }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  return changed;
+}
+
+/** Mark jobs closed: explicit expiry passed, or not re-seen in `staleDays` (disappeared). */
+export function dbSweepClosed(staleDays = 14): { expired: number; stale: number } {
+  const exp = db.prepare(
+    "UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE status='open' AND expires_at IS NOT NULL AND expires_at < datetime('now')",
+  ).run();
+  const stale = db.prepare(
+    "UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE status='open' AND last_seen_at IS NOT NULL AND last_seen_at < datetime('now', ?)",
+  ).run(`-${staleDays} days`);
+  return { expired: Number(exp.changes), stale: Number(stale.changes) };
+}
+
+/** Counts for the dashboard status filter (open vs closed across visible matches in scope). */
+export function dbStatusCounts(client?: string): { open: number; closed: number } {
+  const w = client ? "AND m.client = ?" : "";
+  const p = client ? [client] : [];
+  const row = db.prepare(
+    `SELECT SUM(CASE WHEN j.status='open' THEN 1 ELSE 0 END) o, SUM(CASE WHEN j.status='closed' THEN 1 ELSE 0 END) c
+     FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}`).get(...p) as { o: number; c: number };
+  return { open: row.o ?? 0, closed: row.c ?? 0 };
 }
 /** Rename a client across config + matches + rollups (keeps its history). */
 export function dbRenameClient(oldName: string, newName: string, configJson: string): void {
@@ -136,16 +239,27 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
 
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO raw_jobs
-    (id, source, external_id, title, company, location, state, remote, url, posted_at, raw)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (id, source, external_id, title, company, location, state, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?)
+`);
+// Re-sighting an existing job: bump last_seen_at and re-open it (it's still listed).
+const touchJob = db.prepare(`
+  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'open', closed_at = NULL
+  WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-1 hour') OR status = 'closed')
+`);
+// Re-sighting a job the source still reports as CLOSED (e.g. hiring.cafe is_expired): keep it closed.
+const touchClosed = db.prepare(`
+  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'closed', closed_at = COALESCE(closed_at, datetime('now')) WHERE id = ?
 `);
 
-/** Insert a job if new. Returns true when it was newly inserted (not a dupe). */
+/** Insert a job if new (and stamp last_seen_at); if it already exists, refresh last_seen_at.
+ *  Returns true when it was newly inserted (not a dupe). */
 export function upsertJob(j: RawJob): boolean {
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.remote ? 1 : 0, j.url, j.postedAt, JSON.stringify(j.raw ?? null),
+    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", JSON.stringify(j.raw ?? null),
   );
+  if (res.changes === 0) (j.status === "closed" ? touchClosed : touchJob).run(j.id); // already present → refresh
   return res.changes > 0;
 }
 
@@ -209,11 +323,13 @@ export interface MatchFilter {
   client?: string; source?: string; state?: string; remote?: boolean;
   sinceHours?: number; postedWithinDays?: number; q?: string; limit?: number; offset?: number;
   hideOlderThanDays?: number; // retention "hide" mode: drop jobs older than this (posted_at, else seen_at)
+  status?: "open" | "closed"; // filter by job lifecycle
 }
 
 function buildWhere(opts: MatchFilter): { clause: string; params: (string | number | bigint | null)[] } {
   const where: string[] = [];
   const params: (string | number | bigint | null)[] = [];
+  where.push("m.dismissed = 0"); // hidden (reversibly removed) matches never show on the dashboard
   if (opts.client) { where.push("m.client = ?"); params.push(opts.client); }
   if (opts.source) {
     const srcs = opts.source.split(",").map((s) => s.trim()).filter(Boolean);
@@ -227,6 +343,7 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   if (opts.sinceHours) { where.push("m.created_at >= datetime('now', ?)"); params.push(`-${opts.sinceHours} hours`); }
   if (opts.postedWithinDays) { where.push("(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))"); params.push(`-${opts.postedWithinDays} days`); }
   if (opts.hideOlderThanDays) { where.push("COALESCE(j.posted_at, j.seen_at) >= datetime('now', ?)"); params.push(`-${opts.hideOlderThanDays} days`); }
+  if (opts.status) { where.push("j.status = ?"); params.push(opts.status); }
   if (opts.q) { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
   return { clause: where.length ? "WHERE " + where.join(" AND ") : "", params };
 }
@@ -245,7 +362,8 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   const offset = Math.max(opts.offset ?? 0, 0);
   const sql = `
     SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
-           j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt
+           j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
+           j.domain, j.status, j.last_seen_at as lastSeenAt
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     ORDER BY m.created_at DESC

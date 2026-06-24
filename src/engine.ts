@@ -3,7 +3,7 @@
 import { loadClients, seedFromYaml } from "./config.ts";
 import { startSchedules, stopSchedules } from "./scheduler.ts";
 import { backfillMatches } from "./ingest.ts";
-import { dbPurgeOrphans } from "./db.ts";
+import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
 let clients: ClientConfig[] = [];
@@ -17,6 +17,10 @@ export function reload(opts: { backfill?: boolean } = {}): ClientConfig[] {
   clients = loadClients();
   const purged = dbPurgeOrphans(); // drop matches/rollups for clients that no longer exist
   if (purged) console.log(`[engine] purged ${purged} orphaned match(es) from deleted client(s)`);
+  const filled = dbBackfillDomains(); // compute employer domain for any rows missing it
+  if (filled) console.log(`[engine] backfilled domain on ${filled} job(s)`);
+  const swept = dbSweepClosed(); // close expired / long-unseen jobs
+  if (swept.expired || swept.stale) console.log(`[engine] closed ${swept.expired} expired + ${swept.stale} stale job(s)`);
   stopSchedules();
   startSchedules(clients);
   if (opts.backfill !== false) backfillMatches(clients);

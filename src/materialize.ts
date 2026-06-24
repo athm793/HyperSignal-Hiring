@@ -56,7 +56,7 @@ function deriveCities(location?: string): string[] {
   for (const [k, v] of Object.entries(CITY_MAP)) if (low.includes(k)) return [v];
   return DEFAULT_CL_CITIES;
 }
-function remoteToWorkplace(remote?: string): string[] | undefined {
+export function remoteToWorkplace(remote?: string): string[] | undefined {
   return remote === "remote" ? ["Remote"] : remote === "hybrid" ? ["Hybrid"] : remote === "onsite" ? ["Onsite"] : undefined;
 }
 function jobTypesToEmployment(jt?: string[]): string[] | undefined {

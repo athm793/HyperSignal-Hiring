@@ -1,90 +1,106 @@
-// hiring.cafe — aggregates 46+ ATS platforms. Its REST API is locked (401/405),
-// but the search results are server-rendered and reachable via a URL param:
-//   https://hiring.cafe/?searchState={"searchQuery":"..."}  (URL-encoded JSON)
-// Cloudflare does not block a real browser, so we navigate to the search URL and
-// scrape the rendered cards. Card shape (per /job/ link container):
-//   [ "1h", title, location, workplace, commitment, "Company<TICKER>: desc" ]
+// hiring.cafe — a Next.js (Pages Router) app that server-renders every search result into
+// window.__NEXT_DATA__.props.pageProps.ssrHits[]. We read that structured payload instead of
+// scraping card text, which gives us the REAL apply_url, the ATS source+board_token, is_expired
+// (exact open/closed), an accurate publish date, the company name, the company's real homepage
+// (enriched_company_data.homepage_uri — note the card's company_website is obfuscated), and a
+// deep facet set (industry, size, funding, seniority, YOE, visa, clearance, compensation).
 import { withPage, jitter } from "./browser.ts";
-import { makeJob } from "../normalize.ts";
+import { makeJob, extractDomain } from "../normalize.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://hiring.cafe";
 
-function relativeToISO(s: string): string | null {
-  const m = s.trim().match(/^(\d+)\s*([hdwm])/i);
-  if (!m) return null;
-  const n = Number(m[1]); const unit = m[2]!.toLowerCase();
-  const ms = unit === "h" ? 3600e3 : unit === "d" ? 86400e3 : unit === "w" ? 604800e3 : 2592000e3;
-  return new Date(Date.now() - n * ms).toISOString();
-}
-
-function companyFromBlob(blob: string): string | null {
-  if (!blob) return null;
-  const cut = blob.split(/(?:NYSE|NASDAQ|NSE|BSE|LSE|TSX|ASX|SEHK|Euronext|Frankfurt|Stock Exchange|:)/i)[0]?.trim();
-  return cut && cut.length <= 60 ? cut : (blob.slice(0, 60) || null);
-}
-
-/** type: hiringcafe — { query, maxScrolls?, searchState?, enabled? } */
+/** type: hiringcafe — { query, workplaceTypes?, commitmentTypes?, locations?, maxPages?, searchState?, enabled? } */
 export async function hiringCafeAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (cfg.enabled === false) return [];
   const query = String(cfg.query ?? "").trim();
-  const maxPages = Number(cfg.maxPages ?? 25); // 40/page; cap (e.g. 25 ≈ 1000 results). Raise for more.
+  const maxPages = Number(cfg.maxPages ?? 25);
   const searchState: Record<string, unknown> = { searchQuery: query };
-  if (Array.isArray(cfg.workplaceTypes) && cfg.workplaceTypes.length) searchState.workplaceTypes = cfg.workplaceTypes; // Remote/Hybrid/Onsite
-  if (Array.isArray(cfg.commitmentTypes) && cfg.commitmentTypes.length) searchState.commitmentTypes = cfg.commitmentTypes; // Full Time/Part Time/Contract/Internship/Temporary
+  if (Array.isArray(cfg.workplaceTypes) && cfg.workplaceTypes.length) searchState.workplaceTypes = cfg.workplaceTypes;
+  if (Array.isArray(cfg.commitmentTypes) && cfg.commitmentTypes.length) searchState.commitmentTypes = cfg.commitmentTypes;
   if (Array.isArray(cfg.locations) && cfg.locations.length) searchState.locations = cfg.locations;
-  Object.assign(searchState, (cfg.searchState as object) ?? {}); // advanced passthrough
+  Object.assign(searchState, (cfg.searchState as object) ?? {});
   const enc = encodeURIComponent(JSON.stringify(searchState));
 
   return withPage({ site: "hiringcafe", timeoutMs: 45000 }, async (page) => {
-    // hiring.cafe paginates via a &page=N query param (0-indexed; page 1 = no param).
-    const collected = new Map<string, string[]>();
+    const hits: Hit[] = [];
+    const seen = new Set<string>();
     for (let n = 0; n < maxPages; n++) {
       await page.goto(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
-      try {
-        await page.waitForSelector('a[href^="/job/"]', { timeout: 15000 });
-      } catch {
-        if (n === 0) console.warn(`[hiringcafe] "${query}" — no job cards rendered`);
-        break;
-      }
-      await page.waitForTimeout(700);
-      const batch = await page.evaluate(() => {
-        const out: { href: string; lines: string[] }[] = [];
-        for (const a of Array.from(document.querySelectorAll('a[href^="/job/"]'))) {
-          const href = a.getAttribute("href");
-          if (!href) continue;
-          let el: HTMLElement = a as HTMLElement;
-          for (let k = 0; k < 6 && el.parentElement; k++) { el = el.parentElement; if ((el.innerText || "").length > 60) break; }
-          out.push({ href, lines: (el.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean) });
-        }
-        return out;
-      });
+      try { await page.waitForSelector('a[href^="/job/"]', { timeout: 15000 }); }
+      catch { if (n === 0) console.warn(`[hiringcafe] "${query}" — no results rendered`); break; }
+      await page.waitForTimeout(400);
+      // pull the structured ssrHits straight out of __NEXT_DATA__
+      const batch = (await page.evaluate(() => {
+        const nd = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__;
+        return (nd?.props?.pageProps?.ssrHits ?? []) as unknown[];
+      })) as Hit[];
+      if (!batch.length) break;
       let fresh = 0;
-      for (const c of batch) if (!collected.has(c.href)) { collected.set(c.href, c.lines); fresh++; }
-      if (fresh === 0 || batch.length < 40) break; // no new posts or last (short) page
+      for (const h of batch) { const id = h?.id; if (id && !seen.has(id)) { seen.add(id); hits.push(h); fresh++; } }
+      if (fresh === 0) break; // page returned only dupes → end of results
       await jitter(800, 1600);
     }
-    const raw = Array.from(collected, ([href, lines]) => ({ href, lines }));
 
-    const jobs = raw.map(({ href, lines }) => {
-      const title = lines[1] || lines[0] || "(untitled)";
-      const location = lines[2] || null;
-      const workplace = lines[3] || "";
-      const company = companyFromBlob(lines.slice(5).join(" "));
-      return makeJob({
-        source: "hiringcafe",
-        externalId: href,
-        title,
-        company,
-        location,
-        url: BASE + href,
-        remote: /remote/i.test(workplace) || /remote/i.test(location ?? ""),
-        postedAt: relativeToISO(lines[0] || ""),
-        raw: { href, lines },
-      });
-    }).filter((j) => j.title && j.title !== "Job Posting" && j.title !== "(untitled)");
-
-    console.log(`[hiringcafe] "${query}" → ${jobs.length} cards`);
+    const jobs = hits.map((h) => mapHit(h)).filter((j): j is RawJob => !!j && !!j.title && j.title !== "(untitled)");
+    console.log(`[hiringcafe] "${query}" → ${jobs.length} jobs (structured)`);
     return jobs;
+  });
+}
+
+interface Hit {
+  id?: string; apply_url?: string; source?: string; board_token?: string; is_expired?: boolean;
+  job_information?: { title?: string };
+  v5_processed_job_data?: Record<string, any>;
+  enriched_company_data?: Record<string, any>;
+}
+
+/** Map one ssrHit → normalized RawJob, keeping a curated facet blob in `raw`. */
+function mapHit(h: Hit): RawJob | null {
+  if (!h?.id) return null;
+  const v5 = h.v5_processed_job_data ?? {};
+  const ec = h.enriched_company_data ?? {};
+  const company = (ec.name as string) || (v5.company_name as string) || null;
+  const title = (v5.core_job_title as string) || h.job_information?.title || "(untitled)";
+  const url = h.apply_url || `${BASE}/job/${h.id}`;
+  // Company domain: the enriched homepage first (real, not the obfuscated company_website), else the
+  // apply_url host — extractDomain() returns null for known ATS hosts (gem/workday/icims/ashby/avature/
+  // breezy…), so this only yields a real domain when the employer hosts its own careers page (jobs.yum.com).
+  const homepage = typeof ec.homepage_uri === "string" && /^https?:\/\//.test(ec.homepage_uri) ? ec.homepage_uri : null;
+  const domain = (homepage && extractDomain(homepage)) || extractDomain(url);
+  const location = (v5.formatted_workplace_location as string)
+    || (Array.isArray(v5.workplace_cities) ? v5.workplace_cities[0] : null) || null;
+  const workplace = String(v5.workplace_type ?? "");
+  const postedAt = (v5.estimated_publish_date as string) || null;
+  const expired = h.is_expired === true;
+
+  return makeJob({
+    source: "hiringcafe",
+    externalId: h.id,
+    title,
+    company,
+    location,
+    url,
+    domain,
+    remote: /remote|worldwide/i.test(workplace),
+    postedAt,
+    status: expired ? "closed" : "open",
+    expiresAt: expired ? new Date(Date.now() - 86400e3).toISOString() : null, // keep it closed across re-sights
+    raw: {
+      ats: h.source && h.board_token ? `${h.source}:${h.board_token}` : null,
+      apply_url: h.apply_url, homepage,
+      industry: ec.industries ?? v5.company_sector_and_industry ?? null,
+      activities: ec.activities ?? v5.company_activities ?? null,
+      tagline: ec.tagline ?? v5.company_tagline ?? null,
+      employees: ec.nb_employees ?? null, founded: ec.year_founded ?? null,
+      org_type: ec.organization_type ?? null, stock: ec.stock_symbol ?? null,
+      funding_type: ec.latest_funding_type ?? null, funding_year: ec.latest_funding_year ?? null,
+      seniority: v5.seniority_level ?? null, yoe: v5.min_industry_and_role_yoe ?? null,
+      job_category: v5.job_category ?? null, commitment: v5.commitment ?? null, workplace_type: v5.workplace_type ?? null,
+      comp_min: v5.yearly_min_compensation ?? null, comp_max: v5.yearly_max_compensation ?? null,
+      currency: v5.listed_compensation_currency ?? null,
+      visa_sponsorship: v5.visa_sponsorship ?? null, security_clearance: v5.security_clearance ?? null,
+      is_expired: expired,
+    },
   });
 }

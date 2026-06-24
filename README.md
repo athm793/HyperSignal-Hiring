@@ -151,8 +151,14 @@ The segmented tabs at the top switch views:
 - **Per client** — scopes the entire dashboard (stats, velocity, table) to that client,
   shows their config summary, and hides the Client column. Selection persists.
 
-Within any view: filter by **source** and **remote** (multi-select checkbox dropdowns —
-pick any combination), plus state / recency and full-text search.
+Within any view: filter by **remote**, **state**, **status** (open/closed), recency, and
+full-text search. The UI intentionally does **not** surface which back-end boards a job came
+from — sources are an implementation detail, not shown in the dashboard.
+
+Each posting shows an **Open / Closed** status and (when the employer hosts its own careers
+page) the **company domain** under the company name. Status is set by explicit expiry,
+disappearance (not re-seen in 14 days), or the on-demand **Verify open** action (re-checks
+URLs and closes 404s). "Hide old" reversibly removes a search's old jobs (restorable).
 
 ### Fetch New Jobs (on-demand)
 
@@ -163,6 +169,22 @@ can take a few minutes. A **5-minute cooldown** per search guards against hammer
 clicking during cooldown shows a warning and lets you override. New postings are matched and
 delivered (realtime searches) right away; historical dupes are skipped. Scheduled crons and
 the manual Fetch use the **exact same adapters**, so the same pagination + filters apply to both.
+
+## Account check (CSV of company names → are they hiring?)
+
+The **Check accounts** action answers "which of my target accounts are hiring for this role?"
+
+1. Upload a CSV of **company names** (one per line, or a `company` column).
+2. Set role keywords + filters (location, remote, posted-within).
+3. For each company we query a 40+-ATS aggregator's **company facet** (deterministic — the
+   canonical employer entity, not a text search), then apply your filters with the same matcher
+   the dashboard uses. A full-text fallback catches names that differ from the canonical
+   (e.g. "Yum Brands" vs "Yum! Brands").
+4. Live progress, then a results table + **Download CSV** — each opening with the **matched
+   company name** (so you can confirm the right employer), role, location, status, and apply URL.
+
+Deterministic on the matched entity; use the employer's listed name (loose variants may miss).
+The export's matched-name column makes any mismatch visible.
 
 ## How it works
 
