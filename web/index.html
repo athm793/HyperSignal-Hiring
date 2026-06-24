@@ -1163,6 +1163,12 @@ $("acCloseX").onclick = closeAc; $("acCancel").onclick = closeAc; $("acBg").oncl
 $("acRun").onclick = async () => {
   acUpdateCount();
   if (!acCompanies.length) return acMsg("Add at least one company name", true);
+  // Each company is a live look-up (browser-serialized, ~10s each), capped at 500 per run.
+  const n = acCompanies.length, CAP = 500, toRun = Math.min(n, CAP);
+  const mins = Math.max(1, Math.ceil(toRun * 10 / 60));
+  let warn = `This checks ${toRun.toLocaleString()} compan${toRun === 1 ? "y" : "ies"} as live look-ups (~10s each) and runs in the background — roughly ${mins} minute${mins === 1 ? "" : "s"}.`;
+  if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP} will be checked this run.`;
+  if ((toRun > 25 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
   const search = { keywords: lines("acKeywords"), location: $("acLocation").value.trim() || undefined,
     remote: $("acRemote").value, datePostedDays: Number($("acPosted").value) || 0 };
   acMsg("", false); $("acRun").disabled = true; $("acDownload").style.display = "none";

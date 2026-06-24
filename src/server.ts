@@ -22,7 +22,7 @@ const WEB_DIR = join(__dirname, "..", "web");
 
 export function startServer(port: number): void {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "10mb" })); // account-check can POST a large company list
   app.use(express.static(WEB_DIR));
 
   app.get("/api/matches", (req, res) => {
@@ -245,10 +245,12 @@ export function startServer(port: number): void {
 
   // ---- Account check: upload company names → are they hiring for this role? ----
   const pendingChecks = new Map<string, { companies: string[]; search: SearchSpec; maxPages: number }>();
+  const ACCOUNT_CAP = 500; // each company is a live browser lookup; a sane upper bound per run
   app.post("/api/account-check/start", (req, res) => {
-    const companies = Array.isArray(req.body?.companies)
-      ? req.body.companies.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 500)
+    const all = Array.isArray(req.body?.companies)
+      ? req.body.companies.map((s: unknown) => String(s).trim()).filter(Boolean)
       : [];
+    const companies = all.slice(0, ACCOUNT_CAP);
     if (!companies.length) return res.status(400).json({ error: "No company names provided" });
     const search = (req.body?.search ?? { keywords: [] }) as SearchSpec;
     // per-company facet queries only return THAT company's jobs and stop early when exhausted,
@@ -256,8 +258,8 @@ export function startServer(port: number): void {
     const maxPages = Math.max(1, Math.min(12, Number(req.body?.maxPages) || 8));
     const id = randomUUID();
     pendingChecks.set(id, { companies, search, maxPages });
-    setTimeout(() => pendingChecks.delete(id), 10 * 60 * 1000); // expire stale jobs
-    res.json({ id, count: companies.length });
+    setTimeout(() => pendingChecks.delete(id), 60 * 60 * 1000); // expire stale jobs after 1h
+    res.json({ id, count: companies.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });
   });
   app.get("/api/account-check/stream", async (req, res) => {
     const id = String(req.query.id ?? "");
