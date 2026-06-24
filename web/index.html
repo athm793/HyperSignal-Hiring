@@ -1163,12 +1163,13 @@ $("acCloseX").onclick = closeAc; $("acCancel").onclick = closeAc; $("acBg").oncl
 $("acRun").onclick = async () => {
   acUpdateCount();
   if (!acCompanies.length) return acMsg("Add at least one company name", true);
-  // Each company is a live look-up (browser-serialized, ~10s each), capped at 500 per run.
-  const n = acCompanies.length, CAP = 500, toRun = Math.min(n, CAP);
-  const mins = Math.max(1, Math.ceil(toRun * 10 / 60));
-  let warn = `This checks ${toRun.toLocaleString()} compan${toRun === 1 ? "y" : "ies"} as live look-ups (~10s each) and runs in the background — roughly ${mins} minute${mins === 1 ? "" : "s"}.`;
-  if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP} will be checked this run.`;
-  if ((toRun > 25 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
+  // Batched (~40 companies/query) + concurrent (~8 in parallel) + cached (repeats instant).
+  const n = acCompanies.length, CAP = 10000, toRun = Math.min(n, CAP);
+  const secs = Math.ceil(Math.ceil(toRun / 40) / 8) * 25; // ~25s per wave of 8 parallel batches
+  const estimate = secs <= 90 ? `under ${Math.ceil(secs / 30) * 30} seconds` : `roughly ${Math.max(1, Math.round(secs / 60))} min`;
+  let warn = `Checking ${toRun.toLocaleString()} compan${toRun === 1 ? "y" : "ies"} — ${estimate} (already-checked companies are instant from cache). Runs in the background.`;
+  if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
+  if ((toRun > 150 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
   const search = { keywords: lines("acKeywords"), location: $("acLocation").value.trim() || undefined,
     remote: $("acRemote").value, datePostedDays: Number($("acPosted").value) || 0 };
   acMsg("", false); $("acRun").disabled = true; $("acDownload").style.display = "none";

@@ -245,7 +245,7 @@ export function startServer(port: number): void {
 
   // ---- Account check: upload company names → are they hiring for this role? ----
   const pendingChecks = new Map<string, { companies: string[]; search: SearchSpec; maxPages: number }>();
-  const ACCOUNT_CAP = 500; // each company is a live browser lookup; a sane upper bound per run
+  const ACCOUNT_CAP = Number(process.env.ACCOUNT_MAX ?? 10000); // batched+cached now, so a high ceiling is fine
   app.post("/api/account-check/start", (req, res) => {
     const all = Array.isArray(req.body?.companies)
       ? req.body.companies.map((s: unknown) => String(s).trim()).filter(Boolean)
