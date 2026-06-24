@@ -15,7 +15,25 @@ import { remoteToWorkplace } from "./materialize.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
 
 const BATCH_SIZE = Math.max(1, Number(process.env.ACCOUNT_BATCH ?? 40));      // companies per browser query
-const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 6)); // parallel browser sessions (tune via env; higher = faster but more Cloudflare-burst risk)
+const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 8)); // parallel browser sessions (env-tunable)
+const MAX_RETRIES = Math.max(0, Number(process.env.ACCOUNT_RETRIES ?? 3));     // retries for a Cloudflare-blocked batch
+
+/** Fetch one batch's jobs, retrying a Cloudflare block with exponential backoff (so high
+ *  concurrency can't turn a transient burst-block into a false "not hiring"). */
+async function fetchBatchJobs(searchState: Record<string, unknown>, maxPages: number): Promise<RawJob[]> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages));
+    } catch (e) {
+      const blocked = String((e as Error)?.message ?? e).includes("blocked");
+      if (blocked && attempt < MAX_RETRIES) {
+        await new Promise((r) => setTimeout(r, (600 + Math.random() * 600) * 2 ** attempt)); // ~0.8s, 1.6s, 3.2s
+        continue;
+      }
+      return []; // non-block error, or out of retries
+    }
+  }
+}
 const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
 
 /** Strip punctuation + legal/suffix noise so "Domino's Pizza LLC" ≈ "Dominos". */
@@ -95,9 +113,7 @@ export async function runAccountCheck(
     if (wp) searchState.workplaceTypes = wp;
     if (ct) searchState.commitmentTypes = ct;
     if (locations) searchState.locations = locations;
-    let jobs: RawJob[] = [];
-    try { jobs = await runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages)); }
-    catch { jobs = []; }
+    const jobs = await fetchBatchJobs(searchState, maxPages); // retries on a Cloudflare block
     for (const b of batch) {
       const cj = jobs.filter((j) => companyMatches(b.name, j.company)); // group this batch's jobs by company
       jobsByKey.set(b.key, cj);

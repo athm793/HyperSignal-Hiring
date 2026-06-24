@@ -4,7 +4,7 @@
 // (exact open/closed), an accurate publish date, the company name, the company's real homepage
 // (enriched_company_data.homepage_uri — note the card's company_website is obfuscated), and a
 // deep facet set (industry, size, funding, seniority, YOE, visa, clearance, compensation).
-import { withPage, jitter } from "./browser.ts";
+import { withPage, jitter, looksBlocked } from "./browser.ts";
 import { makeJob, extractDomain } from "../normalize.ts";
 import type { Page } from "playwright";
 import type { RawJob, SourceConfig } from "../types.ts";
@@ -34,9 +34,11 @@ export async function scrapeHiringCafe(page: Page, searchState: Record<string, u
   const hits: Hit[] = [];
   const seen = new Set<string>();
   for (let n = 0; n < maxPages; n++) {
-    await page.goto(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
+    const resp = await page.goto(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
+    // Distinguish a Cloudflare block (retryable) from a genuinely-empty result (not retryable).
+    if (n === 0 && looksBlocked(await page.content(), resp?.status())) throw new Error("hiringcafe-blocked");
     try { await page.waitForSelector('a[href^="/job/"]', { timeout: 15000 }); }
-    catch { break; }
+    catch { break; } // page loaded but no job cards → genuine empty result
     await page.waitForTimeout(400);
     const batch = (await page.evaluate(() => {
       const nd = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__;
