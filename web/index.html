@@ -1187,8 +1187,8 @@ $("acRun").onclick = async () => {
   es.addEventListener("start", (e) => { $("acNums").textContent = `0 / ${JSON.parse(e.data).total}`; });
   es.addEventListener("progress", (e) => {
     const p = JSON.parse(e.data);
-    $("acStatus").textContent = `Checking ${p.company}…`;
-    $("acNums").textContent = `${p.index + 1} / ${p.total}`;
+    $("acStatus").textContent = `Checking accounts… ${(p.found || 0).toLocaleString()} hiring so far`;
+    $("acNums").textContent = `${(p.index + 1).toLocaleString()} / ${Number(p.total).toLocaleString()}`;
     $("acBar").style.width = `${Math.round(((p.index + 1) / p.total) * 100)}%`;
   });
   es.addEventListener("done", (e) => { es.close(); acRender(JSON.parse(e.data)); $("acRun").disabled = false; });

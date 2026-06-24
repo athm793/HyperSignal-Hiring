@@ -72,7 +72,7 @@ function searchClient(search: SearchSpec): ClientConfig {
  */
 export async function runAccountCheck(
   companies: string[], search: SearchSpec, maxPages = 8,
-  onProgress?: (p: { index: number; total: number; company: string; matched: number }) => void,
+  onProgress?: (p: { index: number; total: number; found: number }) => void,
 ): Promise<CompanyResult[]> {
   const client = searchClient(search);
   const wp = remoteToWorkplace(search.remote);
@@ -95,40 +95,11 @@ export async function runAccountCheck(
   const total = items.length;
 
   const cached = dbGetAccountCache(items.map((i) => i.key), CACHE_TTL_HOURS);
-  const jobsByKey = new Map<string, RawJob[]>();
-  const toFetch: { name: string; key: string }[] = [];
-  for (const it of items) {
-    if (cached.has(it.key)) jobsByKey.set(it.key, cached.get(it.key) as RawJob[]);
-    else toFetch.push(it);
-  }
-  let done = total - toFetch.length;
-  if (done) onProgress?.({ index: done - 1, total, company: `${done} cached`, matched: 0 });
+  const results = new Map<string, CompanyResult>();
+  let found = 0, done = 0;
 
-  // batch the cache misses and run the batches concurrently
-  const batches: { name: string; key: string }[][] = [];
-  for (let i = 0; i < toFetch.length; i += BATCH_SIZE) batches.push(toFetch.slice(i, i + BATCH_SIZE));
-  const sem = new Semaphore(CONCURRENCY);
-  await Promise.all(batches.map((batch) => sem.run(async () => {
-    const searchState: Record<string, unknown> = { companyNames: batch.map((b) => b.name) };
-    if (wp) searchState.workplaceTypes = wp;
-    if (ct) searchState.commitmentTypes = ct;
-    if (locations) searchState.locations = locations;
-    const jobs = await fetchBatchJobs(searchState, maxPages); // retries on a Cloudflare block
-    for (const b of batch) {
-      const cj = jobs.filter((j) => companyMatches(b.name, j.company)); // group this batch's jobs by company
-      jobsByKey.set(b.key, cj);
-      // Only cache when the batch actually returned data — an all-empty batch is likely a
-      // transient block, and we must not poison the cache with false "not hiring" results.
-      if (jobs.length > 0) dbSetAccountCache(b.key, cj);
-    }
-    done += batch.length;
-    onProgress?.({ index: done - 1, total, company: batch.length === 1 ? batch[0]!.name : `${batch.length} companies`, matched: 0 });
-  })));
-
-  // filter each company's jobs by the role-level matcher, build results
-  const out: CompanyResult[] = [];
-  for (const it of items) {
-    const jobs = jobsByKey.get(it.key) ?? [];
+  // Turn a company's jobs into its result (matcher applies role/seniority/date/keyword filters).
+  const record = (it: { name: string; key: string }, jobs: RawJob[]) => {
     const hits: AccountHit[] = [];
     const names = new Set<string>();
     for (const j of jobs) {
@@ -144,9 +115,41 @@ export async function runAccountCheck(
         reason: m.matchReason,
       });
     }
-    out.push({ input: it.name, matched: hits.length, companyNames: [...names], hits });
+    results.set(it.key, { input: it.name, matched: hits.length, companyNames: [...names], hits });
+    if (hits.length) found++;
+  };
+
+  // cache hits → record immediately (instant); the rest go to the fetch queue
+  const toFetch: { name: string; key: string }[] = [];
+  for (const it of items) {
+    if (cached.has(it.key)) { record(it, cached.get(it.key) as RawJob[]); done++; }
+    else toFetch.push(it);
   }
-  return out;
+  if (done) onProgress?.({ index: done - 1, total, found });
+
+  // batch the cache misses and run the batches concurrently
+  const batches: { name: string; key: string }[][] = [];
+  for (let i = 0; i < toFetch.length; i += BATCH_SIZE) batches.push(toFetch.slice(i, i + BATCH_SIZE));
+  const sem = new Semaphore(CONCURRENCY);
+  await Promise.all(batches.map((batch) => sem.run(async () => {
+    const searchState: Record<string, unknown> = { companyNames: batch.map((b) => b.name) };
+    if (wp) searchState.workplaceTypes = wp;
+    if (ct) searchState.commitmentTypes = ct;
+    if (locations) searchState.locations = locations;
+    const jobs = await fetchBatchJobs(searchState, maxPages); // retries on a Cloudflare block
+    for (const b of batch) {
+      const cj = jobs.filter((j) => companyMatches(b.name, j.company)); // group this batch's jobs by company
+      // Only cache when the batch returned data — an all-empty batch is likely a transient block,
+      // and we must not poison the cache with false "not hiring" results.
+      if (jobs.length > 0) dbSetAccountCache(b.key, cj);
+      record(b, cj);
+    }
+    done += batch.length;
+    onProgress?.({ index: done - 1, total, found });
+  })));
+
+  // assemble results in the original input order
+  return items.map((it) => results.get(it.key) ?? { input: it.name, matched: 0, companyNames: [], hits: [] });
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
