@@ -5,31 +5,38 @@ import { z } from "zod";
 import type { ClientConfig } from "./types.ts";
 import { dbGetAllClientConfigs, dbGetClientConfig, dbClientExists, dbUpsertClientConfig, dbDeleteClient, dbRenameClient } from "./db.ts";
 
-const SOURCE_TYPES = ["rss", "craigslist", "wp_job_manager", "ats", "muse", "remotive", "arbeitnow", "himalayas", "hnalgolia", "scrape", "hiringcafe", "refereeai", "simplyhired"] as const;
+// Single source backbone: hiring.cafe always, Craigslist + SimplyHired added in "corporate_local".
+export const SOURCE_TYPES = ["hiringcafe", "craigslist", "simplyhired"] as const;
 
+const num = z.number().nullish();
+const strArr = z.array(z.string()).optional();
 const clientSchema = z.object({
   name: z.string().min(1).regex(/^[a-z0-9][a-z0-9-_]*$/i, "name must be letters, numbers, dash, underscore"),
   active: z.boolean().default(true),
   search: z.object({
     keywords: z.array(z.string()).default([]),
-    exclude: z.array(z.string()).optional(),
-    excludeCompanies: z.array(z.string()).optional(),
-    location: z.string().optional(),
-    remote: z.enum(["any", "remote", "hybrid", "onsite"]).optional(),
-    jobTypes: z.array(z.string()).optional(),
+    exclude: strArr,
+    excludeCompanies: strArr,
+    sourceMode: z.enum(["corporate", "corporate_local"]).optional(),
+    locations: z.array(z.any()).optional(),         // hiring.cafe placeDetail objects
+    workplaceTypes: strArr,
+    commitmentTypes: strArr,
+    seniorityLevels: strArr,
+    departments: strArr,
+    roleTypes: strArr,
+    industries: strArr,
+    companySizeRanges: z.array(z.array(z.union([z.number(), z.null()]))).optional(),
+    fundingStages: strArr,
+    securityClearances: strArr,
+    organizationTypes: strArr,
+    minYearFounded: num, maxYearFounded: num,
+    yoeMin: num, yoeMax: num, excludeIfNoYoe: z.boolean().optional(),
+    salaryMin: num, salaryMax: num, salaryCurrency: z.string().optional(),
+    salaryFrequency: z.string().optional(), onlyTransparentSalary: z.boolean().optional(),
     datePostedDays: z.number().optional(),
-    category: z.string().optional(),
-    seniority: z.enum(["any", "entry", "mid", "senior"]).optional(),
-    matchIn: z.enum(["title", "all"]).optional(),
-    keywordMode: z.enum(["any", "all"]).optional(),
+    sortBy: z.string().optional(),
     searchDepth: z.enum(["quick", "standard", "deep"]).optional(),
   }).nullish().transform((v) => v ?? { keywords: [] }),
-  sources: z.array(z.enum(SOURCE_TYPES)).min(1, "pick at least one source to search"),
-  advanced: z.object({
-    craigslistCities: z.array(z.string()).optional(),
-    atsBoards: z.array(z.object({ provider: z.string(), client: z.string() })).optional(),
-    rssUrls: z.array(z.string()).optional(),
-  }).nullish(),
   refreshCron: z.string().optional(),
   company_signals: z.object({ min_open_roles: z.number().optional(), flag_repeat_postings: z.boolean().optional() }).nullish(),
   delivery: z.object({
@@ -41,24 +48,45 @@ const clientSchema = z.object({
 
 const CLIENTS_DIR = process.env.CLIENTS_DIR ?? "clients";
 
-/** Convert a legacy config (sources: SourceConfig[] + filters) to the standardized shape. */
+const REMOTE_TO_WP: Record<string, string[]> = { remote: ["Remote"], hybrid: ["Hybrid"], onsite: ["Onsite"] };
+const SENIORITY_TO_LEVELS: Record<string, string[]> = { entry: ["Entry Level"], mid: ["Mid Level"], senior: ["Senior Level"] };
+const CATEGORY_TO_DEPTS: Record<string, string[]> = {
+  customer_service: ["Customer Service"], admin: ["Administrative & Clerical Support"],
+  data_entry: ["Administrative & Clerical Support"], accounting: ["Finance and Accounting"],
+  sales: ["Sales"], marketing: ["Marketing"], healthcare: ["Healthcare Services - Allied Health"],
+  software_it: ["Software Development", "Information Technology"], general_labor: ["Skilled Trades - General Labor"],
+};
+
+/** Convert any legacy config shape (multi-source + remote/jobTypes/category/seniority) to the
+ *  hiring.cafe-modeled shape. Idempotent: a config already in the new shape passes through. */
 function migrateIfLegacy(raw: any): any {
-  if (!raw || !Array.isArray(raw.sources) || typeof raw.sources[0] !== "object") return raw;
+  if (!raw) return raw;
+  const s = raw.search ?? {};
+  const legacy = Array.isArray(raw.sources) || "remote" in s || "category" in s || "jobTypes" in s || "seniority" in s || typeof s.location === "string";
+  if (!legacy) return raw;
+
+  // very-legacy: sources were SourceConfig objects + a top-level `filters` block
   const f = raw.filters ?? {};
-  const byType = (t: string) => raw.sources.find((s: any) => s.type === t);
-  const cl = byType("craigslist");
+  const keywords = s.keywords ?? f.include_keywords ?? [];
+  const hadLocalSrc = Array.isArray(raw.sources) && raw.sources.some((x: any) => (typeof x === "string" ? x : x?.type) === "craigslist" || (typeof x === "string" ? x : x?.type) === "simplyhired");
+
+  const search: any = {
+    keywords,
+    exclude: s.exclude ?? f.exclude_keywords ?? [],
+    excludeCompanies: s.excludeCompanies ?? [],
+    sourceMode: hadLocalSrc ? "corporate_local" : "corporate",
+    locations: [], // legacy free-text location can't be geocoded here; user re-picks in the UI
+    workplaceTypes: s.remote && REMOTE_TO_WP[s.remote] ? REMOTE_TO_WP[s.remote] : [],
+    commitmentTypes: s.jobTypes ?? [],
+    seniorityLevels: s.seniority && SENIORITY_TO_LEVELS[s.seniority] ? SENIORITY_TO_LEVELS[s.seniority] : [],
+    departments: s.category && CATEGORY_TO_DEPTS[s.category] ? CATEGORY_TO_DEPTS[s.category] : [],
+    datePostedDays: s.datePostedDays ?? 0,
+    searchDepth: s.searchDepth ?? "deep",
+    sortBy: "default",
+  };
   return {
-    name: raw.name, active: raw.active ?? true,
-    search: {
-      keywords: f.include_keywords ?? [],
-      exclude: f.exclude_keywords ?? [],
-      location: cl?.location ?? (f.geos?.cities?.[0]) ?? "",
-      remote: f.remote_only ? "remote" : "any",
-      jobTypes: [], datePostedDays: 0,
-    },
-    sources: [...new Set(raw.sources.map((s: any) => s.type))].filter((t) => t !== "scrape"),
-    advanced: { craigslistCities: cl?.cities, atsBoards: byType("ats")?.boards, rssUrls: byType("rss")?.urls },
-    refreshCron: "0 * * * *",
+    name: raw.name, active: raw.active ?? true, search,
+    refreshCron: raw.refreshCron ?? "0 * * * *",
     company_signals: raw.company_signals, delivery: raw.delivery,
   };
 }

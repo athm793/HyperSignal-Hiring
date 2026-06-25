@@ -285,6 +285,30 @@
   .ac-pchip b { color: var(--ink); }
   .ac-diff { display: inline-block; color: var(--warn); font-weight: 700; cursor: help; margin-left: 2px; }
 
+  /* shared hiring.cafe filter panel (dashboard editor + account check) */
+  .hc-sec { font-size: 11px; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin: 18px 0 10px; }
+  .hc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .hc-grid .full { grid-column: 1 / -1; }
+  .hc-lab { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; color: var(--ink); }
+  .hc-lab .hint { font-weight: 400; color: var(--faint); font-size: 11.5px; }
+  .hc-row2 { display: flex; gap: 8px; align-items: center; }
+  .hc-row2 input { flex: 1; min-width: 0; }
+  .hc-mode { display: inline-flex; gap: 3px; background: #f1f2f5; border-radius: 9px; padding: 3px; }
+  .hc-mode button { border: none; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 8px 13px; border-radius: 7px; cursor: pointer; }
+  .hc-mode button.active { background: #fff; color: var(--accent); box-shadow: var(--shadow); }
+  .hc-note { font-size: 11.5px; color: var(--faint); margin-top: 7px; }
+  .hc-ms .ms-btn { width: 100%; justify-content: space-between; }
+  .hc-ms .ms-panel { left: 0; right: 0; min-width: 0; }
+  /* location autocomplete */
+  .hc-ac { position: relative; }
+  .hc-ac-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(16,24,40,.12); z-index: 40; max-height: 240px; overflow-y: auto; display: none; }
+  .hc-ac-menu.open { display: block; }
+  .hc-ac-item { padding: 8px 11px; font-size: 13px; cursor: pointer; }
+  .hc-ac-item:hover, .hc-ac-item.active { background: var(--accent-soft); }
+  .hc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .hc-chip { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+  .hc-chip button { border: none; background: none; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+
   /* panel-head inline actions (Hide old / Restore) */
   .ph-actions { display: flex; align-items: center; gap: 12px; }
   .linklike { border: none; background: none; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 0; white-space: nowrap; }
@@ -421,92 +445,8 @@
       <label>Job titles or keywords <span class="hint">one per line — all of them are searched</span></label>
       <textarea id="fKeywords" rows="3" placeholder="customer service&#10;data entry&#10;virtual assistant"></textarea>
     </div>
-    <div class="grid2">
-      <div class="field">
-        <label>Match keywords in <span class="tip" data-tip="Where a keyword must appear to count as a match. 'Job title only' is stricter than title, company or location.">i</span></label>
-        <select id="fMatchIn">
-          <option value="all">Title, company or location</option>
-          <option value="title">Job title only</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Require <span class="tip" data-tip="Any = a job needs just one of your keywords. All = it must contain every keyword.">i</span></label>
-        <select id="fKeywordMode">
-          <option value="any">Any keyword</option>
-          <option value="all">All keywords</option>
-        </select>
-      </div>
-    </div>
-    <div class="grid2">
-      <div class="field">
-        <label>Job function <span class="hint">narrows sources</span></label>
-        <select id="fCategory">
-          <option value="">Any function</option>
-          <option value="customer_service">Customer service / support</option>
-          <option value="admin">Admin / office</option>
-          <option value="data_entry">Data entry</option>
-          <option value="accounting">Bookkeeping / accounting</option>
-          <option value="sales">Sales</option>
-          <option value="marketing">Marketing</option>
-          <option value="healthcare">Healthcare</option>
-          <option value="software_it">Software / IT</option>
-          <option value="general_labor">General labor</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Experience level</label>
-        <select id="fSeniority">
-          <option value="any">Any level</option>
-          <option value="entry">Entry level</option>
-          <option value="mid">Mid level</option>
-          <option value="senior">Senior</option>
-        </select>
-      </div>
-    </div>
-    <div class="field">
-      <label>Location <span class="hint">city, state — leave blank for anywhere</span></label>
-      <input type="text" id="fLocation" placeholder="Houston, TX" />
-    </div>
-    <div class="field">
-      <label>Remote</label>
-      <div class="seg2" id="fRemote">
-        <button type="button" data-v="any" class="active">Any</button>
-        <button type="button" data-v="remote">Remote</button>
-        <button type="button" data-v="hybrid">Hybrid</button>
-        <button type="button" data-v="onsite">On-site</button>
-      </div>
-    </div>
-    <div class="field">
-      <label>Job type</label>
-      <div class="chkrow" id="fJobTypes">
-        <label><input type="checkbox" value="Full Time" /> Full-time</label>
-        <label><input type="checkbox" value="Part Time" /> Part-time</label>
-        <label><input type="checkbox" value="Contract" /> Contract</label>
-        <label><input type="checkbox" value="Internship" /> Internship</label>
-        <label><input type="checkbox" value="Temporary" /> Temporary</label>
-      </div>
-    </div>
-    <div class="grid2">
-      <div class="field">
-        <label>Posted within</label>
-        <select id="fDatePosted">
-          <option value="0">Any time</option>
-          <option value="1">Last 24 hours</option>
-          <option value="3">Last 3 days</option>
-          <option value="7">Last 7 days</option>
-          <option value="14">Last 14 days</option>
-          <option value="30">Last 30 days</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Search depth <span class="hint">pages/keyword</span> <span class="tip" data-tip="All pages scrapes every result page per keyword (most thorough, slowest). Fast stops after a few pages. The matcher still filters on all your keywords.">i</span></label>
-        <select id="fSearchDepth">
-          <option value="deep">All pages (default)</option>
-          <option value="standard">Balanced</option>
-          <option value="quick">Fast — fewer pages</option>
-        </select>
-      </div>
-    </div>
+    <!-- shared hiring.cafe filter panel (rendered by renderHcFilters) -->
+    <div id="fFilters"></div>
 
     <div class="sec">Optional</div>
     <div class="field">
@@ -585,34 +525,8 @@
         <label>Role keywords <span class="hint">one per line — blank = any role</span></label>
         <textarea id="acKeywords" rows="2" placeholder="customer support&#10;data entry"></textarea>
       </div>
-      <div class="grid2">
-        <div class="field"><label>Country <span class="hint">filters by the job's location</span></label>
-          <select id="acLocation">
-            <option value="">Anywhere</option>
-            <option value="United States">United States</option>
-            <option value="Canada">Canada</option>
-            <option value="United Kingdom">United Kingdom</option>
-            <option value="Ireland">Ireland</option>
-            <option value="Australia">Australia</option>
-            <option value="New Zealand">New Zealand</option>
-            <option value="India">India</option>
-            <option value="Germany">Germany</option>
-            <option value="France">France</option>
-            <option value="Netherlands">Netherlands</option>
-            <option value="Spain">Spain</option>
-            <option value="Singapore">Singapore</option>
-            <option value="Philippines">Philippines</option>
-            <option value="Mexico">Mexico</option>
-            <option value="Brazil">Brazil</option>
-          </select>
-        </div>
-        <div class="field"><label>Remote</label>
-          <select id="acRemote"><option value="any">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select>
-        </div>
-      </div>
-      <div class="field"><label>Posted within</label>
-        <select id="acPosted"><option value="0">Any time</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select>
-      </div>
+      <!-- shared hiring.cafe filter panel (rendered by renderHcFilters) -->
+      <div id="acFilters"></div>
 
       <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
         <button class="btn primary" id="acRun" type="button">Run check</button>
@@ -739,13 +653,14 @@ function renderSetup() {
     return;
   }
   const dpd = c.datePostedDays ? `≤${c.datePostedDays}d` : "any time";
-  const CAT_LABELS = { customer_service: "customer service", admin: "admin / office", data_entry: "data entry", accounting: "accounting", sales: "sales", marketing: "marketing", healthcare: "healthcare", software_it: "software / IT", general_labor: "general labor" };
+  const wp = (c.workplaceTypes || []).length ? c.workplaceTypes.join(", ") : "any workplace";
+  const sl = (c.seniorityLevels || []).length ? c.seniorityLevels.join(", ") : "";
   $("setup").innerHTML = `
     <span><b>${c.keywords}</b> keyword${c.keywords === 1 ? "" : "s"}</span>
-    ${c.category ? `<span>🏷 <b>${esc(CAT_LABELS[c.category] || c.category)}</b></span>` : ""}
-    ${c.seniority && c.seniority !== "any" ? `<span><b>${esc(c.seniority)}</b> level</span>` : ""}
-    <span>📍 <b>${esc(c.location || "anywhere")}</b></span>
-    <span>${esc(c.remote === "any" ? "any workplace" : c.remote)}</span>
+    <span><b>${c.sourceMode === "corporate_local" ? "Corporate + Local" : "Corporate"}</b></span>
+    ${sl ? `<span><b>${esc(sl)}</b></span>` : ""}
+    <span>📍 <b>${esc(c.location || "anywhere")}</b>${c.locationCount > 1 ? ` +${c.locationCount - 1}` : ""}</span>
+    <span>${esc(wp)}</span>
     <span>posted: <b>${dpd}</b></span>
     <span class="wh ${c.hasWebhook ? "on" : "off"}"><span class="d"></span>${c.hasWebhook ? "webhook set" : "dashboard only"}</span>`;
 }
@@ -897,6 +812,149 @@ function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
 document.addEventListener('click', () => document.querySelectorAll('.ms-panel').forEach((p) => p.classList.remove('open')));
 buildMultiselect("msRemotePanel", "msRemoteBtn", REMOTE_OPTS, state.remoteSel, "Remote", () => { $("msRemoteBtn").innerHTML = `Remote: ${state.remoteSel.length === 1 ? (state.remoteSel[0] === "remote" ? "remote" : "on-site") : "any"} <span class="caret">▾</span>`; resetAndLoad(); });
 
+// ================= Shared hiring.cafe filter panel (dashboard editor + account check) =================
+// Option vocabularies match hiring.cafe exactly (see docs/hiringcafe-contract.md).
+const HCO = {
+  workplaceTypes: ["Remote", "Hybrid", "Onsite", "Field"],
+  commitmentTypes: ["Full Time", "Part Time", "Contract", "Internship", "Temporary", "Seasonal", "Volunteer"],
+  seniorityLevels: ["No Prior Experience Required", "Entry Level", "Mid Level", "Senior Level"],
+  roleTypes: ["Individual Contributor", "People Manager"],
+  securityClearances: ["None", "Confidential", "Secret", "Top Secret", "Top Secret/SCI", "Public Trust", "Interim Clearances", "Other"],
+  organizationTypes: ["private", "public", "non-profit", "government", "cooperative / mutual"],
+  fundingStages: ["angel", "pre-seed", "seed", "series a", "series b", "series c", "series d", "series e", "series f", "series g", "series h", "series i", "crowdfunding", "private equity", "convertible note", "debt financing", "secondary market", "grant", "corporate round", "initial coin offering (ico)", "post-ipo equity", "post-ipo debt", "post-ipo secondary", "non-equity assistance", "funding round"],
+  salaryFrequency: ["Hourly", "Daily", "Weekly", "Bi-Weekly", "Monthly", "Yearly"],
+  companySizes: [[1, 10], [11, 50], [51, 200], [201, 500], [501, 1000], [1001, 2000], [2001, 5000], [5001, 10000], [10001, null]],
+  sortBy: [["default", "Relevance"], ["date", "Most recent"], ["date_asc", "Oldest"], ["compensation_desc", "Highest salary"], ["compensation_asc", "Lowest salary"], ["experience_asc", "Least experience"], ["experience_desc", "Most experience"]],
+  departments: ["Software Development", "Information Technology", "Engineering", "Data and Analytics", "Product Management", "Design", "Quality Assurance", "Project and Program Management", "Business Operations", "Legal and Compliance", "Finance and Accounting", "Human Resources", "Administrative & Clerical Support", "Sales", "Marketing", "Communications and Public Affairs", "Business Development", "Healthcare Services - Advanced Practice", "Healthcare Services - Allied Health", "Healthcare Services - Nursing", "Healthcare Services - Pharmacy", "Healthcare Services - Veterinary", "Customer Service", "Social Services", "Skilled Trades - Construction", "Skilled Trades - Mechanical and Electrical", "Skilled Trades - Manufacturing and Industrial", "Skilled Trades - Maintenance and Repair", "Skilled Trades - General Labor", "Transportation Services", "Supply Chain / Logistics / Procurement", "Environment, Health, and Safety", "Research and Development (R&D)", "Education services", "Food and Beverage Services", "Protective Services", "Custodial Services"],
+  currencies: ["USD", "EUR", "GBP", "CAD", "AUD", "INR", "SGD", "BRL", "MXN"],
+};
+const HC_LABELS = { workplaceTypes: "Workplace", commitmentTypes: "Job type", seniorityLevels: "Experience", roleTypes: "Role", departments: "Department", companySizeRanges: "Company size", organizationTypes: "Org type", fundingStages: "Funding", securityClearances: "Clearance" };
+const HC_MS_FIELDS = ["workplaceTypes", "commitmentTypes", "seniorityLevels", "roleTypes", "departments", "companySizeRanges", "organizationTypes", "fundingStages", "securityClearances"];
+const titleCase = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
+const sizeLabel = ([a, b]) => b == null ? `${a.toLocaleString()}+` : `${a.toLocaleString()}–${b.toLocaleString()}`;
+const sizeKey = ([a, b]) => `${a}-${b == null ? "" : b}`;
+const hcState = {}; // prefix -> { mode, locations:[], <field>:[] }
+
+function hcMsOpts(field) {
+  if (field === "companySizeRanges") return HCO.companySizes.map((s) => [sizeKey(s), sizeLabel(s)]);
+  if (field === "fundingStages" || field === "organizationTypes") return HCO[field].map((v) => [v, titleCase(v)]);
+  return HCO[field].map((v) => [v, v]);
+}
+function refreshMsBtn(p, f) {
+  const n = hcState[p][f].length;
+  $(`${p}_${f}_btn`).innerHTML = `${HC_LABELS[f]}${n ? ` <span class="badge">${n}</span>` : ""} <span class="caret">▾</span>`;
+}
+function renderLocChips(p) {
+  const box = $(p + "_locChips");
+  box.innerHTML = hcState[p].locations.map((pl, i) => `<span class="hc-chip"><b>${esc(pl.formatted_address || "")}</b><button type="button" data-i="${i}" title="Remove">×</button></span>`).join("");
+  box.querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].locations.splice(Number(b.dataset.i), 1); renderLocChips(p); });
+}
+function wireLocationAc(p) {
+  const inp = $(p + "_locInput"), menu = $(p + "_locMenu"); let t, items = [];
+  inp.oninput = () => {
+    clearTimeout(t); const q = inp.value.trim();
+    if (q.length < 2) { menu.classList.remove("open"); return; }
+    t = setTimeout(async () => {
+      try {
+        const d = await (await fetch("/api/location-autocomplete?q=" + encodeURIComponent(q))).json();
+        items = d.items || [];
+        menu.innerHTML = items.length ? items.map((it, i) => `<div class="hc-ac-item" data-i="${i}">${esc(it.label)}</div>`).join("") : `<div class="hc-ac-item" style="color:var(--faint)">No matches</div>`;
+        menu.classList.add("open");
+        menu.querySelectorAll(".hc-ac-item[data-i]").forEach((el) => el.onclick = () => {
+          const it = items[Number(el.dataset.i)];
+          if (it?.place) { hcState[p].locations.push(it.place); renderLocChips(p); }
+          inp.value = ""; menu.classList.remove("open");
+        });
+      } catch { menu.classList.remove("open"); }
+    }, 220);
+  };
+  inp.onblur = () => setTimeout(() => menu.classList.remove("open"), 200);
+}
+function renderHcFilters(p) {
+  hcState[p] = { mode: "corporate", locations: [], workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], roleTypes: [], fundingStages: [], securityClearances: [], organizationTypes: [], companySizeRanges: [] };
+  const ms = (field) => `<div class="field hc-ms"><label class="hc-lab">${HC_LABELS[field]}</label><div class="ms"><button type="button" class="pill ms-btn" id="${p}_${field}_btn">${HC_LABELS[field]} <span class="caret">▾</span></button><div class="ms-panel" id="${p}_${field}_panel"></div></div></div>`;
+  $(p + "Filters").innerHTML = `
+    <div class="hc-sec">Sources</div>
+    <div class="hc-mode" id="${p}_mode">
+      <button type="button" data-v="corporate" class="active">Corporate</button>
+      <button type="button" data-v="corporate_local">Corporate + Local Businesses</button>
+    </div>
+    <div class="hc-note">Corporate searches hiring.cafe (40+ ATS &amp; boards). “+ Local” also searches Craigslist &amp; SimplyHired for small/local businesses (keyword + location only — the advanced filters below apply to Corporate results).</div>
+    <div class="hc-sec">Location</div>
+    <div class="field hc-ac">
+      <input type="text" id="${p}_locInput" placeholder="Type a city, state, or country…" autocomplete="off" />
+      <div class="hc-ac-menu" id="${p}_locMenu"></div>
+      <div class="hc-chips" id="${p}_locChips"></div>
+    </div>
+    <div class="hc-sec">Role &amp; workplace</div>
+    <div class="hc-grid">
+      ${ms("workplaceTypes")}${ms("commitmentTypes")}${ms("seniorityLevels")}${ms("roleTypes")}${ms("departments")}
+      <div class="field"><label class="hc-lab">Posted within</label><select id="${p}_date"><option value="0">Any time</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div>
+    </div>
+    <div class="hc-grid">
+      <div class="field"><label class="hc-lab">Min years experience</label><input type="number" id="${p}_yoeMin" min="0" max="20" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Max years experience</label><input type="number" id="${p}_yoeMax" min="0" max="20" placeholder="any" /></div>
+    </div>
+    <div class="hc-sec">Compensation</div>
+    <div class="hc-grid">
+      <div class="field"><label class="hc-lab">Min salary</label><input type="number" id="${p}_salMin" min="0" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Max salary</label><input type="number" id="${p}_salMax" min="0" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Currency</label><select id="${p}_cur">${HCO.currencies.map((c) => `<option>${c}</option>`).join("")}</select></div>
+      <div class="field"><label class="hc-lab">Pay period</label><select id="${p}_freq">${HCO.salaryFrequency.map((f) => `<option ${f === "Yearly" ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+    </div>
+    <label class="check" style="margin-top:6px"><input type="checkbox" id="${p}_transparent" /> Only jobs with a published salary</label>
+    <div class="hc-sec">Company</div>
+    <div class="hc-grid">
+      ${ms("companySizeRanges")}${ms("organizationTypes")}${ms("fundingStages")}${ms("securityClearances")}
+      <div class="field"><label class="hc-lab">Founded after</label><input type="number" id="${p}_yrMin" min="1800" max="2030" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Founded before</label><input type="number" id="${p}_yrMax" min="1800" max="2030" placeholder="any" /></div>
+    </div>
+    <div class="hc-sec">Sort</div>
+    <div class="field"><label class="hc-lab">Order results by</label><select id="${p}_sort">${HCO.sortBy.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
+  `;
+  $(p + "_mode").querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].mode = b.dataset.v; $(p + "_mode").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b)); });
+  for (const f of HC_MS_FIELDS) { buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), hcState[p][f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
+  wireLocationAc(p);
+}
+function collectHcFilters(p) {
+  const st = hcState[p];
+  const num = (id) => { const v = $(p + "_" + id).value.trim(); return v === "" ? null : Number(v); };
+  const sizes = st.companySizeRanges.map((k) => { const [a, b] = k.split("-"); return [Number(a), b === "" ? null : Number(b)]; });
+  return {
+    sourceMode: st.mode, locations: st.locations.slice(),
+    workplaceTypes: st.workplaceTypes.slice(), commitmentTypes: st.commitmentTypes.slice(),
+    seniorityLevels: st.seniorityLevels.slice(), departments: st.departments.slice(),
+    roleTypes: st.roleTypes.slice(), organizationTypes: st.organizationTypes.slice(),
+    fundingStages: st.fundingStages.slice(), securityClearances: st.securityClearances.slice(),
+    companySizeRanges: sizes,
+    yoeMin: num("yoeMin"), yoeMax: num("yoeMax"),
+    salaryMin: num("salMin"), salaryMax: num("salMax"),
+    salaryCurrency: $(p + "_cur").value, salaryFrequency: $(p + "_freq").value,
+    onlyTransparentSalary: $(p + "_transparent").checked,
+    minYearFounded: num("yrMin"), maxYearFounded: num("yrMax"),
+    datePostedDays: Number($(p + "_date").value) || 0,
+    sortBy: $(p + "_sort").value,
+  };
+}
+function fillHcFilters(p, s) {
+  s = s || {}; const st = hcState[p];
+  st.mode = s.sourceMode || "corporate";
+  $(p + "_mode").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.v === st.mode));
+  st.locations = Array.isArray(s.locations) ? s.locations.slice() : []; renderLocChips(p);
+  const arrs = { workplaceTypes: s.workplaceTypes, commitmentTypes: s.commitmentTypes, seniorityLevels: s.seniorityLevels, departments: s.departments, roleTypes: s.roleTypes, organizationTypes: s.organizationTypes, fundingStages: s.fundingStages, securityClearances: s.securityClearances };
+  for (const [f, arr] of Object.entries(arrs)) { st[f] = (arr || []).slice(); buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), st[f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
+  st.companySizeRanges = (s.companySizeRanges || []).map((t) => `${t[0]}-${t[1] == null ? "" : t[1]}`);
+  buildMultiselect(`${p}_companySizeRanges_panel`, `${p}_companySizeRanges_btn`, hcMsOpts("companySizeRanges"), st.companySizeRanges, "Company size", () => refreshMsBtn(p, "companySizeRanges")); refreshMsBtn(p, "companySizeRanges");
+  const setv = (id, v) => { $(p + "_" + id).value = v == null ? "" : v; };
+  setv("yoeMin", s.yoeMin); setv("yoeMax", s.yoeMax); setv("salMin", s.salaryMin); setv("salMax", s.salaryMax);
+  $(p + "_cur").value = s.salaryCurrency || "USD"; $(p + "_freq").value = s.salaryFrequency || "Yearly";
+  $(p + "_transparent").checked = !!s.onlyTransparentSalary;
+  setv("yrMin", s.minYearFounded); setv("yrMax", s.maxYearFounded);
+  $(p + "_date").value = String(s.datePostedDays || 0); $(p + "_sort").value = s.sortBy || "default";
+}
+renderHcFilters("f");
+renderHcFilters("ac");
+
 // ---- Fetch New Jobs (live SSE progress + cooldown) ----
 let cooldownTimer = null;
 async function refreshFetchStatus() {
@@ -972,17 +1030,12 @@ $("fetchBtn").onclick = () => startFetch(false);
 let editingName = null, editingConfig = null;
 const NEW_DEFAULT = {
   name: "", active: true,
-  search: { keywords: [], exclude: [], excludeCompanies: [], location: "", remote: "any", jobTypes: [], datePostedDays: 0,
-    category: "", seniority: "any", matchIn: "all", keywordMode: "any", searchDepth: "deep" },
-  sources: ["simplyhired", "craigslist", "hiringcafe", "refereeai", "ats", "muse", "himalayas", "rss", "hnalgolia"],
+  search: { keywords: [], exclude: [], excludeCompanies: [], sourceMode: "corporate", locations: [],
+    workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], datePostedDays: 0, searchDepth: "deep", sortBy: "default" },
   delivery: { webhook_url: "", mode: "realtime" }
 };
-// Every search uses all available sources; the set is not surfaced in the UI.
-const ALL_SOURCES = ["simplyhired", "craigslist", "hiringcafe", "refereeai", "ats", "muse", "himalayas", "rss", "hnalgolia"];
 const lines = (id) => $(id).value.split(/\n+/).map(s => s.trim()).filter(Boolean);
 const showMsg = (text, isErr) => { const m = $("drawerMsg"); m.textContent = text; m.className = "msg " + (isErr ? "err" : "ok"); };
-function setRemote(v) { $("fRemote").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.v === v)); }
-$("fRemote").querySelectorAll("button").forEach(b => b.onclick = () => setRemote(b.dataset.v));
 
 function fillForm(c) {
   const s = c.search || {};
@@ -991,37 +1044,19 @@ function fillForm(c) {
   $("fKeywords").value = (s.keywords || []).join("\n");
   $("fExclude").value = (s.exclude || []).join("\n");
   $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
-  $("fLocation").value = s.location || "";
-  setRemote(s.remote || "any");
-  const jt = s.jobTypes || [];
-  $("fJobTypes").querySelectorAll("input").forEach(i => i.checked = jt.includes(i.value));
-  $("fDatePosted").value = String(s.datePostedDays || 0);
-  $("fCategory").value = s.category || "";
-  $("fSeniority").value = s.seniority || "any";
-  $("fMatchIn").value = s.matchIn || "all";
-  $("fKeywordMode").value = s.keywordMode || "any";
-  $("fSearchDepth").value = s.searchDepth || "deep";
   $("fWebhook").value = c.delivery?.webhook_url || "";
+  fillHcFilters("f", s);
 }
 
 function collectForm() {
-  const remote = $("fRemote").querySelector("button.active")?.dataset.v || "any";
-  const jobTypes = [...$("fJobTypes").querySelectorAll("input:checked")].map(i => i.value);
-  const sources = [...ALL_SOURCES]; // search every source; not surfaced in the UI
   return {
     name: $("fName").value.trim(), active: $("fActive").checked,
     search: {
       keywords: lines("fKeywords"), exclude: lines("fExclude"),
       excludeCompanies: lines("fExcludeCompanies"),
-      location: $("fLocation").value.trim() || undefined,
-      remote, jobTypes, datePostedDays: Number($("fDatePosted").value) || 0,
-      category: $("fCategory").value || undefined,
-      seniority: $("fSeniority").value || "any",
-      matchIn: $("fMatchIn").value || "all",
-      keywordMode: $("fKeywordMode").value || "any",
-      searchDepth: $("fSearchDepth").value || "deep",
+      searchDepth: "deep",
+      ...collectHcFilters("f"),
     },
-    sources,
     delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
   };
 }
@@ -1250,7 +1285,7 @@ const openAc = () => { $("acBg").classList.add("open"); $("acDrawer").classList.
 const closeAc = () => { acCloseStream(); $("acBg").classList.remove("open"); $("acDrawer").classList.remove("open"); };
 $("acBtn").onclick = openAc;
 $("acCloseX").onclick = closeAc; $("acBg").onclick = closeAc;
-$("acNewBtn").onclick = () => { acShow("new"); $("acMsg").textContent = ""; };
+$("acNewBtn").onclick = () => { acShow("new"); $("acMsg").textContent = ""; fillHcFilters("ac", {}); };
 $("acNewBack").onclick = () => { acShow("list"); acLoadList(); };
 $("acDetailBack").onclick = () => { acCloseStream(); acShow("list"); acLoadList(); };
 
@@ -1340,13 +1375,18 @@ function acAppendHits(newHits) {
 function acParamsHtml(p, total) {
   const s = (p && p.search) || {};
   const kw = (s.keywords || []).filter(Boolean);
+  const loc = (s.locations || []).map((l) => l.formatted_address).filter(Boolean);
+  const chip = (label, val) => val ? `<span class="ac-pchip">${label}: ${esc(val)}</span>` : "";
+  const list = (a) => (a && a.length) ? a.join(", ") : "";
   return [
     `<span class="ac-pchip"><b>${(total || 0).toLocaleString()}</b> companies</span>`,
+    `<span class="ac-pchip">${s.sourceMode === "corporate_local" ? "Corporate + Local" : "Corporate"}</span>`,
     `<span class="ac-pchip">Roles: ${kw.length ? esc(kw.join(", ")) : "any"}</span>`,
-    `<span class="ac-pchip">Country: ${s.location ? esc(s.location) : "anywhere"}</span>`,
-    `<span class="ac-pchip">Remote: ${esc(s.remote || "any")}</span>`,
-    `<span class="ac-pchip">Posted: ${s.datePostedDays ? "≤ " + s.datePostedDays + "d" : "any time"}</span>`,
-  ].join("");
+    chip("Location", loc.length ? loc.join("; ") : "anywhere"),
+    chip("Workplace", list(s.workplaceTypes)), chip("Job type", list(s.commitmentTypes)),
+    chip("Experience", list(s.seniorityLevels)), chip("Department", list(s.departments)),
+    chip("Posted", s.datePostedDays ? "≤ " + s.datePostedDays + "d" : ""),
+  ].filter(Boolean).join("");
 }
 function acRenderCounters(o) {
   const running = acDetail.status === "running";
@@ -1449,8 +1489,7 @@ $("acRun").onclick = async () => {
   let warn = `Checking ${toRun.toLocaleString()} compan${toRun === 1 ? "y" : "ies"} — ${estimate} (already-checked companies are instant from cache). Runs in the background — you can close this and come back to it.`;
   if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
   if ((toRun > 150 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
-  const search = { keywords: lines("acKeywords"), location: $("acLocation").value.trim() || undefined,
-    remote: $("acRemote").value, datePostedDays: Number($("acPosted").value) || 0 };
+  const search = { keywords: lines("acKeywords"), ...collectHcFilters("ac") };
   const name = $("acName").value.trim();
   acMsg("Starting…", false); $("acRun").disabled = true;
   let id;

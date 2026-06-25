@@ -11,19 +11,15 @@ import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://hiring.cafe";
 
-/** type: hiringcafe — { query, workplaceTypes?, commitmentTypes?, locations?, maxPages?, searchState?, enabled? } */
+/** type: hiringcafe — { searchState, maxPages?, enabled? }. searchState is built by buildSearchState()
+ *  (src/hiringcafeFilters.ts) so hiring.cafe filters server-side. Legacy { query } still works. */
 export async function hiringCafeAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (cfg.enabled === false) return [];
-  const query = String(cfg.query ?? "").trim();
   const maxPages = Number(cfg.maxPages ?? 25);
-  const searchState: Record<string, unknown> = { searchQuery: query };
-  if (Array.isArray(cfg.workplaceTypes) && cfg.workplaceTypes.length) searchState.workplaceTypes = cfg.workplaceTypes;
-  if (Array.isArray(cfg.commitmentTypes) && cfg.commitmentTypes.length) searchState.commitmentTypes = cfg.commitmentTypes;
-  if (Array.isArray(cfg.locations) && cfg.locations.length) searchState.locations = cfg.locations;
-  Object.assign(searchState, (cfg.searchState as object) ?? {});
+  const searchState = ((cfg.searchState as Record<string, unknown>) ?? { searchQuery: String(cfg.query ?? "").trim() });
 
   const jobs = await withPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages));
-  console.log(`[hiringcafe] "${query || JSON.stringify(searchState).slice(0, 40)}" → ${jobs.length} jobs (structured)`);
+  console.log(`[hiringcafe] ${JSON.stringify(searchState).slice(0, 60)} → ${jobs.length} jobs (structured)`);
   return jobs;
 }
 

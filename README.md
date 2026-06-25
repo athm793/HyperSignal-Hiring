@@ -1,71 +1,51 @@
 # HyperSignal-Hiring
 
-**Find hiring signals for free.** Local, multi-tenant **hiring-signal radar**. Polls open
-RSS feeds, truly public (keyless) job APIs, Craigslist HTML, and browser-scraped boards;
-matches every new posting against each search's standardized filters; surfaces matches on a
-local dashboard and POSTs them to per-search webhooks. No logins, no API keys, no proxies.
+**Find hiring signals for free.** Local, multi-tenant **hiring-signal radar** built on
+**hiring.cafe** (which aggregates 40+ ATS and job boards). Filters work **1:1 with
+hiring.cafe — same options, same server-side filtering** — across the dashboard search and
+the Account Check. Matches surface on a local dashboard and POST to per-search webhooks. No
+logins, no API keys, no proxies.
 
-Built for signals like Hiring4Less's: a US business posting a fresh listing for an
+Built for signals like Hiring4Less's: a business posting a fresh listing for an
 **outsourceable role** (customer support, data entry, VA, bookkeeping, receptionist…)
 is a "why pay local rates?" outreach opening.
 
-## Why these sources
+## Sources — a per-search toggle
 
-No logins, no API keys. Verified live (June 2026) via `npm run probe`:
-
-| Tier | Sources | Notes |
+| Mode | Searches | Filtering |
 |---|---|---|
-| 1. Public keyless APIs | Greenhouse, Lever, Ashby (per-company), The Muse, Remotive, Arbeitnow, Himalayas (paginated), HN Algolia | Best company-level signal (ATS have company names) |
-| 2. Open RSS | RemoteOK, We Work Remotely, Remotive, Jobicy, WP Job Manager career pages | Remote-heavy = good offshore-staffing fit |
-| 3. Craigslist HTML | `li.cl-static-search-result` via fetch + cheerio | **Local backbone.** Craigslist RSS is 403-blocked; HTML works |
-| 4. Browser-driven (Playwright) | **SimplyHired** (Firefox), **RefereeAI**, **hiring.cafe** | Real fortified browser + coherent fingerprint; see below |
-| 5. Walled scrape (off) | Indeed, ZipRecruiter, Google Jobs | Heaviest bot walls — needs a paid unblocker; `enabled: false` by default |
+| **Corporate** (default) | **hiring.cafe** only | All filters applied **server-side by hiring.cafe** (true 1:1) |
+| **Corporate + Local Businesses** | hiring.cafe **+ Craigslist + SimplyHired** | hiring.cafe 1:1; the local sources add small/local-business reach (keyword + location only; a slim matcher refines them) |
 
-### Browser-driven sources & anti-bot
+hiring.cafe already indexes the ATS/board sources we used to poll separately (Greenhouse,
+Lever, Ashby, Workable, The Muse, Remotive, Himalayas, HN Algolia, …), so those adapters were
+removed — one source, far fewer moving parts. Craigslist + SimplyHired remain as the "Local"
+tier behind the toggle for the local/SMB roles hiring.cafe is thinner on. The toggle is
+per-search and defaults to **Corporate**.
 
-`simplyhired`, `refereeai`, `hiringcafe` use Playwright (lazy-loaded). Probed live June 2026
-— all return data **for free** under this setup, no proxies:
+### How the filters map (1:1 with hiring.cafe)
 
-- **Coherent fingerprint per session** (Camoufox-style via `fingerprint-injector`: UA, `sec-ch-ua`,
-  platform, locale, timezone, screen all from one real browser) — rotated per session, never per request.
-  Plain UA randomization is *not* used (an inconsistent fingerprint is more detectable).
-- **Hourly+ cadence** (low volume = best cloak) and the **local residential IP** (sidesteps the
-  datacenter-IP signal most paid-proxy advice exists to solve).
-- **SimplyHired** uses Playwright **Firefox** + the page's own opaque `cursor=` pagination; if DataDome
-  ever walls us, the adapter detects it and returns `[]` (never crashes the cycle).
-- **hiring.cafe** & **RefereeAI** are server-rendered (their JSON APIs are locked), so we scrape the
-  rendered cards: hiring.cafe via its `?searchState=` URL, RefereeAI by typing the query then reading cards.
+The UI builds hiring.cafe's exact `searchState` (see `src/hiringcafeFilters.ts` and
+`docs/hiringcafe-contract.md`, reverse-engineered from the live site) and lets hiring.cafe
+filter server-side. Filters: **location** (live autocomplete via hiring.cafe's
+`/api/searchLocation`, proxied at `/api/location-autocomplete` — a real geocoded place, so a
+"United States" filter never surfaces London/India), workplace type, job type/commitment,
+experience level, department, role type, years of experience, salary (currency + period +
+min/max), company size, industry, funding stage, security clearance, org type, founding year,
+date posted, and sort. Only **exclude words / exclude companies** are applied locally.
 
-Probe them in isolation: `npm run probe:browser -- simplyhired bookkeeper "Houston, TX"`
-(also `hiringcafe`, `refereeai`). Requires `npx playwright install chromium firefox` once.
+### Browser & anti-bot
 
-### Pagination (deep by default)
+hiring.cafe, SimplyHired, and Craigslist use Playwright (lazy-loaded), free, no proxies:
+- **Coherent fingerprint per session** (`fingerprint-injector`: UA, `sec-ch-ua`, platform,
+  locale, timezone, screen all from one real browser), rotated per session, never per request.
+- **Hourly+ cadence** + the **local residential IP** (sidesteps the datacenter-IP signal most
+  paid-proxy advice exists to solve).
+- **hiring.cafe** is server-rendered: we navigate its `?searchState=` URL and read the SSR
+  `ssrHits`. **SimplyHired** (Firefox) returns `[]` gracefully if DataDome ever walls it.
 
-Every source that supports paging now **exhausts results** (with a high safety cap, set
-per source via `maxPages` / `pages`). Verified live:
-
-| Source | Mechanism | Result (focused query) |
-|---|---|---|
-| Craigslist | `&s=` offset, 120/page | 24 → **311** |
-| hiring.cafe | `&page=N` URL param, 40/page (2,864 total seen) | 40 → **798** |
-| SimplyHired | numbered `paginationBlock{N}`, 20/page | 20 → all pages (`maxPages` 20) |
-| The Muse | `?page=N`, 20/page | 20 → 100+ |
-| Arbeitnow | `?page=N`, 100/page | 100 → **388** |
-| HN Algolia | `?page=N` (Algolia caps at 20 pages) | 50 → 150+ |
-| Himalayas | `?offset=`, ~20/page (offset works) | 60 → 400+ |
-| ATS (GH/Lever/Ashby) | n/a — one call returns the whole board | full board |
-| RSS feeds | n/a — feed is "latest N" | full feed |
-| **RefereeAI** | `?search=&page=N` URL paging, ~10/page | 10 → **all (~254)** with `maxPages` |
-| **Remotive** | website is **Cloudflare-walled** (won't clear any headless/headful browser); API + RSS both cap at ~30–36 | ~30 |
-
-> **Remotive note:** its public site sits behind an aggressive Cloudflare challenge that does
-> not clear with a fingerprinted Chromium (headless or headful), Firefox, or a real Chrome
-> channel — so it can't be DOM-scraped for free. Its keyless API and RSS feed both cap at
-> ~30–36 recent jobs. Use the Remotive RSS feed (an `rss` source) for the same ~36; getting
-> more would require a paid unblocker (the Indeed tier).
-
-Deeper pagination makes a manual **Fetch New Jobs** slower (more pages = more requests);
-lower a source's `maxPages` in the client config if you want faster, shallower runs.
+Pagination is **deep by default** (`searchDepth`: deep / standard / quick → per-keyword page
+ceiling); each adapter stops early when a query is exhausted. Lower it for faster, shallower runs.
 
 ## Run
 
@@ -81,30 +61,29 @@ remote / recency, search, and see top hiring companies by velocity.
 
 ## Configure a search
 
-You fill in **one standardized search** (built for a non-technical user — no JSON, no
-per-source setup). It's mapped automatically onto every source you tick, and the matcher
-applies the same filters uniformly on top. A "search" is a tenant — the same posting can
-match several searches, each with its own filters and webhook.
+You fill in **one search** using the **same filter panel** the Account Check uses — modeled
+1:1 on hiring.cafe. Everything except exclude-words/companies is applied **server-side by
+hiring.cafe**. A "search" is a tenant — the same posting can match several searches, each with
+its own filters and webhook.
 
-| Field | What it does | Mapped onto |
+| Field | What it does | Applied by |
 |---|---|---|
-| **Job titles / keywords** | one per line — searched natively *and* used as the match filter | every source's query |
-| **Match keywords in** | title only, or title + company + location | matcher |
-| **Require** | any keyword (default) or all keywords | matcher |
-| **Job function** | Customer service, Admin, Accounting, Sales, … | Craigslist category, Muse category |
-| **Experience level** | entry / mid / senior | Muse level + a title heuristic on every source |
-| **Location** | "Houston, TX" / blank = anywhere | Craigslist cities, SimplyHired/hiring.cafe location |
-| **Remote** | any / remote / hybrid / on-site | hiring.cafe workplace + matcher |
-| **Job type** | Full/Part/Contract/Intern/Temp | Craigslist employment type, hiring.cafe commitment |
-| **Posted within** | any / 1 / 3 / 7 / 14 / 30 days | freshness filter (keeps undated jobs) |
-| **Search depth** | All pages (default) / Balanced / Fast | per-keyword page ceiling (see below) |
-| **Exclude words / companies** | drop postings containing these | matcher |
+| **Job titles / keywords** | one per line; one hiring.cafe query per keyword, unioned | hiring.cafe `searchQuery` |
+| **Sources** | Corporate / Corporate + Local Businesses toggle | source set (see above) |
+| **Location** | live autocomplete (city / state / country); multi-select chips | hiring.cafe `locations` (geocoded place) |
+| **Workplace / Job type / Experience / Department / Role** | multi-select, exact hiring.cafe options | hiring.cafe `searchState` |
+| **Years of experience · Salary (currency/period/min/max) · Company size · Industry · Funding · Security clearance · Org type · Founding year** | hiring.cafe's full advanced filter set | hiring.cafe `searchState` |
+| **Posted within / Sort** | date-posted + sort order | hiring.cafe `dateFetchedPastNDays` / `sortBy` |
+| **Search depth** | All pages (default) / Balanced / Fast | per-keyword page ceiling |
+| **Exclude words / companies** | drop postings containing these | local matcher |
 | **Notify me** | webhook URL — blank = dashboard only | `delivery.webhook_url` |
 
-**Search depth & multi-keyword:** every keyword is searched on every source with its own
-full pagination — no keyword cap. `searchDepth` only sets the per-keyword page ceiling
-(All pages exhausts each query; adapters stop early when a query runs out, so a narrow
-keyword ends after a few pages). 15+ keywords are fine.
+> Advanced filters apply to **Corporate (hiring.cafe)** results. In "+ Local" mode, Craigslist
+> and SimplyHired support only keyword + location, so they get that subset plus the slim matcher.
+
+**Search depth & multi-keyword:** every keyword is searched with its own full pagination —
+no keyword cap. `searchDepth` only sets the per-keyword page ceiling (adapters stop early when
+a query runs out). 15+ keywords are fine.
 
 **Two ways to configure, kept in sync:**
 - **Dashboard editor** (no restart): **+ New search** / **Edit** opens a slide-over with the

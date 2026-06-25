@@ -41,44 +41,67 @@ export interface CompanySignalRules {
 }
 
 export interface SourceConfig {
-  type: "rss" | "craigslist" | "wp_job_manager" | "ats" | "muse" | "remotive" | "arbeitnow" | "himalayas" | "hnalgolia" | "scrape" | "hiringcafe" | "refereeai" | "simplyhired";
+  type: "hiringcafe" | "craigslist" | "simplyhired";
   interval: string;          // cron expression
   enabled?: boolean;         // default true
   [key: string]: unknown;    // per-adapter params
 }
 
-/** The one standardized search a (non-technical) user fills in. Mapped onto every source. */
+/** A structured place from hiring.cafe's /api/searchLocation (its `placeDetail`). Goes verbatim
+ *  into searchState.locations[] so hiring.cafe filters location server-side (true 1:1). */
+export interface HcPlace {
+  id?: string;
+  types?: string[];          // ["country"] | ["administrative_area_level_1"] | ["locality"] …
+  address_components?: Array<{ long_name: string; short_name: string; types: string[] }>;
+  geometry?: { location?: { lat: number; lon: number } };
+  formatted_address: string; // e.g. "London, England, GB"
+  population?: number;
+  options?: { flexible_regions?: string[] };
+}
+
+/**
+ * The search a user fills in — modeled 1:1 on hiring.cafe's filters. Sent (via buildSearchState)
+ * as hiring.cafe's `searchState` so hiring.cafe filters server-side. `exclude`/`excludeCompanies`
+ * are the only locally-applied filters; in "corporate_local" mode the local sources get the subset
+ * they natively support (keywords/location/date) plus the slim matcher.
+ */
 export interface SearchSpec {
-  keywords: string[];                       // what — used as native query AND match filter
-  exclude?: string[];                       // words that drop a posting
-  excludeCompanies?: string[];              // company names to drop (staffing agencies, etc.)
-  location?: string;                        // where — "Houston, TX" / "United States"
-  remote?: "any" | "remote" | "hybrid" | "onsite";
-  jobTypes?: string[];                      // Full Time, Part Time, Contract, Internship, Temporary
-  datePostedDays?: number;                  // 0 = any; 1/3/7/14/30 = freshness
-  category?: string;                        // canonical job function (narrows native source params)
-  seniority?: "any" | "entry" | "mid" | "senior"; // experience level (matcher heuristic, all sources)
-  matchIn?: "title" | "all";                // where keywords must appear (default: all)
-  keywordMode?: "any" | "all";              // match ANY keyword (default) or require ALL
-  searchDepth?: "quick" | "standard" | "deep"; // browser page budget shared across keywords
-}
+  keywords: string[];                       // searchQuery (one query per keyword, unioned)
+  exclude?: string[];                       // words that drop a posting (local)
+  excludeCompanies?: string[];              // company names to drop (local)
+  sourceMode?: "corporate" | "corporate_local"; // corporate = hiring.cafe only; +local adds Craigslist/SimplyHired
+  locations?: HcPlace[];                    // structured (hiring.cafe) — also drives local-source location
 
-/** Auto-derived/curated extras the user never has to touch. */
-export interface AdvancedSources {
-  craigslistCities?: string[];
-  atsBoards?: { provider: string; client: string }[];
-  rssUrls?: string[];
+  // hiring.cafe filters (sent server-side, 1:1) — see src/hiringcafeFilters.ts for value vocabularies
+  workplaceTypes?: string[];                // Remote / Hybrid / Onsite / Field
+  commitmentTypes?: string[];               // Full Time / Part Time / Contract / Internship / …
+  seniorityLevels?: string[];               // → searchState.seniorityLevel
+  departments?: string[];                   // job functions
+  roleTypes?: string[];                     // Individual Contributor / People Manager
+  industries?: string[];
+  companySizeRanges?: Array<[number, number | null]>;
+  fundingStages?: string[];                 // → latestInvestmentSeries
+  securityClearances?: string[];
+  organizationTypes?: string[];
+  minYearFounded?: number | null;
+  maxYearFounded?: number | null;
+  yoeMin?: number | null;
+  yoeMax?: number | null;
+  excludeIfNoYoe?: boolean;
+  salaryMin?: number | null;
+  salaryMax?: number | null;
+  salaryCurrency?: string;
+  salaryFrequency?: string;                 // Hourly / Daily / Weekly / Bi-Weekly / Monthly / Yearly
+  onlyTransparentSalary?: boolean;
+  datePostedDays?: number;                  // → dateFetchedPastNDays (0 = any)
+  sortBy?: string;                          // searchState.sortBy
+  searchDepth?: "quick" | "standard" | "deep"; // per-keyword pagination ceiling
 }
-
-/** Source TYPES a client searches (toggles). */
-export type SourceType = SourceConfig["type"];
 
 export interface ClientConfig {
   name: string;
   active: boolean;
   search: SearchSpec;
-  sources: SourceType[];                    // which source types to run
-  advanced?: AdvancedSources;
   refreshCron?: string;                     // one schedule per client (default hourly)
   company_signals?: CompanySignalRules;
   delivery?: {

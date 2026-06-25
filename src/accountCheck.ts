@@ -7,12 +7,14 @@
 //
 // NOTE: a domain-first / ATS-board resolver is intentionally PARKED below (disabled) until we
 // re-enable domain inputs — see resolveViaAtsDomain_DISABLED.
+import { createHash } from "node:crypto";
 import { runPage, Semaphore } from "./sources/browser.ts";
 import { scrapeHiringCafe } from "./sources/hiringcafe.ts";
+import { simplyHiredAdapter } from "./sources/simplyhired.ts";
 import { dbGetAccountCache, dbSetAccountCache } from "./db.ts";
 import { evaluate } from "./matcher.ts";
-import { remoteToWorkplace } from "./materialize.ts";
-import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
+import { buildSearchState, locationLabel } from "./hiringcafeFilters.ts";
+import type { ClientConfig, RawJob, SearchSpec, SourceConfig } from "./types.ts";
 
 const BATCH_SIZE = Math.max(1, Number(process.env.ACCOUNT_BATCH ?? 40));      // companies per browser query
 const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 8)); // parallel browser sessions (env-tunable)
@@ -54,35 +56,6 @@ export function companyMatches(target: string, jobCompany: string | null): boole
   return a === b || b.includes(a) || a.includes(b);
 }
 
-// Country → name fragments that appear in a job's formatted location ("Orlando, Florida, United
-// States"). We post-filter on these because hiring.cafe's location facet doesn't honor a bare
-// country string. Keys must match the UI dropdown's option values exactly.
-const COUNTRY_ALIASES: Record<string, string[]> = {
-  "United States": ["united states", "u.s.a", "u.s.", "usa"],
-  "Canada": ["canada"],
-  "United Kingdom": ["united kingdom", "england", "scotland", "wales", "britain"],
-  "Ireland": ["ireland"],
-  "Australia": ["australia"],
-  "New Zealand": ["new zealand"],
-  "India": ["india"],
-  "Germany": ["germany", "deutschland"],
-  "France": ["france"],
-  "Netherlands": ["netherlands", "holland"],
-  "Spain": ["spain"],
-  "Singapore": ["singapore"],
-  "Philippines": ["philippines"],
-  "Mexico": ["mexico"],
-  "Brazil": ["brazil", "brasil"],
-};
-/** Does a job's location belong to the chosen country? Empty filter or unknown location → keep. */
-export function locationMatchesCountry(jobLocation: string | null, country?: string): boolean {
-  if (!country) return true;                 // "Anywhere"
-  const loc = (jobLocation ?? "").toLowerCase().trim();
-  if (!loc) return true;                      // location unknown → don't drop (treated like undated jobs)
-  const aliases = COUNTRY_ALIASES[country] ?? [country.toLowerCase()];
-  return aliases.some((a) => loc.includes(a));
-}
-
 export interface AccountHit {
   input_company: string; matched_company: string | null; title: string;
   location: string | null; state: string | null; remote: boolean;
@@ -99,9 +72,9 @@ export interface RunOptions {
   onProgress?: (p: AccountProgress) => void;
 }
 
-/** Build a throwaway ClientConfig so we can reuse evaluate() for role/seniority/date filters. */
+/** Build a throwaway ClientConfig so we can reuse evaluate() for exclude words/companies. */
 function searchClient(search: SearchSpec): ClientConfig {
-  return { name: "_accountcheck", active: true, sources: [], search };
+  return { name: "_accountcheck", active: true, search };
 }
 
 /**
@@ -116,12 +89,11 @@ export async function runAccountCheck(
   const control = opts.control;
   const onProgress = opts.onProgress;
   const client = searchClient(search);
-  const wp = remoteToWorkplace(search.remote);
-  const ct = search.jobTypes?.length ? search.jobTypes : undefined;
-  // The cache key includes only the facets we actually send to hiring.cafe (remote / job type).
-  // Location is applied as a LOCAL post-filter (hiring.cafe ignores a bare country string), and
-  // keywords/seniority/date are applied per request — so changing any of those reuses the cache.
-  const facetKey = `${search.remote ?? "any"}|${(search.jobTypes ?? []).join(",")}`;
+  // hiring.cafe now applies ALL filters server-side, so the cache key is a hash of the full
+  // searchState (minus companyNames). Any filter change → different key → fresh fetch; identical
+  // filters → cache hit. Exclude-words/companies stay local (matcher), so they don't affect the key.
+  const facetState = buildSearchState(search, {});
+  const facetKey = createHash("sha1").update(JSON.stringify(facetState)).digest("hex").slice(0, 16);
 
   // de-dupe input companies (case-insensitive) → cache keys
   const seenKey = new Set<string>();
@@ -147,7 +119,6 @@ export async function runAccountCheck(
     for (const j of jobs) {
       const m = evaluate(j, client);
       if (!m) continue;
-      if (!locationMatchesCountry(j.location, search.location)) continue; // country post-filter
       const dedupKey = (j.url || j.externalId || `${j.company}|${j.title}|${j.location}`).toLowerCase();
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
@@ -181,11 +152,9 @@ export async function runAccountCheck(
   const sem = new Semaphore(CONCURRENCY);
   await Promise.all(batches.map((batch) => sem.run(async () => {
     if (control?.stopped) return; // cancelled before this batch started → skip it
-    const searchState: Record<string, unknown> = { companyNames: batch.map((b) => b.name) };
-    if (wp) searchState.workplaceTypes = wp;
-    if (ct) searchState.commitmentTypes = ct;
-    // Note: no `locations` here — we fetch all of a company's jobs and apply the country filter
-    // locally (hiring.cafe ignores a plain country string, which is why foreign jobs leaked).
+    // Full server-side searchState (all filters) + the companyNames facet for this batch. location,
+    // seniority, salary, etc. are honored by hiring.cafe — no local post-filtering of foreign jobs.
+    const searchState = buildSearchState(search, { companyNames: batch.map((b) => b.name) });
     const jobs = await fetchBatchJobs(searchState, maxPages, () => !!control?.stopped); // retries on block; winds down on stop
     const batchHits: AccountHit[] = [];
     for (const b of batch) {
@@ -198,6 +167,42 @@ export async function runAccountCheck(
     done += batch.length;
     onProgress?.({ checked: done, total, found, totalHits, newHits: batchHits });
   })));
+
+  // Local mode (best-effort): add SimplyHired hits per company. Craigslist is excluded — it has no
+  // company concept. SimplyHired is keyword+location only and frequently DataDome-blocked, so this
+  // is supplementary and uncached; it simply appends any extra openings it can find.
+  if (search.sourceMode === "corporate_local" && !control?.stopped) {
+    const label = locationLabel(search) ?? "";
+    const shSem = new Semaphore(CONCURRENCY);
+    await Promise.all(items.map((it) => shSem.run(async () => {
+      if (control?.stopped) return;
+      const res = results.get(it.key);
+      if (!res) return;
+      let shJobs: RawJob[] = [];
+      try {
+        shJobs = await simplyHiredAdapter({ type: "simplyhired", interval: "", query: it.name, location: label, maxPages: 2 } as SourceConfig);
+      } catch { return; }
+      const seen = new Set(res.hits.map((h) => (h.url || "").toLowerCase()));
+      const add: AccountHit[] = [];
+      for (const j of shJobs) {
+        if (!companyMatches(it.name, j.company)) continue;
+        const m = evaluate(j, client); if (!m) continue;
+        const key = (j.url || `${j.company}|${j.title}`).toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        add.push({
+          input_company: it.name, matched_company: j.company, title: j.title, location: j.location,
+          state: j.state, remote: j.remote, posted_at: j.postedAt, status: j.status ?? "open",
+          url: j.url, source: j.source, ats: null, industry: null, seniority: null, reason: m.matchReason,
+        });
+      }
+      if (add.length) {
+        if (res.hits.length === 0) found++;
+        res.hits.push(...add); res.matched = res.hits.length; totalHits += add.length;
+        onProgress?.({ checked: total, total, found, totalHits, newHits: add });
+      }
+    })));
+  }
 
   // assemble results in the original input order
   return items.map((it) => results.get(it.key) ?? { input: it.name, matched: 0, companyNames: [], hits: [] });

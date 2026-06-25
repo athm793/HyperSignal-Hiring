@@ -1,24 +1,17 @@
 // Adapter registry: source type -> fetch(config) => RawJob[].
+// Single backbone: hiring.cafe (always) + Craigslist & SimplyHired (the "Local" tier). The former
+// aggregator adapters (RSS / public APIs / RefereeAI / scrape) were removed — hiring.cafe covers them.
 import type { RawJob, SourceConfig } from "../types.ts";
-import { rssAdapter, wpJobManagerAdapter } from "./rss.ts";
 import { craigslistAdapter } from "./craigslist.ts";
-import { publicApiAdapters } from "./publicApi.ts";
-import { scrapeAdapter } from "./scrape.ts";
 import { hiringCafeAdapter } from "./hiringcafe.ts";
-import { refereeAiAdapter } from "./refereeai.ts";
 import { simplyHiredAdapter } from "./simplyhired.ts";
 
 type Adapter = (cfg: SourceConfig) => Promise<RawJob[]>;
 
 const registry: Record<string, Adapter> = {
-  rss: rssAdapter,
-  wp_job_manager: wpJobManagerAdapter,
-  craigslist: craigslistAdapter,
-  scrape: scrapeAdapter,
   hiringcafe: hiringCafeAdapter,
-  refereeai: refereeAiAdapter,
+  craigslist: craigslistAdapter,
   simplyhired: simplyHiredAdapter,
-  ...publicApiAdapters, // ats, muse, remotive, arbeitnow, himalayas, hnalgolia
 };
 
 export function getAdapter(type: string): Adapter | undefined {

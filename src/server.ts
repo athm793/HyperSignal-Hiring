@@ -72,21 +72,23 @@ export function startServer(port: number): void {
   app.get("/api/config", (_req, res) => {
     const counts = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client").all() as { client: string; c: number }[];
     const cmap = new Map(counts.map((r) => [r.client, r.c]));
-    res.json(getClients().map((c) => ({
-      name: c.name, active: c.active,
-      sources: c.sources, sourceCount: c.sources.length,
-      keywords: c.search?.keywords?.length ?? 0,
-      location: c.search?.location ?? null,
-      remote: c.search?.remote ?? "any",
-      jobTypes: c.search?.jobTypes ?? [],
-      datePostedDays: c.search?.datePostedDays ?? 0,
-      category: c.search?.category ?? null,
-      seniority: c.search?.seniority ?? "any",
-      searchDepth: c.search?.searchDepth ?? "deep",
-      hasWebhook: !!c.delivery?.webhook_url, deliveryMode: c.delivery?.mode ?? "realtime",
-      deliverySchedule: c.delivery?.schedule ?? null,
-      matches: cmap.get(c.name) ?? 0,
-    })));
+    res.json(getClients().map((c) => {
+      const s = c.search ?? { keywords: [] };
+      return {
+        name: c.name, active: c.active,
+        sourceMode: s.sourceMode ?? "corporate",
+        keywords: s.keywords?.length ?? 0,
+        location: s.locations?.[0]?.formatted_address ?? null,
+        locationCount: s.locations?.length ?? 0,
+        workplaceTypes: s.workplaceTypes ?? [],
+        seniorityLevels: s.seniorityLevels ?? [],
+        datePostedDays: s.datePostedDays ?? 0,
+        searchDepth: s.searchDepth ?? "deep",
+        hasWebhook: !!c.delivery?.webhook_url, deliveryMode: c.delivery?.mode ?? "realtime",
+        deliverySchedule: c.delivery?.schedule ?? null,
+        matches: cmap.get(c.name) ?? 0,
+      };
+    }));
   });
 
   // ---- App settings (job retention + webhook batching) ----
@@ -242,6 +244,23 @@ export function startServer(port: number): void {
     } finally {
       fetchInProgress.delete(name);
       res.end();
+    }
+  });
+
+  // ---- Location autocomplete: proxy hiring.cafe's /api/searchLocation (plain fetch works, no
+  // Cloudflare) so the filter UI typeahead can embed the structured placeDetail into searchState. ----
+  app.get("/api/location-autocomplete", async (req, res) => {
+    const q = String(req.query.q ?? req.query.query ?? "").trim();
+    if (!q) return res.json({ items: [] });
+    try {
+      const r = await fetch(`https://hiring.cafe/api/searchLocation?query=${encodeURIComponent(q)}`, {
+        headers: { "user-agent": "Mozilla/5.0", accept: "application/json" }, signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) return res.status(502).json({ items: [], error: `upstream ${r.status}` });
+      const data = (await r.json()) as Array<{ label: string; placeDetail: unknown }>;
+      res.json({ items: (Array.isArray(data) ? data : []).map((d) => ({ label: d.label, place: d.placeDetail })) });
+    } catch (e) {
+      res.status(502).json({ items: [], error: (e as Error).message });
     }
   });
 
