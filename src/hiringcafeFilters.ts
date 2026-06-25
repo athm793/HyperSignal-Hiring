@@ -69,14 +69,20 @@ export function buildSearchState(s: SearchSpec, extra: Record<string, unknown> =
     if (s.excludeIfNoYoe) st.excludeIfRoleYoeIsNotSpecified = true;
   }
 
-  // salary band
+  // salary band — verified 1:1 against hiring.cafe (see docs/hiringcafe-contract.md):
+  //   min → minCompensationLowEnd  (job's pay floor must be ≥ min)
+  //   max → maxCompensationHighEnd (job's pay ceiling must be ≤ max)
+  //   currency/frequency are {label,value} OBJECTS (bare strings are ignored), + calcFrequency string.
+  if (s.salaryMin != null) st.minCompensationLowEnd = s.salaryMin;
+  if (s.salaryMax != null) st.maxCompensationHighEnd = s.salaryMax;
   if (s.salaryMin != null || s.salaryMax != null) {
-    if (s.salaryMin != null) st.minCompensationHighEnd = s.salaryMin;
-    if (s.salaryMax != null) st.maxCompensationHighEnd = s.salaryMax;
-    st.currency = s.salaryCurrency || "USD";
-    st.frequency = s.salaryFrequency || "Yearly";
-    if (s.onlyTransparentSalary) st.restrictJobsToTransparentSalaries = true;
+    const cur = s.salaryCurrency || "USD";
+    const freq = s.salaryFrequency || "Yearly";
+    st.currency = { label: cur, value: cur };
+    st.frequency = { label: freq, value: freq };
+    st.calcFrequency = freq;
   }
+  if (s.onlyTransparentSalary) st.restrictJobsToTransparentSalaries = true;
 
   if (s.datePostedDays && s.datePostedDays > 0) st.dateFetchedPastNDays = s.datePostedDays;
   if (s.sortBy && s.sortBy !== "default") st.sortBy = s.sortBy;

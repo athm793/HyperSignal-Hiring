@@ -53,6 +53,14 @@ Defaults: `dateFetchedPastNDays:121`, `defaultRadius:50`, `maxYearsOfExperience:
 - **securityClearances**: `None, Confidential, Secret, Top Secret, Top Secret/SCI, Public Trust, Interim Clearances, Other`
 - **organizationTypes**: `private, public, non-profit, government, cooperative / mutual`
 - **frequency** (salary): `Hourly, Daily, Weekly, Bi-Weekly, Monthly, Yearly` (Any = null)
+- **salary mapping (verified empirically against live results):** the filter has 4 comp keys
+  (`min/maxCompensationLowEnd/HighEnd`). A user range maps as **min → `minCompensationLowEnd`**
+  (job pay floor ≥ min) and **max → `maxCompensationHighEnd`** (job pay ceiling ≤ max).
+  `currency` and `frequency` are **`{label, value}` objects** (e.g. `{label:"USD",value:"USD"}`,
+  `{label:"Yearly",value:"Yearly"}`) — bare strings are ignored — plus a `calcFrequency` string
+  (e.g. `"Yearly"`). `restrictJobsToTransparentSalaries` (bool) limits to comp-bearing jobs.
+  Note: `minCompensationHighEnd` (the only comp key in `saveSearchKeys`) does NOT gate results in
+  practice; `minCompensationLowEnd` is the one that works.
 - **companySizeRanges** (value = `[min,max]` tuple): `[1,10] (Micro), [11,50] (Small), [51,200] (Mid-size), [201,500], [501,1000], [1001,2000], [2001,5000], [5001,10000], [10001,null] (Enterprise)`
 - **sortBy**: `default` (Relevance), `date` (Most recent), `date_asc` (Oldest), `compensation_desc` (Highest salary), `compensation_asc` (Lowest salary), `experience_asc` (Least experience), `experience_desc` (Most experience)
 - **latestInvestmentSeries**: `angel, pre-seed, seed, series a … series i, crowdfunding, private equity, convertible note, debt financing, secondary market, grant, corporate round, initial coin offering (ico), post-ipo equity, post-ipo debt, post-ipo secondary, non-equity assistance, funding round`
