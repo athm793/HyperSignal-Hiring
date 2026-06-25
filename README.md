@@ -194,27 +194,43 @@ one standardized search → materialize onto each source → adapters
 
 ## Webhook payload
 
+Payload **schema v2** (`schema_version: 2`, also sent as the `X-HyperSignal-Schema` header).
+Each signal carries the rich hiring.cafe data when available — company domain, salary,
+seniority, and company firmographics — so it's an actionable signal, not just a title + link.
+The enrichment fields are `null` for local-source (Craigslist/SimplyHired) jobs.
+
 ```json
 {
   "event": "matches.new",
+  "schema_version": 2,
   "client": "hire4less",
   "delivery_id": "1f9c…",
   "batch": { "index": 1, "total": 1, "size": 100 },
   "count": 12,
   "total_count": 12,
   "signals": [
-    { "id": "...", "company": null, "title": "Bilingual Receptionist",
-      "location": "Houston", "state": "TX", "remote": false,
-      "source": "craigslist:houston", "url": "https://...",
-      "posted_at": null, "first_seen_at": "2026-06-24T09:55:33.712Z",
-      "match_reason": "kw:\"receptionist\" · geo:TX · src:craigslist" }
+    {
+      "id": "...", "title": "Customer Support Specialist", "company": "Acme Co",
+      "company_domain": "acme.com",
+      "location": "Austin, TX, United States", "state": "TX", "remote": false,
+      "status": "open", "url": "https://jobs.acme.com/cs-specialist", "source": "hiringcafe",
+      "posted_at": "2026-06-24T00:00:00.000Z", "first_seen_at": "2026-06-25T09:55:33.712Z",
+      "match_reason": "corporate · geo:TX",
+      "seniority": "Entry Level", "years_experience_min": 0, "job_category": "Customer Service",
+      "commitment": "Full Time", "workplace_type": "Onsite",
+      "visa_sponsorship": false, "security_clearance": "None",
+      "compensation": { "min": 45000, "max": 55000, "currency": "USD", "period": "yearly" },
+      "company_info": { "industry": "Software", "employees": 320, "founded": 2014,
+                        "org_type": "private", "funding_type": "series b", "funding_year": 2022 }
+    }
   ]
 }
 ```
 
 `count` is signals in this batch; `total_count` is the whole delivery. `posted_at` can be
 null (some sources don't expose it), so each signal also carries **`first_seen_at`** — when
-we first ingested it — as a reliable fallback timestamp.
+we first ingested it — as a reliable fallback timestamp. `source` is `hiringcafe`,
+`craigslist`, or `simplyhired`; `status` is `open`/`closed`.
 
 Point `delivery.webhook_url` at a Slack incoming webhook, an LGM/Sendkit inbox
 webhook, or Zapier/Make — no code change.

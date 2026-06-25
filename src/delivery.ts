@@ -7,16 +7,45 @@ export function isRealtime(client: ClientConfig): boolean {
   return (client.delivery?.mode ?? "realtime") === "realtime";
 }
 
-/** Shape one DB row into a webhook signal. `first_seen_at` is always present (reliable
- *  timestamp) since `posted_at` can be null for some sources (Craigslist, SimplyHired). */
+/** Shape one DB row into a webhook signal. Carries the rich hiring.cafe facets we capture (salary,
+ *  seniority, company firmographics, status, domain) so downstream gets a real hiring signal, not
+ *  just a title+url. Enrichment fields are null for non-hiring.cafe (Craigslist/SimplyHired) jobs.
+ *  `first_seen_at` is always present (reliable) since `posted_at` can be null for some sources. */
 function toSignal(r: Record<string, unknown>) {
+  let raw: Record<string, unknown> = {};
+  try { raw = r.raw ? JSON.parse(String(r.raw)) : {}; } catch { /* non-JSON */ }
+  const num = (v: unknown) => (typeof v === "number" ? v : null);
+  const compensation = (raw.comp_min != null || raw.comp_max != null)
+    ? { min: num(raw.comp_min), max: num(raw.comp_max), currency: (raw.currency as string) ?? "USD", period: "yearly" }
+    : null;
   return {
-    id: r.id, company: r.company, title: r.title,
+    id: r.id, title: r.title,
+    company: r.company,
+    company_domain: (r.domain as string) || null,   // employer's own domain when resolvable
     location: r.location, state: r.state, remote: !!r.remote,
-    source: r.source, url: r.url,
-    posted_at: r.posted_at ?? null,   // when the employer posted it (may be null)
-    first_seen_at: r.seen_at ?? null, // when we first ingested it (always set) — use as fallback
+    status: (r.status as string) ?? "open",         // open | closed
+    url: r.url,                                      // real apply URL
+    source: String(r.source ?? "").split(":")[0],   // hiringcafe | craigslist | simplyhired
+    posted_at: r.posted_at ?? null,                 // when the employer posted it (may be null)
+    first_seen_at: r.seen_at ?? null,               // when we first ingested it (always set)
     match_reason: r.matchReason,
+    // hiring.cafe enrichment (null for local sources)
+    seniority: raw.seniority ?? null,
+    years_experience_min: num(raw.yoe),
+    job_category: raw.job_category ?? null,
+    commitment: raw.commitment ?? null,
+    workplace_type: raw.workplace_type ?? null,
+    visa_sponsorship: raw.visa_sponsorship ?? null,
+    security_clearance: raw.security_clearance ?? null,
+    compensation,
+    company_info: {
+      industry: raw.industry ?? null,
+      employees: raw.employees ?? null,
+      founded: raw.founded ?? null,
+      org_type: raw.org_type ?? null,
+      funding_type: raw.funding_type ?? null,
+      funding_year: raw.funding_year ?? null,
+    },
   };
 }
 
@@ -53,6 +82,7 @@ export async function deliver(client: ClientConfig): Promise<number> {
           "Content-Type": "application/json",
           "User-Agent": "HyperSignal-Hiring/1.0",
           "X-HyperSignal-Event": "matches.new",
+          "X-HyperSignal-Schema": "2",
           "X-HyperSignal-Client": client.name,
           "X-HyperSignal-Delivery": deliveryId,
           "X-HyperSignal-Batch": `${b + 1}/${batches.length}`,
@@ -60,6 +90,7 @@ export async function deliver(client: ClientConfig): Promise<number> {
         },
         body: JSON.stringify({
           event: "matches.new",
+          schema_version: 2,
           client: client.name,
           delivery_id: deliveryId,
           batch: { index: b + 1, total: batches.length, size },
