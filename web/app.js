@@ -115,9 +115,11 @@ function showView(view) {
   const changing = state.view !== view;
   state.view = view;
   document.querySelectorAll(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
-  $("viewMonitor").hidden = (view === "checking");
+  $("viewMonitor").hidden = (view !== "clients" && view !== "accounts");
   $("viewChecking").hidden = (view !== "checking");
+  $("viewAdmin").hidden = (view !== "admin");
   if (view === "checking") { acCloseStream(); acShow("list"); acLoadList(); return; }
+  if (view === "admin") { loadAdmin(); return; }
   const newKind = KIND_OF_VIEW[view] || "search";
   if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
   state.kind = newKind;
@@ -1113,6 +1115,127 @@ $("acRun").onclick = async () => {
   $("acName").value = ""; // clear so the next new check starts fresh
   acOpenDetail(id); // jump to the live detail view
 };
+
+// ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
+const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null };
+const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hcorg" ? "Account/domain" : s === "hiringcafe" ? "Companies" : s; };
+function admFilterObj() {
+  return {
+    q: $("admQ").value.trim() || undefined,
+    source: $("admSource").value || undefined,
+    status: $("admStatus").value || undefined,
+    hasMatches: $("admMatches").value || undefined,
+    postedWithinDays: $("admSince").value || undefined,
+  };
+}
+function admFilterParams() {
+  const p = new URLSearchParams(), f = admFilterObj();
+  for (const k in f) if (f[k] != null) p.set(k, f[k]);
+  return p;
+}
+async function loadAdmin() {
+  const p = admFilterParams(); p.set("limit", adm.limit); p.set("offset", adm.offset);
+  let d;
+  try { d = await (await fetch("/api/admin/jobs?" + p)).json(); }
+  catch { $("admRows").innerHTML = `<tr><td colspan="9" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
+  adm.total = d.total;
+  $("admEmpty").style.display = d.items.length ? "none" : "block";
+  $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i)).join("");
+  $("admRows").querySelectorAll(".adm-cb").forEach(cb => cb.onchange = () => { cb.checked ? adm.sel.add(cb.dataset.id) : adm.sel.delete(cb.dataset.id); admPaintSel(); });
+  $("admRows").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => admOpenEdit(b.dataset.edit));
+  $("admRows").querySelectorAll("[data-del]").forEach(b => b.onclick = () => admDeleteOne(b.dataset.del, b.dataset.label));
+  $("admSelAll").checked = false; admPaintPager(); admPaintSel();
+}
+function admRowHtml(r, i) {
+  return `<tr style="--i:${i}">
+    <td><input type="checkbox" class="adm-cb" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
+    <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
+    <td class="role">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
+    <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
+    <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
+    <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
+    <td>${r.matchCount ? `<span class="chip client" title="${esc(r.clients || "")}">${r.matchCount}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
+    <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
+    <td style="white-space:nowrap"><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
+  </tr>`;
+}
+function admPaintPager() {
+  const start = adm.total ? adm.offset + 1 : 0, end = Math.min(adm.offset + adm.limit, adm.total);
+  $("admMeta").textContent = `${fmtNum(adm.total)} record${adm.total === 1 ? "" : "s"}`;
+  $("admPageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(adm.total)}`;
+  $("admPageNum").textContent = `Page ${Math.floor(adm.offset / adm.limit) + 1} of ${Math.max(1, Math.ceil(adm.total / adm.limit))}`;
+  $("admPrev").disabled = adm.offset === 0; $("admNext").disabled = end >= adm.total;
+}
+const admPaintSel = () => { $("admSelCount").textContent = adm.sel.size ? `${adm.sel.size} selected` : ""; };
+function admReset() { adm.offset = 0; adm.sel.clear(); loadAdmin(); }
+for (const id of ["admSource", "admStatus", "admMatches", "admSince"]) $(id).onchange = admReset;
+let admT; $("admQ").oninput = () => { clearTimeout(admT); admT = setTimeout(admReset, 250); };
+$("admPageSize").onchange = () => { adm.limit = Number($("admPageSize").value); adm.offset = 0; loadAdmin(); };
+$("admPrev").onclick = () => { adm.offset = Math.max(0, adm.offset - adm.limit); loadAdmin(); $("admScroll")?.scrollTo({ top: 0 }); };
+$("admNext").onclick = () => { adm.offset += adm.limit; loadAdmin(); $("admScroll")?.scrollTo({ top: 0 }); };
+$("admSelAll").onchange = () => {
+  $("admRows").querySelectorAll(".adm-cb").forEach(cb => { cb.checked = $("admSelAll").checked; cb.checked ? adm.sel.add(cb.dataset.id) : adm.sel.delete(cb.dataset.id); });
+  admPaintSel();
+};
+async function admOpenEdit(id) {
+  adm.editing = id; $("admMsg").textContent = "";
+  const j = await (await fetch("/api/admin/jobs/" + id)).json();
+  $("admfTitle").value = j.title || ""; $("admfCompany").value = j.company || ""; $("admfDomain").value = j.domain || "";
+  $("admfLocation").value = j.location || ""; $("admfState").value = j.state || "";
+  $("admfStatus").value = j.status || "open"; $("admfRemote").value = j.remote ? "1" : "0";
+  $("admfPosted").value = j.posted_at || j.postedAt || ""; $("admfUrl").value = j.url || ""; $("admfDesc").value = j.description || "";
+  $("admBg").classList.add("open"); $("adminDrawer").classList.add("open");
+}
+const admCloseEdit = () => { $("admBg").classList.remove("open"); $("adminDrawer").classList.remove("open"); };
+$("admClose").onclick = admCloseEdit; $("admCancel").onclick = admCloseEdit; $("admBg").onclick = admCloseEdit;
+$("admSave").onclick = async () => {
+  if (!adm.editing) return;
+  const body = {
+    title: $("admfTitle").value, company: $("admfCompany").value || null, domain: $("admfDomain").value || null,
+    location: $("admfLocation").value || null, state: $("admfState").value || null,
+    status: $("admfStatus").value, remote: $("admfRemote").value === "1",
+    posted_at: $("admfPosted").value || null, url: $("admfUrl").value, description: $("admfDesc").value || null,
+  };
+  $("admMsg").textContent = "Saving…"; $("admMsg").className = "msg";
+  const res = await fetch("/api/admin/jobs/" + adm.editing, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); $("admMsg").textContent = e.error || "Save failed"; $("admMsg").className = "msg err"; return; }
+  $("admMsg").textContent = "Saved"; $("admMsg").className = "msg ok";
+  setTimeout(admCloseEdit, 350); loadAdmin();
+};
+$("admDelete").onclick = async () => {
+  if (!adm.editing) return;
+  if (!confirm("Delete this job record? Its matches are removed too — can't be undone.")) return;
+  await fetch("/api/admin/jobs/" + adm.editing, { method: "DELETE" });
+  adm.sel.delete(adm.editing); admCloseEdit(); loadAdmin();
+};
+async function admDeleteOne(id, label) {
+  if (!confirm(`Delete "${label || "this job"}"? Its matches are removed too.`)) return;
+  await fetch("/api/admin/jobs/" + id, { method: "DELETE" });
+  adm.sel.delete(id); loadAdmin();
+}
+$("admBulkDelSel").onclick = async () => {
+  if (!adm.sel.size) return alert("Select some rows first, or use “Delete all matching”.");
+  if (!confirm(`Delete ${adm.sel.size} selected record(s)? Their matches are removed too.`)) return;
+  await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...adm.sel] }) });
+  adm.sel.clear(); loadAdmin();
+};
+$("admBulkDelAll").onclick = async () => {
+  if (!adm.total) return;
+  if (!confirm(`Delete ALL ${adm.total.toLocaleString()} record(s) matching the current filters? Matches removed too — can't be undone.`)) return;
+  const r = await (await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filter: admFilterObj() }) })).json();
+  alert(`Deleted ${fmtNum(r.removed || 0)} record(s).`); admReset();
+};
+async function admBulkStatus(status) {
+  const useSel = adm.sel.size > 0, n = useSel ? adm.sel.size : adm.total;
+  if (!n) return;
+  if (!useSel && !confirm(`Mark ALL ${n.toLocaleString()} matching record(s) as ${status}?`)) return;
+  const body = useSel ? { status, ids: [...adm.sel] } : { status, filter: admFilterObj() };
+  await fetch("/api/admin/jobs/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  loadAdmin();
+}
+$("admBulkOpen").onclick = () => admBulkStatus("open");
+$("admBulkClosed").onclick = () => admBulkStatus("closed");
+$("admExport").onclick = () => { const a = document.createElement("a"); a.href = "/api/admin/jobs/export?" + admFilterParams().toString(); a.download = ""; a.click(); };
 
 document.querySelectorAll(".side-item").forEach(b => b.onclick = () => showView(b.dataset.view));
 // Collapsible sidebar (persisted)

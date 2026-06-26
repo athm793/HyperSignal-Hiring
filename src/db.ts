@@ -573,3 +573,116 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     LIMIT ${limit} OFFSET ${offset}`;
   return db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
 }
+
+// ───────────────────────── Admin: direct raw_jobs management ─────────────────────────
+export interface AdminJobFilter {
+  q?: string; source?: string; status?: "open" | "closed"; state?: string;
+  remote?: boolean; postedWithinDays?: number; hasMatches?: "yes" | "no";
+  limit?: number; offset?: number;
+}
+function adminWhere(f: AdminJobFilter): { clause: string; params: (string | number)[] } {
+  const w: string[] = []; const p: (string | number)[] = [];
+  if (f.q) { w.push("(j.title LIKE ? OR j.company LIKE ? OR j.domain LIKE ? OR j.url LIKE ?)"); const t = `%${f.q}%`; p.push(t, t, t, t); }
+  if (f.source) { w.push("j.source LIKE ?"); p.push(f.source + "%"); }
+  if (f.status) { w.push("j.status = ?"); p.push(f.status); }
+  if (f.state) { w.push("j.state = ?"); p.push(f.state); }
+  if (f.remote !== undefined) { w.push("j.remote = ?"); p.push(f.remote ? 1 : 0); }
+  if (f.postedWithinDays) { w.push("(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))"); p.push(`-${f.postedWithinDays} days`); }
+  if (f.hasMatches === "yes") w.push("EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
+  else if (f.hasMatches === "no") w.push("NOT EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
+  return { clause: w.length ? "WHERE " + w.join(" AND ") : "", params: p };
+}
+export function dbAdminJobsCount(f: AdminJobFilter): number {
+  const { clause, params } = adminWhere(f);
+  return (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
+}
+export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
+  const { clause, params } = adminWhere(f);
+  const limit = Math.min(f.limit ?? 50, 200); const offset = Math.max(f.offset ?? 0, 0);
+  return db.prepare(
+    `SELECT j.id, j.source, j.external_id AS externalId, j.title, j.company, j.location, j.state, j.remote,
+            j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt,
+            (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
+            (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
+     FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC LIMIT ${limit} OFFSET ${offset}`,
+  ).all(...params) as Array<Record<string, unknown>>;
+}
+/** All jobs matching a filter (no pagination), incl. raw — for CSV export. */
+export function dbAdminJobsForExport(f: AdminJobFilter): Array<Record<string, unknown>> {
+  const { clause, params } = adminWhere(f);
+  return db.prepare(
+    `SELECT j.source, j.title, j.company, j.location, j.state, j.remote, j.url,
+            j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.raw,
+            (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
+            (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
+     FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC`,
+  ).all(...params) as Array<Record<string, unknown>>;
+}
+/** One job's full editable data, incl. the scraped description pulled out of raw. */
+export function dbAdminJob(id: string): Record<string, unknown> | null {
+  const r = db.prepare("SELECT * FROM raw_jobs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  let description: string | null = null;
+  try { const raw = r.raw ? JSON.parse(String(r.raw)) : {}; description = (raw?.description as string) ?? null; } catch { /* non-JSON */ }
+  const { raw: _raw, ...rest } = r;
+  return { ...rest, description };
+}
+const ADMIN_COLS = ["title", "company", "location", "state", "url", "posted_at", "domain", "status"] as const;
+/** Update editable fields on a job (columns + description-in-raw; dedup_key follows a changed url). */
+export function dbUpdateJob(id: string, fields: Record<string, unknown>): boolean {
+  const sets: string[] = []; const vals: (string | number | null)[] = [];
+  for (const col of ADMIN_COLS) if (col in fields) { sets.push(`${col} = ?`); vals.push((fields[col] as string) ?? null); }
+  if ("remote" in fields) { sets.push("remote = ?"); vals.push(fields.remote ? 1 : 0); }
+  if ("url" in fields && fields.url) { sets.push("dedup_key = ?"); vals.push(String(fields.url).trim().toLowerCase()); }
+  if ("description" in fields) {
+    const row = db.prepare("SELECT raw FROM raw_jobs WHERE id = ?").get(id) as { raw: string } | undefined;
+    let raw: Record<string, unknown> = {}; try { raw = row?.raw ? JSON.parse(row.raw) : {}; } catch { /* reset */ }
+    raw.description = (fields.description as string) || null;
+    sets.push("raw = ?"); vals.push(JSON.stringify(raw));
+  }
+  if (!sets.length) return false;
+  vals.push(id);
+  return Number(db.prepare(`UPDATE raw_jobs SET ${sets.join(", ")} WHERE id = ?`).run(...vals).changes) > 0;
+}
+const clientsOfJob = db.prepare("SELECT DISTINCT client FROM matches WHERE job_id = ?");
+/** Delete one job + its matches; refresh affected company rollups. */
+export function dbDeleteJob(id: string): boolean {
+  const clients = (clientsOfJob.all(id) as { client: string }[]).map((r) => r.client);
+  db.prepare("DELETE FROM matches WHERE job_id = ?").run(id);
+  const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
+  for (const c of clients) refreshCompanyRollup(c);
+  return Number(res.changes) > 0;
+}
+function resolveAdminIds(opts: { ids?: string[]; filter?: AdminJobFilter }): string[] {
+  if (opts.ids?.length) return opts.ids;
+  if (opts.filter) {
+    const { clause, params } = adminWhere(opts.filter);
+    return (db.prepare(`SELECT j.id FROM raw_jobs j ${clause}`).all(...params) as { id: string }[]).map((r) => r.id);
+  }
+  return [];
+}
+/** Bulk-delete jobs (+ their matches) by explicit ids OR by a filter. Returns count removed. */
+export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter }): number {
+  const ids = resolveAdminIds(opts);
+  if (!ids.length) return 0;
+  const touched = new Set<string>();
+  const delM = db.prepare("DELETE FROM matches WHERE job_id = ?");
+  const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
+  db.exec("BEGIN");
+  try {
+    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delJ.run(id); }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  for (const c of touched) refreshCompanyRollup(c);
+  return ids.length;
+}
+/** Bulk set open/closed status by ids OR filter. Returns count changed. */
+export function dbBulkSetStatus(status: "open" | "closed", opts: { ids?: string[]; filter?: AdminJobFilter }): number {
+  const ids = resolveAdminIds(opts);
+  if (!ids.length) return 0;
+  const upd = db.prepare("UPDATE raw_jobs SET status = ?, closed_at = CASE WHEN ? = 'closed' THEN COALESCE(closed_at, datetime('now')) ELSE NULL END WHERE id = ?");
+  db.exec("BEGIN");
+  try { for (const id of ids) upd.run(status, status, id); db.exec("COMMIT"); }
+  catch (e) { db.exec("ROLLBACK"); throw e; }
+  return ids.length;
+}

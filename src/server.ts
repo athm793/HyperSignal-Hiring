@@ -5,7 +5,8 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbSweepClosed, dbStatusCounts,
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
-  DEFAULT_SETTINGS, type MatchFilter, type AppSettings } from "./db.ts";
+  dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
+  DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -206,6 +207,73 @@ export function startServer(port: number): void {
   app.post("/api/jobs/dedupe", (_req, res) => {
     const r = dbDedupeJobs();
     res.json({ ok: true, ...r });
+  });
+
+  // ---- Admin: manage the jobs DB directly (filter / view / edit / delete / bulk) ----
+  const adminFilter = (q: Record<string, unknown>): AdminJobFilter => ({
+    q: q.q ? String(q.q) : undefined,
+    source: q.source ? String(q.source) : undefined,
+    status: q.status === "open" || q.status === "closed" ? q.status : undefined,
+    state: q.state ? String(q.state) : undefined,
+    remote: q.remote === "1" || q.remote === true ? true : q.remote === "0" || q.remote === false ? false : undefined,
+    postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
+    hasMatches: q.hasMatches === "yes" || q.hasMatches === "no" ? q.hasMatches : undefined,
+  });
+  app.get("/api/admin/jobs", (req, res) => {
+    const f = adminFilter(req.query as Record<string, unknown>);
+    const limit = req.query.limit ? Math.min(Number(req.query.limit), 200) : 50;
+    const offset = req.query.offset ? Math.max(Number(req.query.offset), 0) : 0;
+    res.json({ total: dbAdminJobsCount(f), limit, offset, items: dbAdminJobs({ ...f, limit, offset }) });
+  });
+  // CSV export of ALL jobs matching the current filters (full set, not just the page). Registered
+  // before the :id route so "/export" isn't captured as an id.
+  app.get("/api/admin/jobs/export", (req, res) => {
+    const rows = dbAdminJobsForExport(adminFilter(req.query as Record<string, unknown>));
+    const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "posted_at", "first_seen_at", "url", "description"];
+    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const lines = rows.map((r) => {
+      let description = ""; try { const raw = r.raw ? JSON.parse(String(r.raw)) : {}; description = (raw?.description as string) || ""; } catch { /* non-JSON */ }
+      const rec: Record<string, unknown> = {
+        company: r.company, title: r.title, location: r.location, state: r.state, remote: r.remote ? "yes" : "no",
+        status: r.status, source: r.source, domain: r.domain, matches: r.matchCount, clients: r.clients,
+        posted_at: r.postedAt, first_seen_at: r.seenAt, url: r.url, description,
+      };
+      return cols.map((c) => cell(rec[c])).join(",");
+    });
+    const csv = [cols.join(","), ...lines].join("\n");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="jobs-database-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(csv);
+  });
+  app.get("/api/admin/jobs/:id", (req, res) => {
+    const j = dbAdminJob(req.params.id);
+    if (!j) return res.status(404).json({ error: "not found" });
+    res.json(j);
+  });
+  app.patch("/api/admin/jobs/:id", (req, res) => {
+    const b = { ...(req.body ?? {}) };
+    if ("status" in b && b.status !== "open" && b.status !== "closed") delete b.status; // guard the lifecycle enum
+    if (!dbUpdateJob(req.params.id, b)) return res.status(400).json({ error: "no changes or not found" });
+    res.json({ ok: true });
+  });
+  app.delete("/api/admin/jobs/:id", (req, res) => {
+    res.json({ ok: dbDeleteJob(req.params.id) });
+  });
+  // Bulk delete: body { ids:[...] } OR { filter:{ q,source,status,... } } (same filter shape as the list).
+  app.post("/api/admin/jobs/bulk-delete", (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : undefined;
+    const filter = req.body?.filter ? adminFilter(req.body.filter) : undefined;
+    if (!ids && !filter) return res.status(400).json({ error: "provide ids or filter" });
+    res.json({ ok: true, removed: dbBulkDeleteJobs({ ids, filter }) });
+  });
+  // Bulk set open/closed: body { status, ids:[...] | filter:{...} }.
+  app.post("/api/admin/jobs/bulk-status", (req, res) => {
+    const status = req.body?.status === "closed" ? "closed" : req.body?.status === "open" ? "open" : null;
+    if (!status) return res.status(400).json({ error: "status must be 'open' or 'closed'" });
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : undefined;
+    const filter = req.body?.filter ? adminFilter(req.body.filter) : undefined;
+    if (!ids && !filter) return res.status(400).json({ error: "provide ids or filter" });
+    res.json({ ok: true, changed: dbBulkSetStatus(status, { ids, filter }) });
   });
 
   // Full editable config for one client (stored form, pre env-interpolation).

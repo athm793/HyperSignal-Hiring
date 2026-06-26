@@ -30,6 +30,10 @@
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span>
       <span class="si-label">Account Checking</span>
     </button>
+    <button class="side-item" data-view="admin" title="Jobs database">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
+      <span class="si-label">Jobs database</span>
+    </button>
   </div>
   <div class="side-foot">
     <button class="side-mini" id="settingsBtn" title="Settings">
@@ -278,6 +282,51 @@
 
   </div>
 </section>
+
+<section class="view" id="viewAdmin" hidden>
+  <div class="view-head"><h2>Jobs database</h2><p class="view-sub">View, edit, and delete raw job records directly. Account-checked companies' openings are saved here too.</p></div>
+  <div class="wrap">
+    <div class="toolbar">
+      <input type="search" id="admQ" placeholder="Search role / company / domain / URL…" />
+      <select id="admSource"><option value="">All sources</option><option value="hiringcafe">Companies</option><option value="hcorg">Account / domain</option><option value="craigslist">Craigslist</option><option value="simplyhired">SimplyHired</option></select>
+      <select id="admStatus"><option value="">Open &amp; closed</option><option value="open">Open only</option><option value="closed">Closed only</option></select>
+      <select id="admMatches"><option value="">Matched &amp; unmatched</option><option value="yes">Matched only</option><option value="no">Unmatched only</option></select>
+      <select id="admSince"><option value="">Posted: any time</option><option value="7">Posted: 7 days</option><option value="30">Posted: 30 days</option><option value="90">Posted: 90 days</option></select>
+    </div>
+    <div class="adm-bulkbar">
+      <label class="check"><input type="checkbox" id="admSelAll" /> Select page</label>
+      <span class="meta" id="admSelCount"></span>
+      <div class="vbtns">
+        <button class="pill" id="admExport">Export CSV</button>
+        <button class="pill" id="admBulkOpen">Mark open</button>
+        <button class="pill" id="admBulkClosed">Mark closed</button>
+        <button class="pill danger-pill" id="admBulkDelSel">Delete selected</button>
+        <button class="pill danger-pill" id="admBulkDelAll">Delete all matching</button>
+      </div>
+    </div>
+    <div class="layout" style="grid-template-columns:1fr">
+      <div class="panel">
+        <div class="panel-head"><h2>Job records</h2><span class="meta" id="admMeta"></span></div>
+        <div class="tbl-scroll" id="admScroll">
+          <table>
+            <thead><tr>
+              <th style="width:26px"></th><th>Company</th><th>Role</th><th>Location</th><th>Status</th><th>Source</th><th>Matches</th><th>Posted</th><th>Actions</th>
+            </tr></thead>
+            <tbody id="admRows"><tr><td colspan="9" class="skel">Loading…</td></tr></tbody>
+          </table>
+          <div class="empty" id="admEmpty" style="display:none">No job records match these filters.</div>
+        </div>
+        <div class="pager">
+          <span class="info" id="admPageInfo"></span>
+          <div class="ctrls">
+            <select id="admPageSize"><option value="50">50 / page</option><option value="100">100 / page</option><option value="200">200 / page</option></select>
+            <button id="admPrev">‹ Prev</button><span class="page" id="admPageNum"></span><button id="admNext">Next ›</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
 </main>
 
 <div class="drawer-bg" id="settingsBg"></div>
@@ -381,6 +430,39 @@
     <button class="btn ghost" id="wlCancel" type="button">Cancel</button>
     <button class="btn primary" id="wlSave" type="button">Save watchlist</button>
     <span class="msg" id="wlMsg"></span>
+  </footer>
+</aside>
+
+<!-- Admin: edit a single job record -->
+<div class="drawer-bg" id="admBg"></div>
+<aside class="drawer" id="adminDrawer" aria-hidden="true">
+  <header>
+    <h2>Edit job</h2>
+    <button class="x" id="admClose" title="Close">&times;</button>
+  </header>
+  <div class="body">
+    <div class="field"><label>Role / title</label><input type="text" id="admfTitle" /></div>
+    <div class="grid2">
+      <div class="field"><label>Company</label><input type="text" id="admfCompany" /></div>
+      <div class="field"><label>Domain</label><input type="text" id="admfDomain" /></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>Location</label><input type="text" id="admfLocation" /></div>
+      <div class="field"><label>State <span class="hint">2-letter</span></label><input type="text" id="admfState" /></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>Status</label><select id="admfStatus"><option value="open">open</option><option value="closed">closed</option></select></div>
+      <div class="field"><label>Remote</label><select id="admfRemote"><option value="0">No</option><option value="1">Yes</option></select></div>
+    </div>
+    <div class="field"><label>Posted at <span class="hint">ISO timestamp, or blank</span></label><input type="text" id="admfPosted" placeholder="2026-06-01T00:00:00.000Z" /></div>
+    <div class="field"><label>Apply URL</label><input type="url" id="admfUrl" /></div>
+    <div class="field"><label>Job description <span class="hint">scraped JD text</span></label><textarea id="admfDesc" rows="8" style="font-family:inherit;font-size:12.5px"></textarea></div>
+  </div>
+  <footer>
+    <button class="btn danger" id="admDelete" type="button">Delete</button>
+    <button class="btn ghost" id="admCancel" type="button">Cancel</button>
+    <button class="btn primary" id="admSave" type="button">Save</button>
+    <span class="msg" id="admMsg"></span>
   </footer>
 </aside>
 

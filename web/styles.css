@@ -115,6 +115,14 @@
   .skel { color: var(--faint); padding: 40px; text-align: center; }
 
   .vbtns { margin-left: auto; display: flex; gap: 8px; }
+  /* Admin jobs-DB manager */
+  .adm-bulkbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  .adm-bulkbar .vbtns { margin-left: auto; }
+  .pill.danger-pill { color: #b91c1c; border-color: #fecaca; }
+  .pill.danger-pill:hover { border-color: #fca5a5; background: #fef2f2; }
+  .adm-act { border: none; background: none; cursor: pointer; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; padding: 0 8px 0 0; }
+  .adm-act:hover { text-decoration: underline; }
+  .adm-act.del { color: #b91c1c; }
   .pill.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .pill.primary:hover { background: #4338ca; border-color: #4338ca; }
   .pill:disabled { opacity: .45; cursor: not-allowed; }

@@ -9,7 +9,7 @@ import { runPage, Semaphore } from "./sources/browser.ts";
 import { hcRun, hcCooldownWait } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { dbGetAccountCache, dbSetAccountCache } from "./db.ts";
+import { dbGetAccountCache, dbSetAccountCache, upsertJob } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { buildSearchState } from "./hiringcafeFilters.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
@@ -109,6 +109,7 @@ export async function runAccountCheck(
 
   // Turn a domain's jobs into its result (matcher applies role/seniority/date/geo/keyword filters).
   const record = (it: AcItem, jobs: RawJob[]): AccountHit[] => {
+    for (const j of jobs) upsertJob(j); // persist every checked company's openings into the main jobs DB (Admin)
     const hits: AccountHit[] = [];
     const names = new Set<string>();
     const seen = new Set<string>(); // collapse the same posting listed twice (e.g. two ATS boards)
