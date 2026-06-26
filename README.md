@@ -193,23 +193,25 @@ Optionally tick **"Also scrape full job descriptions"** to pull each matched rol
 (one extra page fetch per matched role; capped per run via `ACCOUNT_DESC_MAX`, default 200) — it rides
 along in the live table (expand a role) and the CSV export's `description` column.
 
-1. **+ New check** → name it, upload a CSV of **company names** (one per line, or a `company`
-   column), and set role keywords + filters (**country** dropdown, remote, posted-within).
-2. For each company we query a 40+-ATS aggregator's **company facet** (deterministic — the
-   canonical employer entity, not a text search), pull all of that company's openings, then apply
-   your filters with the same matcher the dashboard uses. A full-text fallback catches names that
-   differ from the canonical (e.g. "Yum Brands" vs "Yum! Brands"). The **country** filter is a
-   local post-filter on each job's location (the aggregator ignores a bare country string), so a
-   US check won't surface London/India roles; switching country re-filters instantly from cache.
+1. **+ New check** → name it, upload a CSV of **company domains** (one bare domain per line, or a
+   `domain`/`website` column), and set role keywords + filters (**country** dropdown, remote,
+   posted-within). Domains are normalized to the bare registrable domain (scheme/www/path and common
+   job/careers subdomains stripped, ccTLD-safe), so `https://www.stripe.com/careers` becomes
+   `stripe.com`.
+2. For each domain we hit hiring.cafe's deterministic **`/org/<domain>`** page (the canonical
+   employer entity, no name guessing), pull all of that company's openings, then apply your filters
+   with the same matcher the dashboard uses. The **country** filter is a local post-filter on each
+   job's location, so a US check won't surface London/India roles; switching country re-filters
+   instantly from cache. Optionally scrape each matched role's full description.
 3. The detail view shows the **search parameters**, a live progress bar, and a results table that
    **builds row-by-row in real time** as the run progresses — each opening with the **matched
-   company name** (so you can confirm the right employer), role, location, status, and apply URL.
-4. **Stop** anytime (queued companies skip; an in-flight batch winds down between pages — partial
+   company name**, role, location, status, and apply URL.
+4. **Stop** anytime (queued domains skip; an in-flight fetch winds down between pages — partial
    results are kept), **Export CSV**, or **Delete**. The saved-search list is filterable by name
    and shows each check's status + hiring counts.
 
-Deterministic on the matched entity; use the employer's listed name (loose variants may miss).
-The export's matched-name column makes any mismatch visible. Saved checks persist in the
+Deterministic on the company's domain — upload normalized bare domains for the most accurate
+results. Saved checks persist in the
 `account_searches` table (params + counters + the growing results); a `running` row left behind
 by a restart is automatically marked `stopped` on boot.
 
