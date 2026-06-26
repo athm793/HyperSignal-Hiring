@@ -459,17 +459,16 @@ function startFetch(override) {
   let total = 0, done = 0;
   const es = new EventSource(`/api/clients/${encodeURIComponent(client)}/fetch-stream${override ? "?override=1" : ""}`);
   const log = (msg, cls) => { const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = msg; $("fpLog").prepend(d); };
-  es.addEventListener("start", (e) => { total = JSON.parse(e.data).total; $("fpNums").textContent = `0 / ${total}`; });
+  es.addEventListener("start", (e) => { total = JSON.parse(e.data).total; $("fpNums").textContent = `0 / ${total}`; $("fpStatus").textContent = total > 1 ? `Fetching ${total} sources in parallel…` : "Fetching…"; });
   es.addEventListener("progress", (e) => {
     const p = JSON.parse(e.data);
-    if (p.phase === "start") $("fpStatus").textContent = `Fetching ${p.source}…`;
-    else {
-      done = p.index + 1;
-      $("fpBar").style.width = `${Math.round((done / total) * 100)}%`;
-      $("fpNums").textContent = `${done} / ${total}`;
-      if (p.error && p.error !== "disabled") log(`${p.source}: ${p.error}`, "err");
-      else log(`${p.source}: ${p.fetched} fetched, ${p.fresh} new, ${p.matched} matched`, "ok");
-    }
+    if (p.phase === "start") return; // sources run concurrently — they all start ~together; the bar tracks completions
+    done = p.completed ?? (done + 1);
+    $("fpBar").style.width = `${Math.round((done / total) * 100)}%`;
+    $("fpNums").textContent = `${done} / ${total}`;
+    if (done < total) $("fpStatus").textContent = `Fetching… ${total - done} source${total - done === 1 ? "" : "s"} left`;
+    if (p.error && p.error !== "disabled") log(`${p.source}: ${p.error}`, "err");
+    else log(`${p.source}: ${p.fetched} fetched, ${p.fresh} new, ${p.matched} matched`, "ok");
   });
   es.addEventListener("cooldown", (e) => {
     es.close();

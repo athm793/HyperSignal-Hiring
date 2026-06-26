@@ -75,28 +75,34 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
 
 export interface FetchProgress {
   index: number; total: number; source: string; phase: "start" | "done";
+  completed?: number; // sources finished so far (sources run in parallel, so completion order ≠ index)
   fetched?: number; fresh?: number; matched?: number; error?: string;
 }
 
 /**
- * Run all of ONE client's sources (for the manual "Fetch New Jobs" button),
- * reporting progress per source. New jobs still match against every client.
+ * Run all of ONE client's sources (for the manual "Fetch New Jobs" button), reporting progress per
+ * source. New jobs still match against every client.
+ *
+ * Sources run CONCURRENTLY: a 15-keyword search fetches several keywords at once instead of
+ * one-at-a-time. Real hiring.cafe concurrency is bounded by the adaptive gate (src/sources/hcGate),
+ * which ramps up when healthy and backs off on a block — so this goes fast without hammering. Safe
+ * because JS is single-threaded and the DB writes inside runSource are synchronous: only the network
+ * scraping overlaps, never the per-source matching/upserts. Progress is reported by completion count.
  */
 export async function runClientSources(
   client: ClientConfig, allClients: ClientConfig[], onProgress?: (p: FetchProgress) => void,
 ): Promise<{ fetched: number; fresh: number; matched: number; sources: SourceStats[] }> {
   const enabled = materializeSources(client); // standardized search → concrete adapter configs
   const total = enabled.length;
-  const sources: SourceStats[] = [];
-  let fetched = 0, fresh = 0, matched = 0;
-  for (let i = 0; i < enabled.length; i++) {
-    const source = enabled[i]!;
+  const sources: SourceStats[] = new Array(total);
+  let fetched = 0, fresh = 0, matched = 0, completed = 0;
+  await Promise.all(enabled.map((source, i) => (async () => {
     onProgress?.({ index: i, total, source: source.type, phase: "start" });
     const st = await runSource(client.name, source, allClients);
-    sources.push(st);
-    fetched += st.fetched; fresh += st.fresh; matched += st.matched;
-    onProgress?.({ index: i, total, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
-  }
+    sources[i] = st; // keep input order; completion order is nondeterministic
+    fetched += st.fetched; fresh += st.fresh; matched += st.matched; completed++;
+    onProgress?.({ index: i, total, completed, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
+  })()));
   if (isRealtime(client)) await deliver(client);
   return { fetched, fresh, matched, sources };
 }
