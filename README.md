@@ -213,7 +213,22 @@ along in the live table (expand a role) and the CSV export's `description` colum
 Deterministic on the company's domain — upload normalized bare domains for the most accurate
 results. Saved checks persist in the
 `account_searches` table (params + counters + the growing results); a `running` row left behind
-by a restart is automatically marked `stopped` on boot.
+by a restart is automatically marked `stopped` on boot. Every checked company's openings are also
+upserted into the main `raw_jobs` table (no client matches are created), so they're visible, editable,
+and exportable in the **Jobs database** admin view.
+
+## Admin (jobs database)
+
+The **Jobs database** view manages `raw_jobs` directly. Filter by free-text (role / company / domain /
+URL), source, open/closed, matched-or-not, and posted-within, then:
+- **Edit** any record in a drawer — title, company, domain, location, state, status, remote, posted-at,
+  apply URL, and the scraped **description** (`PATCH /api/admin/jobs/:id`).
+- **Delete** one record (cascades its matches) or **bulk delete** by selection or the current filter.
+- **Bulk** set open/closed by selection or filter; **Export CSV** of the whole filtered set
+  (`GET /api/admin/jobs/export`, 14 columns incl. the full JD).
+
+Endpoints: `GET /api/admin/jobs` (filtered + paginated), `GET /api/admin/jobs/:id`,
+`PATCH`/`DELETE /api/admin/jobs/:id`, `POST /api/admin/jobs/bulk-delete`, `POST /api/admin/jobs/bulk-status`.
 
 ## How it works
 
@@ -231,18 +246,22 @@ one standardized search → materialize onto each source → adapters
 - **Scheduling:** `node-cron`, one job per search (default hourly) running all its sources,
   plus a daily 3am retention-purge job.
 - **Dedup:** `raw_jobs UNIQUE(source, external_id)` and `matches UNIQUE(job_id, client)`, plus a
-  **canonical `dedup_key`** (`collapse_key` ▸ `url` ▸ `source:id`) so the *same* posting isn't stored
-  twice — e.g. one role listed across several ATS boards, or picked up by both a keyword search and an
-  `/org/` scan. `upsertJob` skips a job whose `dedup_key` already exists under another row (app-wide,
-  always on), and the dashboard's **Remove duplicates** button (`POST /api/jobs/dedupe`) collapses any
-  pre-existing dupes — keeping one row per posting and re-pointing matches onto it so history is kept.
+  **canonical `dedup_key`** (the apply **URL**, lowercased; falls back to `source:id`) so the *same*
+  posting isn't stored twice — e.g. one role reached via both a keyword search and an `/org/` scan, or
+  two listings pointing at the same apply URL. (hiring.cafe's `collapse_key` is deliberately **not**
+  used as the key: it's company-level, so it would collapse *all* of a company's roles onto one row.)
+  `upsertJob` skips a job whose `dedup_key` already exists under another row (app-wide, always on), and
+  the dashboard's **Remove duplicates** button (`POST /api/jobs/dedupe`) collapses any pre-existing
+  dupes — keeping one row per posting and re-pointing matches onto it so history is kept.
 
 ## Webhook payload
 
 Payload **schema v2** (`schema_version: 2`, also sent as the `X-HyperSignal-Schema` header).
-Each signal carries the rich hiring.cafe data when available — company domain, salary,
-seniority, and company firmographics — so it's an actionable signal, not just a title + link.
-The enrichment fields are `null` for local-source (Craigslist/SimplyHired) jobs.
+Each signal carries the rich hiring.cafe data when available — company domain, salary, seniority,
+company firmographics, and job-description content — so it's an actionable signal, not just a title +
+link. The full scraped `description` is present for org/watchlist + account-check matches; every
+hiring.cafe signal also carries the structured `requirements_summary` + `role_activities` (free, from
+the results payload). Enrichment fields are `null` for local-source (Craigslist/SimplyHired) jobs.
 
 ```json
 {
@@ -261,6 +280,8 @@ The enrichment fields are `null` for local-source (Craigslist/SimplyHired) jobs.
       "status": "open", "url": "https://jobs.acme.com/cs-specialist", "source": "hiringcafe",
       "posted_at": "2026-06-24T00:00:00.000Z", "first_seen_at": "2026-06-25T09:55:33.712Z",
       "match_reason": "corporate · geo:TX",
+      "description": "Full scraped JD text — present for org/watchlist + account-check matches…",
+      "requirements_summary": "…", "role_activities": "…",
       "seniority": "Entry Level", "years_experience_min": 0, "job_category": "Customer Service",
       "commitment": "Full Time", "workplace_type": "Onsite",
       "visa_sponsorship": false, "security_clearance": "None",
