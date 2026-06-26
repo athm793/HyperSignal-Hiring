@@ -103,6 +103,7 @@ its own filters and webhook.
 | **Posted within / Sort** | date-posted + sort order | hiring.cafe `dateFetchedPastNDays` / `sortBy` |
 | **Search depth** | All pages (default) / Balanced / Fast | per-keyword page ceiling |
 | **Org domains** | monitor specific companies by domain via hiring.cafe `/org/<domain>` (deterministic, no name matching); one per line | `hcorg` adapter + local matcher |
+| **Include companies tracked elsewhere** | off by default; when on, this search also matches `/org/` roles fetched by *other* watchlists/account checks — not just its own keyword results + listed domains | local matcher (`includeOrgJobs`) |
 | **Exclude words / companies** | drop postings containing these | local matcher |
 | **Notify me** | webhook URL — blank = dashboard only | `delivery.webhook_url` |
 
@@ -121,10 +122,13 @@ a query runs out). 15+ keywords are fine.
 
 Config is stored in SQLite (`clients` table) as the runtime source of truth; YAML files
 seed new searches on first boot and serve as backups. On start and on every save,
-**backfill** re-matches the existing job pool against each search (so a new search populates
-immediately, with historical matches marked delivered so they don't flood a fresh webhook).
-Deleting a search removes it and its matches; a **self-healing purge on every reload** drops
-any matches whose search no longer exists, so a deleted search never lingers in the dashboard.
+**backfill** re-syncs each search against the existing job pool in **both directions** — it
+**adds** newly-qualifying matches (a new or broadened search populates immediately, with historical
+matches marked delivered so they don't flood a fresh webhook) **and prunes** matches that no longer
+qualify, so tightening a filter (removing a keyword, adding an exclude word) actually clears stale
+matches instead of leaving them on the dashboard. Deleting a search removes it and its matches; a
+**self-healing purge on every reload** drops any matches whose search no longer exists, so a deleted
+search never lingers in the dashboard.
 `${ENV_VAR}` is interpolated in config strings (webhook secrets, scrape unblocker URL).
 
 ### Webhook delivery
@@ -253,6 +257,14 @@ one standardized search → materialize onto each source → adapters
   `upsertJob` skips a job whose `dedup_key` already exists under another row (app-wide, always on), and
   the dashboard's **Remove duplicates** button (`POST /api/jobs/dedupe`) collapses any pre-existing
   dupes — keeping one row per posting and re-pointing matches onto it so history is kept.
+- **Org-scoped matching (multi-tenant isolation):** an `/org/<domain>` row (`hcorg`) only matches a
+  client that actually watches that domain — a watchlist's targets, or a search's own **Org domains** —
+  so a company you pulled once via Account Check or a watchlist never leaks into unrelated keyword
+  searches and inflates their counts. A search can deliberately opt back in with **Include companies
+  tracked elsewhere** (`includeOrgJobs`); watchlists are always strictly domain-scoped.
+- **Scoped maintenance:** Hide-old / Restore / Verify (and their preview counts) act on exactly what
+  the tab shows — one search/watchlist, or every monitor of the active kind — never silently spanning
+  both Client and Account Monitoring.
 
 ## Webhook payload
 

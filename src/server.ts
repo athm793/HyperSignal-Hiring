@@ -35,6 +35,12 @@ export function startServer(port: number): void {
     if (k !== "search" && k !== "watchlist") return undefined;
     return getClients().filter((c) => (c.kind ?? "search") === k).map((c) => c.name);
   };
+  // Resolve a request's scope for maintenance actions (hide/restore/verify): a specific ?client=,
+  // else the active tab's ?kind= (so an action on the "All watchlists" tab only touches watchlists,
+  // matching what's visible), else undefined = everything. Keeps these actions consistent with the
+  // kind-scoped /api/matches + /api/stats views.
+  const scopeOf = (q: Record<string, unknown>) =>
+    q.client ? { client: String(q.client) } : { clients: namesOfKind(q.kind) };
 
   app.get("/api/matches", (req, res) => {
     const q = req.query;
@@ -145,20 +151,20 @@ export function startServer(port: number): void {
   // ---- Reversible "hide old jobs", scoped to a search (?client=) or ALL ----
   // Summary drives the dashboard buttons: how many old jobs could be hidden, how many are hidden now.
   app.get("/api/jobs/old-summary", (req, res) => {
-    const client = req.query.client ? String(req.query.client) : undefined;
+    const scope = scopeOf(req.query as Record<string, unknown>);
     const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
-    res.json({ days, scope: client ?? "all", oldCount: dbCountOldMatches(days, client), hiddenCount: dbCountHidden(client) });
+    res.json({ days, scope: scope.client ?? String(req.query.kind ?? "all"), oldCount: dbCountOldMatches(days, scope), hiddenCount: dbCountHidden(scope) });
   });
-  // Hide old jobs (reversible) for one search or all. Jobs stay in the DB.
+  // Hide old jobs (reversible) for one search, the active kind, or all. Jobs stay in the DB.
   app.post("/api/jobs/hide-old", (req, res) => {
-    const client = req.query.client ? String(req.query.client) : undefined;
+    const scope = scopeOf(req.query as Record<string, unknown>);
     const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
-    res.json({ ok: true, hidden: dbHideOldMatches(days, client), scope: client ?? "all", days });
+    res.json({ ok: true, hidden: dbHideOldMatches(days, scope), scope: scope.client ?? String(req.query.kind ?? "all"), days });
   });
   // Restore everything previously hidden in scope.
   app.post("/api/jobs/restore", (req, res) => {
-    const client = req.query.client ? String(req.query.client) : undefined;
-    res.json({ ok: true, restored: dbRestoreHidden(client), scope: client ?? "all" });
+    const scope = scopeOf(req.query as Record<string, unknown>);
+    res.json({ ok: true, restored: dbRestoreHidden(scope), scope: scope.client ?? String(req.query.kind ?? "all") });
   });
 
   // ---- Open/Closed lifecycle ----
@@ -169,13 +175,16 @@ export function startServer(port: number): void {
   });
   // On-demand "verify": re-check OPEN job URLs in scope; close ones that 404/410 (gone). Bounded.
   app.post("/api/jobs/verify", async (req, res) => {
-    const client = req.query.client ? String(req.query.client) : undefined;
+    const scope = scopeOf(req.query as Record<string, unknown>);
     const limit = Math.min(Math.max(1, Number(req.query.limit) || 150), 400);
+    let scl = "", sp: string[] = [];
+    if (scope.client) { scl = "AND m.client = ?"; sp = [scope.client]; }
+    else if (scope.clients) { scl = "AND m.client IN (" + (scope.clients.length ? scope.clients.map(() => "?").join(",") : "?") + ")"; sp = scope.clients.length ? scope.clients : [" "]; }
     const rows = db.prepare(
       `SELECT DISTINCT j.id, j.url FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-       WHERE m.dismissed = 0 AND j.status = 'open' AND j.url IS NOT NULL ${client ? "AND m.client = ?" : ""}
+       WHERE m.dismissed = 0 AND j.status = 'open' AND j.url IS NOT NULL ${scl}
        ORDER BY j.last_seen_at ASC LIMIT ?`,
-    ).all(...(client ? [client, limit] : [limit])) as { id: string; url: string }[];
+    ).all(...sp, limit) as { id: string; url: string }[];
     const close = db.prepare("UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE id=?");
 
     let checked = 0, closed = 0, idx = 0;
@@ -192,7 +201,7 @@ export function startServer(port: number): void {
       }
     }
     await Promise.all(Array.from({ length: 8 }, worker)); // small concurrency pool
-    res.json({ ok: true, scope: client ?? "all", checked, closed });
+    res.json({ ok: true, scope: scope.client ?? String(req.query.kind ?? "all"), checked, closed });
   });
   // Manual one-off purge of jobs older than ?days (defaults to the configured retentionDays).
   app.post("/api/jobs/purge-old", (req, res) => {

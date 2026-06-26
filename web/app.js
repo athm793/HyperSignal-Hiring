@@ -20,6 +20,11 @@ const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se
   kind: "search", view: "clients" };
 // Per-tab kind: Client Monitoring = "search", Account Monitoring = "watchlist".
 const KIND_OF_VIEW = { clients: "search", accounts: "watchlist" };
+// Active-tab noun + scope query param for maintenance actions (hide / restore / verify), so they
+// always act on exactly what the table shows: a specific client, else the active monitoring kind
+// (never silently spanning both Client and Account monitoring).
+const kindNoun = (n) => state.kind === "watchlist" ? (n === 1 ? "watchlist" : "watchlists") : (n === 1 ? "search" : "searches");
+const scopeParam = () => state.client ? "?client=" + encodeURIComponent(state.client) : "?kind=" + state.kind;
 
 const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
 const fmtNum = (n) => Number(n).toLocaleString();
@@ -189,8 +194,7 @@ async function loadMatches() {
 let oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 };
 async function refreshOldSummary() {
   try {
-    const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-    oldSummary = await (await fetch("/api/jobs/old-summary" + p)).json();
+    oldSummary = await (await fetch("/api/jobs/old-summary" + scopeParam())).json();
   } catch { oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 }; }
   const hideBtn = $("hideOldBtn"), restoreBtn = $("restoreBtn");
   hideBtn.style.display = oldSummary.oldCount > 0 ? "inline" : "none";
@@ -198,30 +202,31 @@ async function refreshOldSummary() {
   restoreBtn.style.display = oldSummary.hiddenCount > 0 ? "inline" : "none";
   restoreBtn.textContent = `Restore ${fmtNum(oldSummary.hiddenCount)} hidden`;
 }
-const scopeLabel = () => state.client ? `"${state.client}"` : `ALL ${CONFIGS.length} searches`;
+const scopeLabel = () => {
+  if (state.client) return `"${state.client}"`;
+  const n = CONFIGS.filter(c => (c.kind || "search") === state.kind).length;
+  return `all ${n} ${kindNoun(n)}`;
+};
 $("hideOldBtn").onclick = async () => {
   if (!oldSummary.oldCount) return;
-  const note = state.client ? "Other searches keep these jobs." : "This affects every search.";
+  const note = state.client ? `Other ${kindNoun(2)} keep these jobs.` : `This affects every ${kindNoun(1)} in this tab.`;
   if (!confirm(`Hide ${oldSummary.oldCount.toLocaleString()} job(s) older than ${oldSummary.days} days from ${scopeLabel()}?\n\nThey stay in the database — you can Restore them anytime. ${note}`)) return;
-  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-  await fetch("/api/jobs/hide-old" + p, { method: "POST" });
+  await fetch("/api/jobs/hide-old" + scopeParam(), { method: "POST" });
   loadConfig(); loadStats(); loadMatches();
 };
 $("restoreBtn").onclick = async () => {
   if (!oldSummary.hiddenCount) return;
   if (!confirm(`Restore ${oldSummary.hiddenCount.toLocaleString()} hidden job(s) to ${scopeLabel()}?`)) return;
-  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-  await fetch("/api/jobs/restore" + p, { method: "POST" });
+  await fetch("/api/jobs/restore" + scopeParam(), { method: "POST" });
   loadConfig(); loadStats(); loadMatches();
 };
 $("verifyBtn").onclick = async () => {
-  const scope = state.client ? `"${state.client}"` : "ALL searches";
+  const scope = state.client ? `"${state.client}"` : `ALL ${kindNoun(2)}`;
   if (!confirm(`Re-check the OPEN postings in ${scope} by visiting their URLs, and mark any that are gone (404) as Closed?\n\nOne request per job (up to 400 at a time), so it can take a moment. Bot-walled pages are left Open to avoid false closes.`)) return;
   const btn = $("verifyBtn"), orig = btn.textContent;
   btn.textContent = "Verifying…"; btn.disabled = true;
   try {
-    const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-    const r = await (await fetch("/api/jobs/verify" + p, { method: "POST" })).json();
+    const r = await (await fetch("/api/jobs/verify" + scopeParam(), { method: "POST" })).json();
     alert(`Checked ${r.checked} open posting(s); closed ${r.closed} that were gone.`);
     loadStats(); loadMatches();
   } catch (e) { alert("Verify failed: " + e.message); }
@@ -521,6 +526,7 @@ function fillForm(c) {
   $("fExclude").value = (s.exclude || []).join("\n");
   $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
   $("fOrgDomains").value = (s.orgDomains || []).join("\n");
+  $("fIncludeOrg").checked = !!s.includeOrgJobs;
   $("fWebhook").value = c.delivery?.webhook_url || "";
   fillHcFilters("f", s);
 }
@@ -532,6 +538,7 @@ function collectForm() {
       keywords: lines("fKeywords"), exclude: lines("fExclude"),
       excludeCompanies: lines("fExcludeCompanies"),
       orgDomains: lines("fOrgDomains"),
+      includeOrgJobs: $("fIncludeOrg").checked,
       searchDepth: "deep",
       ...collectHcFilters("f"),
     },
@@ -734,8 +741,9 @@ async function refreshOldCount() {
   const days = Math.max(1, Number($("setRetDays").value) || 30);
   try {
     const r = await (await fetch("/api/jobs/old-count?days=" + days)).json();
-    const verb = setRetModeVal === "delete" ? "would be deleted" : setRetModeVal === "hide" ? "would be hidden now" : "are older than this";
-    $("oldCountGuide").innerHTML = `<b>${r.count.toLocaleString()}</b> job${r.count === 1 ? "" : "s"} ${verb} (older than ${days} days).`;
+    const one = r.count === 1;
+    const verb = setRetModeVal === "delete" ? "would be deleted" : setRetModeVal === "hide" ? "would be hidden now" : (one ? "is older than this" : "are older than this");
+    $("oldCountGuide").innerHTML = `<b>${r.count.toLocaleString()}</b> job${one ? "" : "s"} ${verb} (older than ${days} days).`;
   } catch {}
 }
 let ocTimer;

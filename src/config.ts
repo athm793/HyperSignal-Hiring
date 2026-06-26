@@ -20,6 +20,7 @@ const clientSchema = z.object({
     excludeCompanies: strArr,
     sourceMode: z.enum(["corporate", "corporate_local"]).optional(),
     orgDomains: strArr,                              // hiring.cafe /org/<domain> deterministic monitoring
+    includeOrgJobs: z.boolean().optional(),          // search-only: also match org rows fetched by other monitors/account-checks
     locations: z.array(z.any()).optional(),         // hiring.cafe placeDetail objects
     workplaceTypes: strArr,
     commitmentTypes: strArr,

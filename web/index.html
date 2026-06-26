@@ -170,6 +170,7 @@
       <label>Monitor specific companies by domain <span class="hint">one bare domain per line — e.g. stripe.com</span> <span class="tip" data-tip="Each company is looked up directly by its domain (no name guessing). Use bare domains like stripe.com (not https://www.stripe.com/careers) for the most accurate results. All of that company's openings are pulled, then filtered by your keywords/date/location. Runs alongside any keyword search above.">i</span></label>
       <textarea id="fOrgDomains" rows="2" placeholder="stripe.com&#10;notion.so"></textarea>
     </div>
+    <label class="check" style="margin-top:2px"><input type="checkbox" id="fIncludeOrg" /> Also include roles from companies I track elsewhere <span class="tip" data-tip="On: this search also matches roles at companies in your watchlists and account checks, not just the keyword results and domains above. Off (default): the search stays limited to what it fetches itself, so unrelated tracked companies don't bleed in.">i</span></label>
     <div class="field">
       <label>Exclude words <span class="hint">drop postings containing these</span></label>
       <textarea id="fExclude" rows="2" placeholder="senior&#10;manager"></textarea>
@@ -351,7 +352,7 @@
       <div class="inline" style="gap:8px"><input type="number" id="setRetDays" min="1" max="3650" style="max-width:110px"/><span style="color:var(--muted);font-size:12.5px">days</span></div>
       <div class="guide" id="oldCountGuide">—</div>
     </div>
-    <div class="guide">To remove old jobs <b>right now</b>, use <b>Hide old…</b> on the postings table. It's scoped to the tab you're viewing — one search, or <b>All clients</b> for every search — and it's <b>reversible</b>: jobs stay in the database and you can <b>Restore</b> them anytime. Uses the day count above.</div>
+    <div class="guide">To remove old jobs <b>right now</b>, use <b>Hide old…</b> on the postings table. It's scoped to exactly what you're viewing — one monitor, or every monitor in the current tab (Client or Account Monitoring) — and it's <b>reversible</b>: jobs stay in the database and you can <b>Restore</b> them anytime. Uses the day count above.</div>
 
     <div class="sec">Webhook delivery</div>
     <div class="field">

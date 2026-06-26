@@ -39,7 +39,7 @@ function geoAllowed(job: RawJob, locations: HcPlace[] | undefined): boolean {
  *  - /org/ results ("hcorg") and Craigslist / SimplyHired are NOT filtered server-side, so we apply a
  *    best-effort keyword (ANY) + date-posted refinement; "hcorg" additionally gets a local geo gate.
  */
-export function evaluate(job: RawJob, client: ClientConfig): Match | null {
+export function evaluate(job: RawJob, client: ClientConfig, opts: { orgScoped?: boolean } = {}): Match | null {
   const f = getFilters(client);
   const text = hay(job);
 
@@ -58,6 +58,22 @@ export function evaluate(job: RawJob, client: ClientConfig): Match | null {
   // client's source happened to ingest. (Multi-tenant matching evaluates every job against every
   // client, so without this a no-keyword watchlist would scoop up unrelated postings.)
   if (isWatchlist) {
+    const watched = (client.search?.orgDomains ?? []).map(normalizeOrgDomain).filter(Boolean);
+    if (!watched.includes(normalizeOrgDomain(job.domain))) return null;
+  }
+
+  // An "hcorg" row is a domain-scoped /org/<domain> fetch — it belongs to whoever asked for that
+  // domain (a watchlist's targets, or a search's own orgDomains). In the multi-tenant pool every job
+  // is evaluated against every client, so without this guard a keyword search (or another search)
+  // would silently match org rows it never fetched — e.g. companies you only ran through Account
+  // Check or watch elsewhere would leak into unrelated keyword results. A client only matches an org
+  // row whose domain is in its OWN orgDomains. (opts.orgScoped=false for the account-check path,
+  // whose ephemeral client is already fed only the single domain it fetched.) A SEARCH can opt back
+  // into the old "surface everywhere" behavior via search.includeOrgJobs — then it ALSO matches org
+  // rows fetched by other monitors/account-checks (still keyword/date/geo-filtered locally). Never for
+  // watchlists, which are strictly domain-scoped by design.
+  const includeOrgJobs = client.search?.includeOrgJobs === true && !isWatchlist;
+  if (isOrg && opts.orgScoped !== false && !includeOrgJobs) {
     const watched = (client.search?.orgDomains ?? []).map(normalizeOrgDomain).filter(Boolean);
     if (!watched.includes(normalizeOrgDomain(job.domain))) return null;
   }

@@ -46,18 +46,26 @@ function rowToJob(r: Record<string, unknown>): RawJob {
 }
 
 /**
- * Re-evaluate every job already in raw_jobs against every active client.
- * Lets a newly-added client (or edited filter) pick up matches from the existing
- * pool immediately, instead of only matching future ingests. Idempotent.
+ * Re-sync matches between raw_jobs and every active client's CURRENT config. Runs on every reload
+ * (startup + after a config create/edit/delete), so an edited filter takes effect against the
+ * existing job pool immediately — in BOTH directions:
+ *   • ADD    — jobs that now match but aren't recorded yet (a new client, a broadened filter).
+ *   • PRUNE  — recorded matches that no longer satisfy the config (a removed keyword, a new exclude,
+ *              includeOrgJobs turned off) — so tightening a filter actually clears stale matches
+ *              instead of leaving them stuck on the dashboard. Idempotent.
+ * (Matches for deleted clients are removed separately by dbPurgeOrphans.)
  */
 export function backfillMatches(clients: ClientConfig[]): number {
   const rows = db.prepare("SELECT id, source, external_id, title, company, location, state, remote, url, posted_at, domain FROM raw_jobs").all() as Record<string, unknown>[];
-  let added = 0;
+  const jobById = new Map<string, RawJob>();
+  for (const row of rows) jobById.set(String(row.id), rowToJob(row));
+  const active = clients.filter((c) => c.active);
+  let added = 0, removed = 0;
   const touched = new Set<string>();
-  for (const row of rows) {
-    const job = rowToJob(row);
-    for (const client of clients) {
-      if (!client.active) continue;
+
+  // ADD: any (job, client) that matches now but isn't recorded yet.
+  for (const job of jobById.values()) {
+    for (const client of active) {
       const m = evaluate(job, client);
       if (m && upsertMatch(m)) {
         added++; touched.add(client.name);
@@ -65,8 +73,21 @@ export function backfillMatches(clients: ClientConfig[]): number {
       }
     }
   }
+
+  // PRUNE: recorded matches that no longer satisfy the client's current config. Inactive/deleted
+  // clients are skipped here (left to dbPurgeOrphans / their own delete path).
+  const byName = new Map(active.map((c) => [c.name, c]));
+  const existing = db.prepare("SELECT id, job_id, client FROM matches").all() as { id: number; job_id: string; client: string }[];
+  const delMatch = db.prepare("DELETE FROM matches WHERE id = ?");
+  for (const e of existing) {
+    const client = byName.get(e.client);
+    if (!client) continue;
+    const job = jobById.get(e.job_id);
+    if (!job || !evaluate(job, client)) { delMatch.run(e.id); removed++; touched.add(e.client); }
+  }
+
   for (const name of touched) refreshCompanyRollup(name);
-  if (added) console.log(`[backfill] matched ${added} existing job(s) across ${touched.size} client(s)`);
+  if (added || removed) console.log(`[backfill] +${added} matched, -${removed} pruned across ${touched.size} client(s)`);
   return added;
 }
 

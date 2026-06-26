@@ -114,7 +114,7 @@ export async function runAccountCheck(
     const names = new Set<string>();
     const seen = new Set<string>(); // collapse the same posting listed twice (e.g. two ATS boards)
     for (const j of jobs) {
-      const m = evaluate(j, client);
+      const m = evaluate(j, client, { orgScoped: false }); // jobs are already the queried domain's
       if (!m) continue;
       const dedupKey = (j.url || j.externalId || `${j.company}|${j.title}|${j.location}`).toLowerCase();
       if (seen.has(dedupKey)) continue;
@@ -135,7 +135,7 @@ export async function runAccountCheck(
     const targets: RawJob[] = [];
     const seenUrl = new Set<string>();
     for (const j of jobs) {
-      if (!evaluate(j, client)) continue; // only matched jobs
+      if (!evaluate(j, client, { orgScoped: false })) continue; // only matched jobs (domain already scoped)
       const raw = (j.raw ?? {}) as Record<string, unknown>;
       const hc = raw.hc_url as string | null;
       if (!hc || raw.description) continue; // no detail URL, or already have it

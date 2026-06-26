@@ -72,6 +72,7 @@ export interface SearchSpec {
   excludeCompanies?: string[];              // company names to drop (local)
   sourceMode?: "corporate" | "corporate_local"; // corporate = hiring.cafe only; +local adds Craigslist/SimplyHired
   orgDomains?: string[];                    // deterministic per-company monitoring via hiring.cafe /org/<domain>
+  includeOrgJobs?: boolean;                 // search-only opt-in: also match org-domain rows fetched by OTHER monitors / account-checks (default off = only this search's own fetches). Ignored for watchlists.
   locations?: HcPlace[];                    // structured (hiring.cafe) — also drives local-source location
 
   // hiring.cafe filters (sent server-side, 1:1) — see src/hiringcafeFilters.ts for value vocabularies

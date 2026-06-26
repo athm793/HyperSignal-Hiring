@@ -279,33 +279,41 @@ export function dbPurgeOldJobs(days: number): number {
 // Hiding sets matches.dismissed=1 so the job drops off the dashboard but stays in the DB and
 // can be restored. Scope by `client` (one search's tab) or omit for ALL searches.
 
+// Scope a match query to one client, or to a set of clients (a kind/tab), or all. An empty `clients`
+// array means "a kind with no clients" → match nothing (1=0), so an All-watchlists view with zero
+// watchlists never silently falls through to every client.
+export interface MatchScope { client?: string; clients?: string[] }
+function scopeClause(s: MatchScope | undefined, col = "client"): { sql: string; params: string[] } {
+  if (s?.client) return { sql: ` AND ${col} = ?`, params: [s.client] };
+  if (s?.clients) return s.clients.length
+    ? { sql: ` AND ${col} IN (${s.clients.map(() => "?").join(",")})`, params: s.clients }
+    : { sql: " AND 1 = 0", params: [] };
+  return { sql: "", params: [] };
+}
+
 /** Count not-yet-hidden matches older than `days` (by posted_at, else seen_at), in scope. */
-export function dbCountOldMatches(days: number, client?: string): number {
+export function dbCountOldMatches(days: number, scope?: MatchScope): number {
+  const sc = scopeClause(scope, "m.client");
   const sql = `SELECT COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-    WHERE m.dismissed = 0 AND COALESCE(j.posted_at, j.seen_at) < datetime('now', ?)${client ? " AND m.client = ?" : ""}`;
-  const params: (string)[] = client ? [`-${days} days`, client] : [`-${days} days`];
-  return (db.prepare(sql).get(...params) as { c: number }).c;
+    WHERE m.dismissed = 0 AND COALESCE(j.posted_at, j.seen_at) < datetime('now', ?)${sc.sql}`;
+  return (db.prepare(sql).get(`-${days} days`, ...sc.params) as { c: number }).c;
 }
 /** Hide matches older than `days` in scope. Returns how many were hidden. */
-export function dbHideOldMatches(days: number, client?: string): number {
+export function dbHideOldMatches(days: number, scope?: MatchScope): number {
+  const sc = scopeClause(scope, "client");
   const sql = `UPDATE matches SET dismissed = 1
-    WHERE dismissed = 0 AND job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))${client ? " AND client = ?" : ""}`;
-  const params: (string)[] = client ? [`-${days} days`, client] : [`-${days} days`];
-  return Number(db.prepare(sql).run(...params).changes);
+    WHERE dismissed = 0 AND job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))${sc.sql}`;
+  return Number(db.prepare(sql).run(`-${days} days`, ...sc.params).changes);
 }
 /** How many hidden matches exist in scope (drives the Restore button). */
-export function dbCountHidden(client?: string): number {
-  const row = client
-    ? db.prepare("SELECT COUNT(*) c FROM matches WHERE dismissed = 1 AND client = ?").get(client)
-    : db.prepare("SELECT COUNT(*) c FROM matches WHERE dismissed = 1").get();
-  return (row as { c: number }).c;
+export function dbCountHidden(scope?: MatchScope): number {
+  const sc = scopeClause(scope, "client");
+  return (db.prepare(`SELECT COUNT(*) c FROM matches WHERE dismissed = 1${sc.sql}`).get(...sc.params) as { c: number }).c;
 }
 /** Un-hide every hidden match in scope. Returns how many were restored. */
-export function dbRestoreHidden(client?: string): number {
-  const res = client
-    ? db.prepare("UPDATE matches SET dismissed = 0 WHERE dismissed = 1 AND client = ?").run(client)
-    : db.prepare("UPDATE matches SET dismissed = 0 WHERE dismissed = 1").run();
-  return Number(res.changes);
+export function dbRestoreHidden(scope?: MatchScope): number {
+  const sc = scopeClause(scope, "client");
+  return Number(db.prepare(`UPDATE matches SET dismissed = 0 WHERE dismissed = 1${sc.sql}`).run(...sc.params).changes);
 }
 
 /** Purge matches + rollups whose client no longer exists (self-heal after deletes/races). */

@@ -72,7 +72,7 @@
   .tbl-scroll { flex: 1; min-height: 0; overflow-y: auto; }
   thead th { position: sticky; top: 0; z-index: 1; }
   #companies { flex: 1; min-height: 0; overflow-y: auto; }
-  .panel-head { padding: 14px 18px; border-bottom: 1px solid var(--line2); display: flex; align-items: center; justify-content: space-between; }
+  .panel-head { padding: 14px 18px; border-bottom: 1px solid var(--line2); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; }
   .panel-head h2 { margin: 0; font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: .03em; }
   .panel-head .meta { font-size: 12.5px; color: var(--muted); }
 
@@ -114,7 +114,7 @@
   .empty { padding: 56px 18px; text-align: center; color: var(--faint); }
   .skel { color: var(--faint); padding: 40px; text-align: center; }
 
-  .vbtns { margin-left: auto; display: flex; gap: 8px; }
+  .vbtns { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
   /* Admin jobs-DB manager */
   .adm-bulkbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
   .adm-bulkbar .vbtns { margin-left: auto; }
@@ -315,7 +315,7 @@
   .hc-chip button { border: none; background: none; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
 
   /* panel-head inline actions (Hide old / Restore) */
-  .ph-actions { display: flex; align-items: center; gap: 12px; }
+  .ph-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .linklike { border: none; background: none; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 0; white-space: nowrap; }
   .linklike:hover { text-decoration: underline; }
   .linklike.danger { color: #b91c1c; }
