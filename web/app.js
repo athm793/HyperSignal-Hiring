@@ -53,9 +53,14 @@ async function loadConfig() {
 }
 
 function renderSetup() {
-  $("editBtn").disabled = !state.client;
-  $("fetchBtn").disabled = !state.client;
-  if (state.client) refreshFetchStatus();
+  // Fetch + Edit act on ONE selected search/watchlist — hide them entirely on the combined "All" tab
+  // (where there's no single target). "+ New" stays available.
+  const single = !!state.client;
+  $("editBtn").style.display = single ? "" : "none";
+  $("fetchBtn").style.display = single ? "" : "none";
+  $("editBtn").disabled = !single;
+  $("fetchBtn").disabled = !single;
+  if (single) refreshFetchStatus();
   const c = CONFIGS.find(x => x.name === state.client);
   const mineCount = CONFIGS.filter(x => (x.kind || "search") === state.kind).length;
   if (!c) {
@@ -880,7 +885,7 @@ $("acNewBtn").onclick = () => {
   $("acNames").value = ""; $("acNames").style.display = "none"; $("acMapWrap").style.display = "none";
   $("acDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">one bare domain per row — e.g. stripe.com</span>';
   $("acPasteToggle").textContent = "or paste a list instead";
-  $("acScrapeDesc").checked = false; $("acName").value = ""; $("acCount").textContent = "No domains selected";
+  $("acName").value = ""; $("acCount").textContent = "No domains selected";
 };
 $("acNewBack").onclick = () => { acShow("list"); acLoadList(); };
 $("acDetailBack").onclick = () => { acCloseStream(); acShow("list"); acLoadList(); };
@@ -1087,13 +1092,13 @@ $("acRun").onclick = async () => {
   const secs = Math.ceil(toRun / 8) * 4; // one /org/ fetch per domain × ~8 parallel
   const estimate = secs <= 90 ? `under ${Math.ceil(secs / 30) * 30} seconds` : `roughly ${Math.max(1, Math.round(secs / 60))} min`;
   let warn = `Checking ${toRun.toLocaleString()} domain${toRun === 1 ? "" : "s"} — ${estimate} (already-checked domains are instant from cache).`;
-  if ($("acScrapeDesc").checked) warn += ` Scraping descriptions adds one fetch per matched role.`;
+  warn += ` Full job descriptions are scraped for each matched role (one extra fetch each).`;
   warn += ` Runs in the background — you can close this and come back to it.`;
   if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
   if ((toRun > 150 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
   const search = { keywords: lines("acKeywords"), ...collectHcFilters("ac") };
   const name = $("acName").value.trim();
-  const payload = { name, mode: "domain", domains: acCompanies, search, scrapeDescriptions: $("acScrapeDesc").checked };
+  const payload = { name, mode: "domain", domains: acCompanies, search, scrapeDescriptions: true };
   acMsg("Starting…", false); $("acRun").disabled = true;
   let id;
   try {

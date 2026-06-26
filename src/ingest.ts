@@ -1,9 +1,40 @@
 import { getAdapter } from "./sources/index.ts";
-import { db, upsertJob, upsertMatch, refreshCompanyRollup, markMatchDeliveredByJobClient } from "./db.ts";
+import { db, upsertJob, upsertMatch, refreshCompanyRollup, markMatchDeliveredByJobClient, dbUpdateJobRaw } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
 import { deliver, isRealtime } from "./delivery.ts";
+import { scrapeJobDescription } from "./sources/hiringcafe.ts";
+import { runPage, Semaphore } from "./sources/browser.ts";
+import { hcRun } from "./sources/hcGate.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
+
+const FETCH_DESC_MAX = Math.max(0, Number(process.env.FETCH_DESC_MAX ?? 250));         // per source-run cap on JD scrapes
+const FETCH_DESC_CONCURRENCY = Math.max(1, Number(process.env.FETCH_DESC_CONCURRENCY ?? 4));
+
+/** Scrape the full hiring.cafe job description for newly-matched jobs that carry a detail URL
+ *  (raw.hc_url), store it in raw.description, and persist it — so the dashboard and webhook carry the
+ *  full JD, always. Routed through the adaptive gate, concurrency-limited, capped per call. Best-effort:
+ *  a blocked/failed JD just leaves description null. Set FETCH_DESC_MAX=0 to disable. */
+async function enrichJobDescriptions(jobs: RawJob[]): Promise<number> {
+  if (FETCH_DESC_MAX <= 0) return 0;
+  const targets: RawJob[] = [];
+  for (const j of jobs) {
+    const raw = (j.raw ?? {}) as Record<string, unknown>;
+    if (raw.hc_url && !raw.description) targets.push(j);
+    if (targets.length >= FETCH_DESC_MAX) break;
+  }
+  if (!targets.length) return 0;
+  const sem = new Semaphore(FETCH_DESC_CONCURRENCY);
+  let done = 0;
+  await Promise.all(targets.map((j) => sem.run(async () => {
+    const raw = j.raw as Record<string, unknown>;
+    try {
+      const text = await hcRun(() => runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeJobDescription(page, raw.hc_url as string)));
+      if (text) { raw.description = text; dbUpdateJobRaw(j.id, JSON.stringify(raw)); done++; }
+    } catch { /* leave description null — best-effort */ }
+  })));
+  return done;
+}
 
 function rowToJob(r: Record<string, unknown>): RawJob {
   return {
@@ -56,15 +87,19 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
   try {
     const jobs = await adapter(source);
     fetched = jobs.length;
+    const matchedNew: RawJob[] = [];
     for (const job of jobs) {
       if (!upsertJob(job)) continue; // dupe
       fresh++;
+      let matchedAny = false;
       for (const client of clients) {
         if (!client.active) continue;
         const m = evaluate(job, client);
-        if (m && upsertMatch(m)) { matched++; touched.add(client.name); }
+        if (m && upsertMatch(m)) { matched++; touched.add(client.name); matchedAny = true; }
       }
+      if (matchedAny) matchedNew.push(job);
     }
+    await enrichJobDescriptions(matchedNew); // full JDs for new matches → dashboard + webhook
     for (const name of touched) refreshCompanyRollup(name);
   } catch (e) {
     return { type: source.type, owner, fetched, fresh, matched, error: (e as Error).message };

@@ -42,6 +42,9 @@ export async function scrapeHiringCafe(page: Page, searchState: Record<string, u
     try { await page.waitForSelector('a[href^="/job/"]', { timeout: 15000 }); }
     catch { break; } // page loaded but no job cards → genuine empty result
     await page.waitForTimeout(400);
+    // NOTE: no detail-href capture here. The search list is virtualized (only ~40 of N cards in the DOM)
+    // and its /job/ anchors use a hiring.cafe token absent from the ssrHit, so full-JD scraping isn't
+    // reliable for keyword searches — only the /org/ path (scrapeHiringCafeOrg) captures hc_url.
     const batch = (await page.evaluate(() => {
       const nd = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__;
       return (nd?.props?.pageProps?.ssrHits ?? []) as unknown[];
@@ -188,8 +191,11 @@ function mapHit(h: Hit, opts: { source?: string; domain?: string | null; hcUrl?:
     location,
     url,
     domain,
-    // collapse the same role across boards AND across keyword-search vs /org/ scans onto one identity
-    dedupKey: (typeof h.collapse_key === "string" && h.collapse_key.trim()) ? h.collapse_key.trim() : null,
+    // NOTE: hiring.cafe's collapse_key is COMPANY-level (every role at a company shares the same value),
+    // so using it as the dedup identity collapsed all of a company's roles onto one row — a watchlist
+    // kept ~1 job per company, and keyword searches dropped distinct roles too. Dedup on the apply URL
+    // instead (unique per role; identical-destination cross-posts still collapse) via makeJob's fallback.
+    dedupKey: null,
     remote: /remote|worldwide/i.test(workplace),
     postedAt,
     status: expired ? "closed" : "open",

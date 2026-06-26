@@ -395,6 +395,12 @@ export function upsertJob(j: RawJob): boolean {
   return res.changes > 0;
 }
 
+const updJobRaw = db.prepare("UPDATE raw_jobs SET raw = ? WHERE id = ?");
+/** Replace a job's stored raw JSON — used to persist a scraped full description into raw.description. */
+export function dbUpdateJobRaw(id: string, rawJson: string): void {
+  updJobRaw.run(rawJson, id);
+}
+
 const insertMatch = db.prepare(`
   INSERT OR IGNORE INTO matches (job_id, client, match_reason) VALUES (?, ?, ?)
 `);

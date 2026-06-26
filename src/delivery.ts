@@ -31,6 +31,12 @@ function toSignal(r: Record<string, unknown>) {
     posted_at: r.posted_at ?? null,                 // when the employer posted it (may be null)
     first_seen_at: r.seen_at ?? null,               // when we first ingested it (always set)
     match_reason: r.matchReason,
+    // Full scraped JD — present for org/watchlist + account-check matches (the /org/ path captures the
+    // detail URL). Keyword searches can't be JD-scraped (virtualized list), so they fall back to the
+    // free structured summaries below, which ship for every hiring.cafe job at no extra fetch.
+    description: (raw.description as string) ?? null,
+    requirements_summary: raw.requirements_summary ?? null,
+    role_activities: raw.role_activities ?? null,
     // hiring.cafe enrichment (null for local sources)
     seniority: raw.seniority ?? null,
     years_experience_min: num(raw.yoe),
