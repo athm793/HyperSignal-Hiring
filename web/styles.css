@@ -27,7 +27,11 @@
     flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
   /* view switcher */
-  .viewbar { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+  /* Tabs always own the first row; the setup/meta line + action buttons sit on the row below — so
+     the meta line never jumps up next to the tabs when its text happens to be short. */
+  .viewbar { display: flex; flex-direction: column; align-items: stretch; gap: 14px; margin-bottom: 18px; }
+  .viewbar .seg { align-self: flex-start; max-width: 100%; }
+  .vbrow2 { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
   .seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 4px; gap: 3px; box-shadow: var(--shadow); }
   .seg button { border: none; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600;
     padding: 7px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; transition: all .12s; }
