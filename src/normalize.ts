@@ -78,14 +78,39 @@ export function extractDomain(url: string | null | undefined): string | null {
   } catch { return null; }
 }
 
+// Common non-org leading subdomains. Stripped so an uploaded careers/host URL still resolves to the
+// company's registrable domain — which is how hiring.cafe keys its /org/<domain> pages.
+const STRIP_SUBDOMAINS = new Set([
+  "www", "jobs", "job", "careers", "career", "apply", "applications", "work", "working",
+  "join", "boards", "board", "go", "get", "hire", "hiring", "talent", "recruiting", "recruit", "people", "app",
+]);
+/** Reduce any URL/host input to hiring.cafe's org key: the registrable host, lowercased, with the
+ *  scheme, path/query, port, and common non-org leading subdomains (www, jobs, careers, …) stripped.
+ *  Never reduces below 2 labels, so country-code TLDs survive (`careers.acme.co.uk` → `acme.co.uk`,
+ *  but `go.com` stays `go.com`). hiring.cafe keys orgs by the full registrable domain incl. TLD. */
+export function normalizeOrgDomain(input: string | null | undefined): string {
+  let s = (input ?? "").trim().toLowerCase();
+  if (!s) return "";
+  s = s.replace(/^https?:\/\//, "").replace(/^\/+/, "");      // strip scheme + leading slashes
+  s = s.split(/[/?#]/)[0]!.replace(/:\d+$/, "").trim();       // host only — drop path/query/fragment/port
+  const parts = s.split(".").filter(Boolean);
+  while (parts.length > 2 && STRIP_SUBDOMAINS.has(parts[0]!)) parts.shift();
+  return parts.join(".");
+}
+
 /** Build a normalized RawJob, filling id/state/remote consistently. */
 export function makeJob(input: {
   source: string; externalId: string; title: string;
   company?: string | null; location?: string | null;
   url: string; postedAt?: string | null; remote?: boolean;
-  domain?: string | null; expiresAt?: string | null; status?: "open" | "closed"; raw?: unknown;
+  domain?: string | null; dedupKey?: string | null; expiresAt?: string | null; status?: "open" | "closed"; raw?: unknown;
 }): RawJob {
   const location = input.location ?? null;
+  // Canonical identity of the posting: the source's own collapse key (same role across ATS boards) if
+  // given, else the apply URL (same posting via different sources/scans), else the source-scoped id.
+  const dedupKey = ((input.dedupKey && input.dedupKey.trim())
+    || (input.url && input.url.trim())
+    || `${input.source}:${input.externalId}`).toLowerCase();
   return {
     id: jobId(input.source, input.externalId),
     source: input.source,
@@ -98,6 +123,7 @@ export function makeJob(input: {
     url: input.url,
     postedAt: input.postedAt ?? null,
     domain: input.domain !== undefined ? input.domain : extractDomain(input.url),
+    dedupKey,
     expiresAt: input.expiresAt ?? null,
     status: input.status,
     raw: input.raw ?? null,

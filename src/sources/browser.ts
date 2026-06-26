@@ -22,6 +22,31 @@ async function getBrowser(engine: Engine): Promise<Browser> {
   return browsers[engine]!;
 }
 
+// ── Optional anti-detect engine (experimental A/B) ──
+// Set BROWSER_ENGINE=camoufox to drive Camoufox — a Firefox fork that spoofs fingerprints at the C++
+// level (before any JS runs), which beats Cloudflare/DataDome more reliably than our JS-layer
+// fingerprint-injector. Opt-in, since it pulls a ~100MB browser binary:
+//   npm i camoufox-js && npx camoufox-js fetch
+// camoufox-js is lazy-imported via a variable specifier, so it's only needed when the flag is set
+// (the default Chromium path is untouched and needs nothing new installed). When on, Camoufox does the
+// fingerprinting itself, so we do NOT layer fingerprint-injector on top; geoip makes the timezone/
+// locale/geolocation coherent with the host's real (residential) IP.
+export const USE_CAMOUFOX = (process.env.BROWSER_ENGINE ?? "").toLowerCase() === "camoufox";
+let camoufoxBrowser: Browser | undefined;
+async function getCamoufox(): Promise<Browser> {
+  if (camoufoxBrowser) return camoufoxBrowser;
+  const pkg: string = "camoufox-js"; // `: string` defeats literal narrowing → not statically resolved (optional dep)
+  let mod: { Camoufox: (opts: Record<string, unknown>) => Promise<Browser> };
+  try {
+    mod = (await import(pkg)) as typeof mod;
+  } catch {
+    throw new Error("BROWSER_ENGINE=camoufox but camoufox-js isn't installed. Run: npm i camoufox-js && npx camoufox-js fetch");
+  }
+  camoufoxBrowser = await mod.Camoufox({ headless: true, os: "windows", geoip: true });
+  console.log("[browser] Camoufox anti-detect engine active (BROWSER_ENGINE=camoufox)");
+  return camoufoxBrowser;
+}
+
 // Sequential queue — concurrency 1 so we never run two browser sessions at once.
 let tail: Promise<unknown> = Promise.resolve();
 function enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -52,6 +77,16 @@ export interface PageOpts { engine?: Engine; site?: string; timeoutMs?: number; 
 /** Run `fn` with a fresh fingerprinted page (a new coherent fingerprint per call). NOT queued —
  *  callers that want serialization use withPage; callers managing their own concurrency use this. */
 export async function runPage<T>(opts: PageOpts, fn: (page: Page, ctx: BrowserContext) => Promise<T>): Promise<T> {
+  // Anti-detect engine: Camoufox spoofs at the engine level, so use a plain context (geoip already
+  // made locale/timezone/geo coherent at launch — overriding them here would create a mismatch).
+  if (USE_CAMOUFOX) {
+    const browser = await getCamoufox();
+    const ctx = await browser.newContext();
+    ctx.setDefaultTimeout(opts.timeoutMs ?? 30000);
+    const page = await ctx.newPage();
+    try { return await fn(page, ctx); }
+    finally { await ctx.close().catch(() => {}); }
+  }
   const engine = opts.engine ?? "chromium";
   const browser = await getBrowser(engine);
   const { newInjectedContext } = await import("fingerprint-injector");
@@ -88,4 +123,5 @@ export function looksBlocked(html: string, status?: number): boolean {
 /** Close browsers (call on shutdown; safe to skip in long-running process). */
 export async function closeBrowsers(): Promise<void> {
   for (const b of Object.values(browsers)) await b?.close().catch(() => {});
+  await camoufoxBrowser?.close().catch(() => {});
 }

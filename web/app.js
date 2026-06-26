@@ -1,0 +1,1125 @@
+const $ = (id) => document.getElementById(id);
+// Inline SVG icon set (no emojis anywhere). Lucide-style, currentColor, sized via .ic.
+const SVG = (p) => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const ICONS = {
+  pin: SVG('<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.6"/>'),
+  target: SVG('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/>'),
+  upload: SVG('<path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 9l5-5 5 5"/><path d="M12 4v12"/>'),
+  download: SVG('<path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/>'),
+  stop: SVG('<rect x="6" y="6" width="12" height="12" rx="2"/>'),
+  x: SVG('<path d="M18 6 6 18M6 6l12 12"/>'),
+  back: SVG('<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>'),
+  repeat: SVG('<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>'),
+  spark: SVG('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>'),
+  external: SVG('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
+  chevron: SVG('<path d="m6 9 6 6 6-6"/>'),
+  file: SVG('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
+};
+const icon = (n) => ICONS[n] || "";
+const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
+  kind: "search", view: "clients" };
+// Per-tab kind: Client Monitoring = "search", Account Monitoring = "watchlist".
+const KIND_OF_VIEW = { clients: "search", accounts: "watchlist" };
+
+const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
+const fmtNum = (n) => Number(n).toLocaleString();
+const fmtTime = (s) => s ? new Date(s.replace(" ", "T") + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+function fmtAgo(s) {
+  if (!s) return '<span style="color:var(--faint)">—</span>';
+  const iso = s.includes("T") ? s : s.replace(" ", "T") + "Z";
+  const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (isNaN(mins) || mins < 0) return '<span style="color:var(--faint)">—</span>';
+  const txt = mins < 60 ? (mins <= 1 ? "just now" : mins + "m ago")
+    : mins < 1440 ? Math.floor(mins / 60) + "h ago"
+    : mins < 43200 ? Math.floor(mins / 1440) + "d ago"
+    : Math.floor(mins / 43200) + "mo ago";
+  return `<span style="color:${mins < 2880 ? "var(--good)" : "var(--muted)"}">${txt}</span>`;
+}
+
+let CONFIGS = [];
+
+async function loadConfig() {
+  CONFIGS = await (await fetch("/api/config")).json();
+  // segmented tabs scoped to the active monitoring kind (Client vs Account)
+  const mine = CONFIGS.filter(c => (c.kind || "search") === state.kind);
+  if (state.client && !mine.some(c => c.name === state.client)) state.client = ""; // selected item isn't this kind
+  const allLabel = state.kind === "watchlist" ? "All watchlists" : "All searches";
+  const allCount = mine.reduce((a, c) => a + c.matches, 0);
+  const tabs = [`<button data-c="" class="${state.client === "" ? "active" : ""}">${allLabel} <span class="cnt">${fmtNum(allCount)}</span></button>`]
+    .concat(mine.map(c => `<button data-c="${esc(c.name)}" class="${state.client === c.name ? "active" : ""}">${esc(c.name)} <span class="cnt">${fmtNum(c.matches)}</span></button>`));
+  $("clientTabs").innerHTML = tabs.join("");
+  $("clientTabs").querySelectorAll("button").forEach(b => b.onclick = () => selectClient(b.dataset.c));
+  renderSetup();
+}
+
+function renderSetup() {
+  $("editBtn").disabled = !state.client;
+  $("fetchBtn").disabled = !state.client;
+  if (state.client) refreshFetchStatus();
+  const c = CONFIGS.find(x => x.name === state.client);
+  const mineCount = CONFIGS.filter(x => (x.kind || "search") === state.kind).length;
+  if (!c) {
+    const noun = mineCount === 1
+      ? (state.kind === "watchlist" ? "watchlist" : "search")
+      : (state.kind === "watchlist" ? "watchlists" : "searches");
+    $("setup").innerHTML = `<span><b>${mineCount}</b> ${noun} configured · combined view</span>`;
+    return;
+  }
+  const dpd = c.datePostedDays ? `≤${c.datePostedDays}d` : "any time";
+  if ((c.kind || "search") === "watchlist") { // watchlists are domain-first; show what's relevant locally
+    $("setup").innerHTML = `
+      <span>${icon('target')} <b>${c.orgDomains}</b> domain${c.orgDomains === 1 ? "" : "s"} watched</span>
+      <span><b>${c.keywords}</b> role keyword${c.keywords === 1 ? "" : "s"}</span>
+      <span>${icon('pin')} <b>${esc(c.location || "anywhere")}</b>${c.locationCount > 1 ? ` +${c.locationCount - 1}` : ""}</span>
+      <span>posted: <b>${dpd}</b></span>
+      <span class="wh ${c.hasWebhook ? "on" : "off"}"><span class="d"></span>${c.hasWebhook ? "webhook set" : "dashboard only"}</span>`;
+    return;
+  }
+  const wp = (c.workplaceTypes || []).length ? c.workplaceTypes.join(", ") : "any workplace";
+  const sl = (c.seniorityLevels || []).length ? c.seniorityLevels.join(", ") : "";
+  $("setup").innerHTML = `
+    <span><b>${c.keywords}</b> keyword${c.keywords === 1 ? "" : "s"}</span>
+    <span><b>${c.sourceMode === "corporate_local" ? "Companies + Local" : "Companies"}</b></span>
+    ${sl ? `<span><b>${esc(sl)}</b></span>` : ""}
+    <span>${icon('pin')} <b>${esc(c.location || "anywhere")}</b>${c.locationCount > 1 ? ` +${c.locationCount - 1}` : ""}</span>
+    <span>${esc(wp)}</span>
+    <span>posted: <b>${dpd}</b></span>
+    <span class="wh ${c.hasWebhook ? "on" : "off"}"><span class="d"></span>${c.hasWebhook ? "webhook set" : "dashboard only"}</span>`;
+}
+
+function selectClient(name) {
+  state.client = name; state.offset = 0;
+  localStorage.setItem("se_client", name);
+  $("clientTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.c === name));
+  $("tablePanel").classList.toggle("hide-client", name !== ""); // show Client column only in All view
+  renderSetup(); loadStats(); loadMatches();
+}
+
+// ---- Sidebar feature switch: Client Monitoring (search) / Account Monitoring (watchlist) / Account Checking ----
+function applyKindChrome() {
+  const wl = state.kind === "watchlist";
+  $("monitorTitle").textContent = wl ? "Account Monitoring" : "Client Monitoring";
+  $("monitorSub").textContent = wl
+    ? "Account-first: watch specific company domains for the roles you care about."
+    : "Keyword-first: find everyone hiring for your roles, anywhere.";
+  $("newBtn").textContent = wl ? "+ New watchlist" : "+ New search";
+  $("companiesTitle").textContent = wl ? "Top accounts hiring" : "Top hiring companies";
+  $("tablePanel").classList.toggle("hide-client", state.client !== "");
+}
+function showView(view) {
+  const changing = state.view !== view;
+  state.view = view;
+  document.querySelectorAll(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
+  $("viewMonitor").hidden = (view === "checking");
+  $("viewChecking").hidden = (view !== "checking");
+  if (view === "checking") { acCloseStream(); acShow("list"); acLoadList(); return; }
+  const newKind = KIND_OF_VIEW[view] || "search";
+  if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
+  state.kind = newKind;
+  applyKindChrome();
+  loadConfig(); loadStats(); loadMatches();
+}
+
+async function loadStats() {
+  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "?kind=" + state.kind;
+  const s = await (await fetch("/api/stats" + p)).json();
+  $("stats").innerHTML = [
+    ["Jobs scanned", fmtNum(s.totalJobs)],
+    [state.client ? "Matches (this client)" : "Total matches", fmtNum(s.totalMatches)],
+    ["Open now", fmtNum(s.statusCounts?.open ?? 0)],
+    ["Companies hiring", fmtNum(s.companiesHiring ?? s.topCompanies.length)],
+  ].map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
+
+  const stSel = $("state"), cur = stSel.value;
+  stSel.innerHTML = '<option value="">All states</option>' + s.byState.map(r => `<option value="${r.state}">${r.state} (${r.c})</option>`).join("");
+  stSel.value = cur;
+
+  $("companies").innerHTML = s.topCompanies.length
+    ? s.topCompanies.map(c => {
+        const cl = c.clients ? String(c.clients).split(",") : [];
+        // In the combined ("All") view, tag which search(es) flagged the company (deduped across them).
+        const tag = (!state.client && cl.length) ? ` · ${esc(cl[0])}${cl.length > 1 ? ` +${cl.length - 1}` : ''}` : '';
+        return `<div class="vrow"><span class="co">${esc(c.company)}${c.has_repeat ? `<span class="badge" title="re-posted role">${icon('repeat')} repeat</span>` : ''}</span><span class="n">${c.open_roles} roles${tag}</span></div>`;
+      }).join("")
+    : '<div class="vempty">No company has ≥2 matched roles in this view yet.</div>';
+}
+
+function filterParams() {
+  const p = new URLSearchParams();
+  if (state.client) p.set("client", state.client);
+  else p.set("kind", state.kind); // scope the "All" view to the active tab's kind
+  if ($("state").value) p.set("state", $("state").value);
+  if ($("status").value) p.set("status", $("status").value);
+  if ($("q").value) p.set("q", $("q").value);
+  if ($("since").value) p.set("postedWithinDays", $("since").value);
+  if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
+  return p;
+}
+
+async function loadMatches() {
+  const p = filterParams();
+  p.set("limit", state.limit); p.set("offset", state.offset);
+  const data = await (await fetch("/api/matches?" + p)).json();
+  state.total = data.total;
+  $("empty").style.display = data.items.length ? "none" : "block";
+  $("rows").innerHTML = data.items.map((r, i) => `
+    <tr style="--i:${i}">
+      <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
+      <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
+      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
+      <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
+      <td>${r.state ? `<span class="chip state">${r.state}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
+      <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
+      <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
+      <td style="color:var(--faint);white-space:nowrap">${fmtAgo(r.matchedAt)}</td>
+      <td class="reason">${esc(r.matchReason)}</td>
+    </tr>`).join("");
+  renderPager();
+  refreshOldSummary();
+}
+
+// ---- Reversible "Hide old jobs" — scoped to the current tab (All clients = every search) ----
+let oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 };
+async function refreshOldSummary() {
+  try {
+    const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
+    oldSummary = await (await fetch("/api/jobs/old-summary" + p)).json();
+  } catch { oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 }; }
+  const hideBtn = $("hideOldBtn"), restoreBtn = $("restoreBtn");
+  hideBtn.style.display = oldSummary.oldCount > 0 ? "inline" : "none";
+  hideBtn.textContent = `Hide ${fmtNum(oldSummary.oldCount)} old`;
+  restoreBtn.style.display = oldSummary.hiddenCount > 0 ? "inline" : "none";
+  restoreBtn.textContent = `Restore ${fmtNum(oldSummary.hiddenCount)} hidden`;
+}
+const scopeLabel = () => state.client ? `"${state.client}"` : `ALL ${CONFIGS.length} searches`;
+$("hideOldBtn").onclick = async () => {
+  if (!oldSummary.oldCount) return;
+  const note = state.client ? "Other searches keep these jobs." : "This affects every search.";
+  if (!confirm(`Hide ${oldSummary.oldCount.toLocaleString()} job(s) older than ${oldSummary.days} days from ${scopeLabel()}?\n\nThey stay in the database — you can Restore them anytime. ${note}`)) return;
+  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
+  await fetch("/api/jobs/hide-old" + p, { method: "POST" });
+  loadConfig(); loadStats(); loadMatches();
+};
+$("restoreBtn").onclick = async () => {
+  if (!oldSummary.hiddenCount) return;
+  if (!confirm(`Restore ${oldSummary.hiddenCount.toLocaleString()} hidden job(s) to ${scopeLabel()}?`)) return;
+  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
+  await fetch("/api/jobs/restore" + p, { method: "POST" });
+  loadConfig(); loadStats(); loadMatches();
+};
+$("verifyBtn").onclick = async () => {
+  const scope = state.client ? `"${state.client}"` : "ALL searches";
+  if (!confirm(`Re-check the OPEN postings in ${scope} by visiting their URLs, and mark any that are gone (404) as Closed?\n\nOne request per job (up to 400 at a time), so it can take a moment. Bot-walled pages are left Open to avoid false closes.`)) return;
+  const btn = $("verifyBtn"), orig = btn.textContent;
+  btn.textContent = "Verifying…"; btn.disabled = true;
+  try {
+    const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
+    const r = await (await fetch("/api/jobs/verify" + p, { method: "POST" })).json();
+    alert(`Checked ${r.checked} open posting(s); closed ${r.closed} that were gone.`);
+    loadStats(); loadMatches();
+  } catch (e) { alert("Verify failed: " + e.message); }
+  finally { btn.textContent = orig; btn.disabled = false; }
+};
+$("dedupeBtn").onclick = async () => {
+  if (!confirm("Merge duplicate postings into one?\n\nThis finds rows that are the same real job (the same role listed more than once) and keeps a single row per posting. Your matches are preserved — they're moved onto the kept row. Applies across every search & watchlist.")) return;
+  const btn = $("dedupeBtn"), orig = btn.textContent;
+  btn.textContent = "Removing…"; btn.disabled = true;
+  try {
+    const r = await (await fetch("/api/jobs/dedupe", { method: "POST" })).json();
+    alert(r.removed ? `Removed ${fmtNum(r.removed)} duplicate posting(s) across ${fmtNum(r.groups)} group(s).` : "No duplicate postings found.");
+    loadStats(); loadMatches();
+  } catch (e) { alert("Dedupe failed: " + e.message); }
+  finally { btn.textContent = orig; btn.disabled = false; }
+};
+
+function renderPager() {
+  const start = state.total ? state.offset + 1 : 0;
+  const end = Math.min(state.offset + state.limit, state.total);
+  const pages = Math.max(1, Math.ceil(state.total / state.limit));
+  // A specific tab shows (job,client) matches; the combined "All" view groups to one row per job,
+  // so call those "postings" — avoids reading as a different number than the "Total matches" stat.
+  $("resultMeta").textContent = state.client
+    ? `${fmtNum(state.total)} match${state.total === 1 ? "" : "es"}`
+    : `${fmtNum(state.total)} posting${state.total === 1 ? "" : "s"}`;
+  $("pageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(state.total)}`;
+  $("pageNum").textContent = `Page ${Math.floor(state.offset / state.limit) + 1} of ${pages}`;
+  $("prev").disabled = state.offset === 0;
+  $("next").disabled = end >= state.total;
+}
+
+function resetAndLoad() { state.offset = 0; loadMatches(); }
+for (const id of ["state", "since", "status"]) $(id).onchange = resetAndLoad;
+$("pageSize").onchange = () => { state.limit = Number($("pageSize").value); resetAndLoad(); };
+const scrollResultsTop = () => $("tblScroll")?.scrollTo({ top: 0, behavior: "smooth" });
+$("prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); loadMatches(); scrollResultsTop(); };
+$("next").onclick = () => { state.offset += state.limit; loadMatches(); scrollResultsTop(); };
+let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(resetAndLoad, 250); };
+
+// ---- multi-select dropdowns (sources + remote) ----
+const REMOTE_OPTS = [["remote", "Remote"], ["onsite", "On-site"]];
+
+function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
+  const panel = $(panelId), btn = $(btnId);
+  panel.innerHTML = opts.map(([v, l]) => `<label class="ms-opt"><input type="checkbox" value="${v}" ${sel.includes(v) ? "checked" : ""}/> ${l}</label>`).join("")
+    + `<div class="ms-foot"><a data-act="all">Select all</a><a data-act="none">Clear</a></div>`;
+  const sync = () => {
+    sel.length = 0;
+    panel.querySelectorAll('input:checked').forEach((c) => sel.push(c.value));
+    btn.innerHTML = `${label}${sel.length ? ` <span class="badge">${sel.length}</span>` : ""} <span class="caret">${icon('chevron')}</span>`;
+    onChange();
+  };
+  panel.onclick = (e) => e.stopPropagation(); // keep dropdown open while checking boxes
+  panel.querySelectorAll('input').forEach((c) => c.onchange = sync);
+  panel.querySelectorAll('.ms-foot a').forEach((a) => a.onclick = (e) => {
+    e.stopPropagation();
+    panel.querySelectorAll('input').forEach((c) => c.checked = a.dataset.act === "all");
+    sync();
+  });
+  btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
+}
+document.addEventListener('click', () => document.querySelectorAll('.ms-panel').forEach((p) => p.classList.remove('open')));
+buildMultiselect("msRemotePanel", "msRemoteBtn", REMOTE_OPTS, state.remoteSel, "Remote", () => { $("msRemoteBtn").innerHTML = `Remote: ${state.remoteSel.length === 1 ? (state.remoteSel[0] === "remote" ? "remote" : "on-site") : "any"} <span class="caret">${icon('chevron')}</span>`; resetAndLoad(); });
+
+// ================= Shared hiring.cafe filter panel (dashboard editor + account check) =================
+// Option vocabularies match hiring.cafe exactly (see docs/hiringcafe-contract.md).
+const HCO = {
+  workplaceTypes: ["Remote", "Hybrid", "Onsite", "Field"],
+  commitmentTypes: ["Full Time", "Part Time", "Contract", "Internship", "Temporary", "Seasonal", "Volunteer"],
+  seniorityLevels: ["No Prior Experience Required", "Entry Level", "Mid Level", "Senior Level"],
+  roleTypes: ["Individual Contributor", "People Manager"],
+  securityClearances: ["None", "Confidential", "Secret", "Top Secret", "Top Secret/SCI", "Public Trust", "Interim Clearances", "Other"],
+  organizationTypes: ["private", "public", "non-profit", "government", "cooperative / mutual"],
+  fundingStages: ["angel", "pre-seed", "seed", "series a", "series b", "series c", "series d", "series e", "series f", "series g", "series h", "series i", "crowdfunding", "private equity", "convertible note", "debt financing", "secondary market", "grant", "corporate round", "initial coin offering (ico)", "post-ipo equity", "post-ipo debt", "post-ipo secondary", "non-equity assistance", "funding round"],
+  salaryFrequency: ["Hourly", "Daily", "Weekly", "Bi-Weekly", "Monthly", "Yearly"],
+  companySizes: [[1, 10], [11, 50], [51, 200], [201, 500], [501, 1000], [1001, 2000], [2001, 5000], [5001, 10000], [10001, null]],
+  sortBy: [["default", "Relevance"], ["date", "Most recent"], ["date_asc", "Oldest"], ["compensation_desc", "Highest salary"], ["compensation_asc", "Lowest salary"], ["experience_asc", "Least experience"], ["experience_desc", "Most experience"]],
+  departments: ["Software Development", "Information Technology", "Engineering", "Data and Analytics", "Product Management", "Design", "Quality Assurance", "Project and Program Management", "Business Operations", "Legal and Compliance", "Finance and Accounting", "Human Resources", "Administrative & Clerical Support", "Sales", "Marketing", "Communications and Public Affairs", "Business Development", "Healthcare Services - Advanced Practice", "Healthcare Services - Allied Health", "Healthcare Services - Nursing", "Healthcare Services - Pharmacy", "Healthcare Services - Veterinary", "Customer Service", "Social Services", "Skilled Trades - Construction", "Skilled Trades - Mechanical and Electrical", "Skilled Trades - Manufacturing and Industrial", "Skilled Trades - Maintenance and Repair", "Skilled Trades - General Labor", "Transportation Services", "Supply Chain / Logistics / Procurement", "Environment, Health, and Safety", "Research and Development (R&D)", "Education services", "Food and Beverage Services", "Protective Services", "Custodial Services"],
+  currencies: ["USD", "EUR", "GBP", "CAD", "AUD", "INR", "SGD", "BRL", "MXN"],
+};
+const HC_LABELS = { workplaceTypes: "Workplace", commitmentTypes: "Job type", seniorityLevels: "Experience", roleTypes: "Role", departments: "Department", companySizeRanges: "Company size", organizationTypes: "Org type", fundingStages: "Funding", securityClearances: "Clearance" };
+const HC_MS_FIELDS = ["workplaceTypes", "commitmentTypes", "seniorityLevels", "roleTypes", "departments", "companySizeRanges", "organizationTypes", "fundingStages", "securityClearances"];
+const titleCase = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
+const sizeLabel = ([a, b]) => b == null ? `${a.toLocaleString()}+` : `${a.toLocaleString()}–${b.toLocaleString()}`;
+const sizeKey = ([a, b]) => `${a}-${b == null ? "" : b}`;
+const hcState = {}; // prefix -> { mode, locations:[], <field>:[] }
+
+function hcMsOpts(field) {
+  if (field === "companySizeRanges") return HCO.companySizes.map((s) => [sizeKey(s), sizeLabel(s)]);
+  if (field === "fundingStages" || field === "organizationTypes") return HCO[field].map((v) => [v, titleCase(v)]);
+  return HCO[field].map((v) => [v, v]);
+}
+function refreshMsBtn(p, f) {
+  const n = hcState[p][f].length;
+  $(`${p}_${f}_btn`).innerHTML = `${HC_LABELS[f]}${n ? ` <span class="badge">${n}</span>` : ""} <span class="caret">${icon('chevron')}</span>`;
+}
+function renderLocChips(p) {
+  const box = $(p + "_locChips");
+  box.innerHTML = hcState[p].locations.map((pl, i) => `<span class="hc-chip"><b>${esc(pl.formatted_address || "")}</b><button type="button" data-i="${i}" title="Remove">×</button></span>`).join("");
+  box.querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].locations.splice(Number(b.dataset.i), 1); renderLocChips(p); });
+}
+function wireLocationAc(p) {
+  const inp = $(p + "_locInput"), menu = $(p + "_locMenu"); let t, items = [];
+  inp.oninput = () => {
+    clearTimeout(t); const q = inp.value.trim();
+    if (q.length < 2) { menu.classList.remove("open"); return; }
+    t = setTimeout(async () => {
+      try {
+        const d = await (await fetch("/api/location-autocomplete?q=" + encodeURIComponent(q))).json();
+        items = d.items || [];
+        menu.innerHTML = items.length ? items.map((it, i) => `<div class="hc-ac-item" data-i="${i}">${esc(it.label)}</div>`).join("") : `<div class="hc-ac-item" style="color:var(--faint)">No matches</div>`;
+        menu.classList.add("open");
+        menu.querySelectorAll(".hc-ac-item[data-i]").forEach((el) => el.onclick = () => {
+          const it = items[Number(el.dataset.i)];
+          if (it?.place) { hcState[p].locations.push(it.place); renderLocChips(p); }
+          inp.value = ""; menu.classList.remove("open");
+        });
+      } catch { menu.classList.remove("open"); }
+    }, 220);
+  };
+  inp.onblur = () => setTimeout(() => menu.classList.remove("open"), 200);
+}
+function renderHcFilters(p, opts = {}) {
+  hcState[p] = { mode: "corporate", locations: [], workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], roleTypes: [], fundingStages: [], securityClearances: [], organizationTypes: [], companySizeRanges: [] };
+  const showCoverage = opts.coverage !== false; // hidden for domain-only panels (account check has no local tier)
+  const ms = (field) => `<div class="field hc-ms"><label class="hc-lab">${HC_LABELS[field]}</label><div class="ms"><button type="button" class="pill ms-btn" id="${p}_${field}_btn">${HC_LABELS[field]} <span class="caret">${icon('chevron')}</span></button><div class="ms-panel" id="${p}_${field}_panel"></div></div></div>`;
+  $(p + "Filters").innerHTML = `
+    ${showCoverage ? `<div class="hc-sec">Coverage</div>
+    <div class="hc-mode" id="${p}_mode">
+      <button type="button" data-v="corporate" class="active">Companies</button>
+      <button type="button" data-v="corporate_local">+ Local businesses</button>
+    </div>
+    <div class="hc-note"><b>Companies</b> covers employers of every size with the full filter set below. <b>+ Local businesses</b> also surfaces small and local businesses (matched on keyword + location only).</div>` : ""}
+    <div class="hc-sec">Location</div>
+    <div class="field hc-ac">
+      <input type="text" id="${p}_locInput" placeholder="Type a city, state, or country…" autocomplete="off" />
+      <div class="hc-ac-menu" id="${p}_locMenu"></div>
+      <div class="hc-chips" id="${p}_locChips"></div>
+    </div>
+    <div class="hc-sec">Role &amp; workplace</div>
+    <div class="hc-grid">
+      ${ms("workplaceTypes")}${ms("commitmentTypes")}${ms("seniorityLevels")}${ms("roleTypes")}${ms("departments")}
+      <div class="field"><label class="hc-lab">Posted within</label><select id="${p}_date"><option value="0">Any time</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div>
+    </div>
+    <div class="hc-grid">
+      <div class="field"><label class="hc-lab">Min years experience</label><input type="number" id="${p}_yoeMin" min="0" max="20" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Max years experience</label><input type="number" id="${p}_yoeMax" min="0" max="20" placeholder="any" /></div>
+    </div>
+    <div class="hc-sec">Compensation</div>
+    <div class="hc-grid">
+      <div class="field"><label class="hc-lab">Min salary</label><input type="number" id="${p}_salMin" min="0" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Max salary</label><input type="number" id="${p}_salMax" min="0" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Currency</label><select id="${p}_cur">${HCO.currencies.map((c) => `<option>${c}</option>`).join("")}</select></div>
+      <div class="field"><label class="hc-lab">Pay period</label><select id="${p}_freq">${HCO.salaryFrequency.map((f) => `<option ${f === "Yearly" ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+    </div>
+    <label class="check" style="margin-top:6px"><input type="checkbox" id="${p}_transparent" /> Only jobs with a published salary</label>
+    <div class="hc-sec">Company</div>
+    <div class="hc-grid">
+      ${ms("companySizeRanges")}${ms("organizationTypes")}${ms("fundingStages")}${ms("securityClearances")}
+      <div class="field"><label class="hc-lab">Founded after</label><input type="number" id="${p}_yrMin" min="1800" max="2030" placeholder="any" /></div>
+      <div class="field"><label class="hc-lab">Founded before</label><input type="number" id="${p}_yrMax" min="1800" max="2030" placeholder="any" /></div>
+    </div>
+    <div class="hc-sec">Sort</div>
+    <div class="field"><label class="hc-lab">Order results by</label><select id="${p}_sort">${HCO.sortBy.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
+  `;
+  if (showCoverage) $(p + "_mode").querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].mode = b.dataset.v; $(p + "_mode").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b)); });
+  for (const f of HC_MS_FIELDS) { buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), hcState[p][f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
+  wireLocationAc(p);
+}
+function collectHcFilters(p) {
+  const st = hcState[p];
+  const num = (id) => { const v = $(p + "_" + id).value.trim(); return v === "" ? null : Number(v); };
+  const sizes = st.companySizeRanges.map((k) => { const [a, b] = k.split("-"); return [Number(a), b === "" ? null : Number(b)]; });
+  return {
+    sourceMode: st.mode, locations: st.locations.slice(),
+    workplaceTypes: st.workplaceTypes.slice(), commitmentTypes: st.commitmentTypes.slice(),
+    seniorityLevels: st.seniorityLevels.slice(), departments: st.departments.slice(),
+    roleTypes: st.roleTypes.slice(), organizationTypes: st.organizationTypes.slice(),
+    fundingStages: st.fundingStages.slice(), securityClearances: st.securityClearances.slice(),
+    companySizeRanges: sizes,
+    yoeMin: num("yoeMin"), yoeMax: num("yoeMax"),
+    salaryMin: num("salMin"), salaryMax: num("salMax"),
+    salaryCurrency: $(p + "_cur").value, salaryFrequency: $(p + "_freq").value,
+    onlyTransparentSalary: $(p + "_transparent").checked,
+    minYearFounded: num("yrMin"), maxYearFounded: num("yrMax"),
+    datePostedDays: Number($(p + "_date").value) || 0,
+    sortBy: $(p + "_sort").value,
+  };
+}
+function fillHcFilters(p, s) {
+  s = s || {}; const st = hcState[p];
+  st.mode = s.sourceMode || "corporate";
+  const modeEl = $(p + "_mode"); // absent on domain-only panels (coverage hidden)
+  if (modeEl) modeEl.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.v === st.mode));
+  st.locations = Array.isArray(s.locations) ? s.locations.slice() : []; renderLocChips(p);
+  const arrs = { workplaceTypes: s.workplaceTypes, commitmentTypes: s.commitmentTypes, seniorityLevels: s.seniorityLevels, departments: s.departments, roleTypes: s.roleTypes, organizationTypes: s.organizationTypes, fundingStages: s.fundingStages, securityClearances: s.securityClearances };
+  for (const [f, arr] of Object.entries(arrs)) { st[f] = (arr || []).slice(); buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), st[f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
+  st.companySizeRanges = (s.companySizeRanges || []).map((t) => `${t[0]}-${t[1] == null ? "" : t[1]}`);
+  buildMultiselect(`${p}_companySizeRanges_panel`, `${p}_companySizeRanges_btn`, hcMsOpts("companySizeRanges"), st.companySizeRanges, "Company size", () => refreshMsBtn(p, "companySizeRanges")); refreshMsBtn(p, "companySizeRanges");
+  const setv = (id, v) => { $(p + "_" + id).value = v == null ? "" : v; };
+  setv("yoeMin", s.yoeMin); setv("yoeMax", s.yoeMax); setv("salMin", s.salaryMin); setv("salMax", s.salaryMax);
+  $(p + "_cur").value = s.salaryCurrency || "USD"; $(p + "_freq").value = s.salaryFrequency || "Yearly";
+  $(p + "_transparent").checked = !!s.onlyTransparentSalary;
+  setv("yrMin", s.minYearFounded); setv("yrMax", s.maxYearFounded);
+  $(p + "_date").value = String(s.datePostedDays || 0); $(p + "_sort").value = s.sortBy || "default";
+}
+renderHcFilters("f");
+renderHcFilters("ac", { coverage: false }); // account check is domain-only — no corporate/local toggle
+
+// ---- Fetch New Jobs (live SSE progress + cooldown) ----
+let cooldownTimer = null;
+async function refreshFetchStatus() {
+  if (!state.client) return;
+  try {
+    const s = await (await fetch(`/api/clients/${encodeURIComponent(state.client)}/fetch-status`)).json();
+    paintFetchBtn(s.inProgress, s.cooldownMs);
+  } catch {}
+}
+function paintFetchBtn(running, cooldownMs) {
+  const btn = $("fetchBtn");
+  clearInterval(cooldownTimer);
+  if (running) { btn.disabled = true; btn.textContent = "Fetching…"; return; }
+  btn.disabled = !state.client;
+  if (cooldownMs > 0) {
+    const tick = () => {
+      const left = Math.max(0, cooldownMs - (Date.now() - start));
+      const s = Math.ceil(left / 1000);
+      btn.textContent = `Fetch (${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")})`;
+      if (left <= 0) { clearInterval(cooldownTimer); btn.textContent = "Fetch New Jobs"; }
+    };
+    const start = Date.now();
+    tick(); cooldownTimer = setInterval(tick, 1000);
+  } else btn.textContent = "Fetch New Jobs";
+}
+function startFetch(override) {
+  const client = state.client;
+  if (!client) return;
+  $("fetchwrap").classList.add("show");
+  $("fpStatus").textContent = "Starting…"; $("fpNums").textContent = ""; $("fpBar").style.width = "0%"; $("fpLog").innerHTML = "";
+  $("fetchBtn").disabled = true; $("fetchBtn").textContent = "Fetching…";
+  let total = 0, done = 0;
+  const es = new EventSource(`/api/clients/${encodeURIComponent(client)}/fetch-stream${override ? "?override=1" : ""}`);
+  const log = (msg, cls) => { const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = msg; $("fpLog").prepend(d); };
+  es.addEventListener("start", (e) => { total = JSON.parse(e.data).total; $("fpNums").textContent = `0 / ${total}`; });
+  es.addEventListener("progress", (e) => {
+    const p = JSON.parse(e.data);
+    if (p.phase === "start") $("fpStatus").textContent = `Fetching ${p.source}…`;
+    else {
+      done = p.index + 1;
+      $("fpBar").style.width = `${Math.round((done / total) * 100)}%`;
+      $("fpNums").textContent = `${done} / ${total}`;
+      if (p.error && p.error !== "disabled") log(`${p.source}: ${p.error}`, "err");
+      else log(`${p.source}: ${p.fetched} fetched, ${p.fresh} new, ${p.matched} matched`, "ok");
+    }
+  });
+  es.addEventListener("cooldown", (e) => {
+    es.close();
+    const sec = Math.ceil(JSON.parse(e.data).remainingMs / 1000);
+    $("fetchwrap").classList.remove("show");
+    if (confirm(`This client was fetched recently (cooldown ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} left).\n\nFetching again now uses browser sessions and may trip rate limits. Fetch anyway?`)) startFetch(true);
+    else refreshFetchStatus();
+  });
+  es.addEventListener("done", (e) => {
+    es.close();
+    const d = JSON.parse(e.data);
+    $("fpBar").style.width = "100%";
+    $("fpStatus").textContent = `Done — ${d.fresh} new jobs, ${d.matched} matched`;
+    loadConfig(); loadStats(); loadMatches();
+    paintFetchBtn(false, d.cooldownMs);
+    setTimeout(() => $("fetchwrap").classList.remove("show"), 4000);
+  });
+  es.addEventListener("error", (e) => {
+    es.close();
+    const msg = e.data ? (JSON.parse(e.data).message || "fetch failed") : "connection lost";
+    $("fpStatus").textContent = "Error: " + msg;
+    paintFetchBtn(false, 0);
+  });
+}
+$("fetchBtn").onclick = () => startFetch(false);
+
+// ---- Client editor (slide-over) ----
+let editingName = null, editingConfig = null;
+const NEW_DEFAULT = {
+  name: "", active: true,
+  search: { keywords: [], exclude: [], excludeCompanies: [], sourceMode: "corporate", locations: [],
+    workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], datePostedDays: 0, searchDepth: "deep", sortBy: "default" },
+  delivery: { webhook_url: "", mode: "realtime" }
+};
+const lines = (id) => $(id).value.split(/\n+/).map(s => s.trim()).filter(Boolean);
+const showMsg = (text, isErr) => { const m = $("drawerMsg"); m.textContent = text; m.className = "msg " + (isErr ? "err" : "ok"); };
+
+function fillForm(c) {
+  const s = c.search || {};
+  $("fName").value = c.name || "";
+  $("fActive").checked = c.active !== false;
+  $("fKeywords").value = (s.keywords || []).join("\n");
+  $("fExclude").value = (s.exclude || []).join("\n");
+  $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
+  $("fOrgDomains").value = (s.orgDomains || []).join("\n");
+  $("fWebhook").value = c.delivery?.webhook_url || "";
+  fillHcFilters("f", s);
+}
+
+function collectForm() {
+  return {
+    name: $("fName").value.trim(), active: $("fActive").checked,
+    search: {
+      keywords: lines("fKeywords"), exclude: lines("fExclude"),
+      excludeCompanies: lines("fExcludeCompanies"),
+      orgDomains: lines("fOrgDomains"),
+      searchDepth: "deep",
+      ...collectHcFilters("f"),
+    },
+    delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
+  };
+}
+
+async function openEditor(name) {
+  editingName = name; editingConfig = null;
+  $("drawerTitle").textContent = name ? "Edit search · " + name : "New search";
+  $("deleteBtn").style.display = name ? "inline-flex" : "none";
+  const cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT);
+  editingConfig = cfg; fillForm(cfg); showMsg("", false);
+  $("drawerBg").classList.add("open"); $("drawer").classList.add("open");
+}
+const closeEditor = () => { $("drawerBg").classList.remove("open"); $("drawer").classList.remove("open"); };
+
+async function saveClient() {
+  let cfg; try { cfg = collectForm(); } catch (e) { return showMsg(e.message, true); }
+  if (!cfg.name) return showMsg("Name is required", true);
+  showMsg("Saving…", false);
+  const editing = !!editingName;
+  const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(editingName) : "/api/clients", {
+    method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg)
+  });
+  const data = await res.json();
+  if (!res.ok) return showMsg(data.error || "Save failed", true);
+  showMsg("Saved ✓", false);
+  await loadConfig();
+  if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
+  setTimeout(closeEditor, 450);
+}
+
+async function deleteClient() {
+  if (!editingName) return;
+  if (!confirm(`Delete client "${editingName}"? This removes its matches.`)) return;
+  await fetch("/api/clients/" + encodeURIComponent(editingName), { method: "DELETE" });
+  if (state.client === editingName) { state.client = ""; localStorage.setItem("se_client", ""); }
+  closeEditor(); await loadConfig();
+  $("tablePanel").classList.toggle("hide-client", state.client !== "");
+  loadStats(); loadMatches();
+}
+
+async function testWebhook() {
+  const url = $("fWebhook").value.trim();
+  if (!url) return showMsg("Enter a webhook URL first", true);
+  showMsg("Sending test…", false);
+  try {
+    const res = await fetch("/api/test-webhook", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, client: $("fName").value || "test" }) });
+    const data = await res.json();
+    if (res.ok && data.ok) showMsg(`Test delivered (HTTP ${data.status})`, false);
+    else showMsg("Test failed: " + (data.error || ("HTTP " + data.status)), true);
+  } catch (e) { showMsg("Test failed: " + e.message, true); }
+}
+
+$("newBtn").onclick = () => state.kind === "watchlist" ? openWatchlist(null) : openEditor(null);
+$("editBtn").onclick = () => { if (state.client) { state.kind === "watchlist" ? openWatchlist(state.client) : openEditor(state.client); } };
+$("drawerClose").onclick = closeEditor; $("cancelBtn").onclick = closeEditor; $("drawerBg").onclick = closeEditor;
+$("saveBtn").onclick = saveClient; $("deleteBtn").onclick = deleteClient; $("testWebhook").onclick = testWebhook;
+
+// ---- Account Monitoring: watchlist editor (domains + role filter + cadence + webhook) ----
+let wlEditing = null;
+const wlMsg = (t, err) => { const m = $("wlMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
+// Mirror of src/normalize.ts normalizeOrgDomain — reduce any URL/host to its bare registrable domain
+// (strip scheme/path/port + common job/careers subdomains), never below 2 labels (ccTLD-safe).
+const DOMAIN_STRIP = new Set(["www","jobs","job","careers","career","apply","applications","work","working","join","boards","board","go","get","hire","hiring","talent","recruiting","recruit","people","app"]);
+function normDomain(input) {
+  let s = (input || "").trim().toLowerCase();
+  if (!s) return "";
+  s = s.replace(/^https?:\/\//, "").replace(/^\/+/, "");
+  s = s.split(/[/?#]/)[0].replace(/:\d+$/, "").trim();
+  const parts = s.split(".").filter(Boolean);
+  while (parts.length > 2 && DOMAIN_STRIP.has(parts[0])) parts.shift();
+  return parts.join(".");
+}
+const wlSplitDomains = (text) => [...new Set((text || "").split(/[\s,;]+/).map(normDomain).filter(Boolean))];
+function wlUpdateCount() {
+  const n = wlSplitDomains($("wlDomains").value).length;
+  $("wlCount").textContent = n ? `${n} domain${n === 1 ? "" : "s"} to watch` : "No domains yet";
+}
+$("wlDomains").oninput = wlUpdateCount;
+$("wlDrop").onclick = () => $("wlFile").click();
+$("wlFile").onchange = async () => {
+  const f = $("wlFile").files[0]; if (!f) return;
+  const rows = acParseCSV(await f.text());
+  if (!rows.length) return;
+  const ncol = Math.max(...rows.map(r => r.length));
+  // Prefer a header named domain/website/url/site; else the column whose cells most look like domains.
+  const head = rows[0].map(c => /domain|website|\burl\b|site/i.test(c || ""));
+  let col = head.findIndex(Boolean);
+  const looksHeader = col >= 0;
+  if (col < 0) {
+    let best = 0, bestScore = -1;
+    for (let i = 0; i < ncol; i++) {
+      const score = rows.reduce((a, r) => a + (/^[^@\s]+\.[a-z]{2,}/i.test((r[i] || "").trim()) ? 1 : 0), 0);
+      if (score > bestScore) { bestScore = score; best = i; }
+    }
+    col = best;
+  }
+  const cells = (looksHeader ? rows.slice(1) : rows).map(r => r[col] || "");
+  const domains = wlSplitDomains(cells.join("\n"));
+  $("wlDomains").value = domains.join("\n");
+  $("wlDrop").innerHTML = `${icon('file')} <b>${esc(f.name)}</b> — ${domains.length} domain${domains.length === 1 ? "" : "s"} · click to replace`;
+  wlUpdateCount();
+};
+async function openWatchlist(name) {
+  wlEditing = name;
+  $("wlTitle").textContent = name ? "Edit watchlist · " + name : "New watchlist";
+  $("wlDelete").style.display = name ? "inline-flex" : "none";
+  $("wlMsg").textContent = "";
+  $("wlDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span>';
+  if (name) {
+    const c = await (await fetch("/api/clients/" + encodeURIComponent(name))).json();
+    const s = c.search || {};
+    $("wlName").value = c.name || "";
+    $("wlActive").checked = c.active !== false;
+    $("wlDomains").value = (s.orgDomains || []).join("\n");
+    $("wlKeywords").value = (s.keywords || []).join("\n");
+    $("wlExclude").value = (s.exclude || []).join("\n");
+    $("wlSince").value = String(s.datePostedDays || 0);
+    $("wlCadence").value = c.refreshCron || "0 */6 * * *";
+    $("wlWebhook").value = c.delivery?.webhook_url || "";
+  } else {
+    $("wlName").value = ""; $("wlDomains").value = ""; $("wlKeywords").value = ""; $("wlExclude").value = "";
+    $("wlSince").value = "0"; $("wlCadence").value = "0 */6 * * *"; $("wlWebhook").value = ""; $("wlActive").checked = true;
+  }
+  wlUpdateCount();
+  $("wlBg").classList.add("open"); $("wlDrawer").classList.add("open");
+}
+const closeWatchlist = () => { $("wlBg").classList.remove("open"); $("wlDrawer").classList.remove("open"); };
+function collectWatchlist() {
+  return {
+    name: $("wlName").value.trim(), active: $("wlActive").checked, kind: "watchlist",
+    search: {
+      keywords: lines("wlKeywords"), exclude: lines("wlExclude"),
+      orgDomains: wlSplitDomains($("wlDomains").value),
+      datePostedDays: Number($("wlSince").value) || 0, searchDepth: "deep",
+    },
+    refreshCron: $("wlCadence").value,
+    delivery: { webhook_url: $("wlWebhook").value.trim(), mode: "realtime" },
+  };
+}
+async function saveWatchlist() {
+  const cfg = collectWatchlist();
+  if (!cfg.name) return wlMsg("Name is required", true);
+  if (!cfg.search.orgDomains.length) return wlMsg("Add at least one domain to watch", true);
+  wlMsg("Saving…", false);
+  const editing = !!wlEditing;
+  const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(wlEditing) : "/api/clients", {
+    method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
+  const data = await res.json();
+  if (!res.ok) return wlMsg(data.error || "Save failed", true);
+  wlMsg("Saved ✓", false);
+  await loadConfig();
+  if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
+  setTimeout(closeWatchlist, 450);
+}
+async function deleteWatchlist() {
+  if (!wlEditing) return;
+  if (!confirm(`Delete watchlist "${wlEditing}"? This removes its matches.`)) return;
+  await fetch("/api/clients/" + encodeURIComponent(wlEditing), { method: "DELETE" });
+  if (state.client === wlEditing) { state.client = ""; localStorage.setItem("se_client", ""); }
+  closeWatchlist(); await loadConfig(); loadStats(); loadMatches();
+}
+$("wlCloseX").onclick = closeWatchlist; $("wlCancel").onclick = closeWatchlist; $("wlBg").onclick = closeWatchlist;
+$("wlSave").onclick = saveWatchlist; $("wlDelete").onclick = deleteWatchlist;
+$("wlTest").onclick = async () => {
+  const url = $("wlWebhook").value.trim();
+  if (!url) return wlMsg("Enter a webhook URL first", true);
+  wlMsg("Sending test…", false);
+  try {
+    const res = await fetch("/api/test-webhook", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, client: $("wlName").value || "watchlist" }) });
+    const d = await res.json();
+    (res.ok && d.ok) ? wlMsg(`Test delivered (HTTP ${d.status})`, false) : wlMsg("Test failed: " + (d.error || ("HTTP " + d.status)), true);
+  } catch (e) { wlMsg("Test failed: " + e.message, true); }
+};
+
+// ---- Help banner (first-run guide; dismissible + reopenable) ----
+const HELP_KEY = "se_help_dismissed";
+if (!localStorage.getItem(HELP_KEY)) $("helpBanner").classList.remove("hidden");
+$("helpClose").onclick = () => { $("helpBanner").classList.add("hidden"); localStorage.setItem(HELP_KEY, "1"); };
+$("helpBtn").onclick = () => $("helpBanner").classList.toggle("hidden");
+
+// ---- Settings drawer (job retention + webhook batching) ----
+const RET_GUIDE = {
+  off: "<b>Keep all</b> — every job stays and shows on the dashboard, no matter how old.",
+  hide: "<b>Hide it</b> — old jobs drop off the dashboard but stay in the database, so webhooks and history are untouched. Fully reversible.",
+  delete: "<b>Delete it</b> — old jobs are permanently removed (a cleanup runs daily at 3am, plus the button below). Frees space; can't be undone.",
+};
+let setRetModeVal = "off";
+function paintRetMode(v) {
+  setRetModeVal = v;
+  $("setRetMode").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.v === v));
+  $("retGuide").innerHTML = RET_GUIDE[v] || "";
+  refreshOldCount();
+}
+$("setRetMode").querySelectorAll("button").forEach(b => b.onclick = () => paintRetMode(b.dataset.v));
+
+async function refreshOldCount() {
+  const days = Math.max(1, Number($("setRetDays").value) || 30);
+  try {
+    const r = await (await fetch("/api/jobs/old-count?days=" + days)).json();
+    const verb = setRetModeVal === "delete" ? "would be deleted" : setRetModeVal === "hide" ? "would be hidden now" : "are older than this";
+    $("oldCountGuide").innerHTML = `<b>${r.count.toLocaleString()}</b> job${r.count === 1 ? "" : "s"} ${verb} (older than ${days} days).`;
+  } catch {}
+}
+let ocTimer;
+$("setRetDays").oninput = () => { clearTimeout(ocTimer); ocTimer = setTimeout(refreshOldCount, 250); };
+
+async function openSettings() {
+  const s = await (await fetch("/api/settings")).json();
+  $("setRetDays").value = s.retentionDays;
+  $("setBatch").value = s.webhookBatchSize;
+  paintRetMode(s.retentionMode);
+  $("settingsMsg").textContent = "";
+  $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
+}
+const closeSettings = () => { $("settingsBg").classList.remove("open"); $("settingsDrawer").classList.remove("open"); };
+const setMsg = (t, err) => { const m = $("settingsMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
+
+$("settingsBtn").onclick = openSettings;
+$("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
+$("settingsSave").onclick = async () => {
+  setMsg("Saving…", false);
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0) };
+  const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) return setMsg(data.error || "Save failed", true);
+  setMsg("Saved ✓", false);
+  loadStats(); loadMatches(); // hide-mode toggles affect the table immediately
+  setTimeout(closeSettings, 500);
+};
+// ---- Account Check section (saved, named, searchable, stoppable, live-building) ----
+let acCompanies = [], acRows = null, acMode = "none";
+let acDetail = { id: null, es: null, hits: [], status: null, counters: {} };
+const acMsg = (t, err) => { const m = $("acMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
+
+// RFC-4180-ish CSV parser (handles quoted fields, embedded commas/newlines).
+function acParseCSV(text) {
+  const rows = []; let row = [], field = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; } else field += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(field); field = ""; }
+    else if (c === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
+    else if (c !== "\r") field += c;
+  }
+  if (field.length || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim() !== "")); // drop blank rows
+}
+const acHeaderish = (cell) => { const c = (cell || "").trim(); return c.length > 0 && c.length <= 28 && /\b(compan(y|ies)|names?|employer|account|organi[sz]ation|org|business|vendor|supplier|domain|website|url)\b/i.test(c); };
+function acDetectHeader(rows) {
+  if (rows.length < 2) return false;
+  const cols = Math.max(...rows.map((r) => r.length));
+  return cols > 1 ? true : acHeaderish(rows[0][0]); // multi-column CSVs essentially always have a header row
+}
+function acColumns() {
+  if (!acRows || !acRows.length) return [];
+  const n = Math.max(...acRows.map((r) => r.length));
+  const useHeader = $("acHeader").checked;
+  return Array.from({ length: n }, (_, i) => (useHeader && acRows[0][i]?.trim()) ? acRows[0][i].trim() : `Column ${i + 1}`);
+}
+function acBestColumn(cols) {
+  let d = cols.findIndex((c) => /^(domain|website|url|site|web)\b/i.test(c));
+  if (d < 0) d = cols.findIndex((c) => /domain|website|\burl\b|site/i.test(c));
+  if (d >= 0) return d;
+  // fall back to a company/name-ish column — its values still get normalized to a bare domain
+  let i = cols.findIndex((c) => /^compan|employer|^account|organi[sz]ation|^business/i.test(c));
+  if (i < 0) i = cols.findIndex((c) => /name/i.test(c));
+  return i < 0 ? 0 : i;
+}
+// Cell strings for the chosen column (file) or pasted lines, each normalized to its bare domain
+// (Account Check is domain-only — hiring.cafe keys company pages by domain).
+function acCells() {
+  let raw;
+  if (acMode === "paste") raw = $("acNames").value.split(/\r?\n/).map((l) => l.split(",")[0]);
+  else if (!acRows) return [];
+  else { const idx = Number($("acColumn").value) || 0; const data = $("acHeader").checked ? acRows.slice(1) : acRows; raw = data.map((r) => r[idx] || ""); }
+  return raw.map(normDomain);
+}
+// Dedup case-insensitively (keep first-seen casing); report blanks + duplicates dropped.
+function acDedup(cells) {
+  const seen = new Set(); const values = []; let dupes = 0, blanks = 0;
+  for (const raw of cells) {
+    const v = (raw || "").trim();
+    if (!v) { blanks++; continue; }
+    const k = v.toLowerCase();
+    if (seen.has(k)) dupes++; else { seen.add(k); values.push(v); }
+  }
+  return { values, dupes, blanks };
+}
+function acRenderMap(resetCol) {
+  if (!acRows) { $("acMapWrap").style.display = "none"; return; }
+  $("acMapWrap").style.display = "block";
+  const cols = acColumns();
+  const keep = resetCol ? acBestColumn(cols) : Math.min(Number($("acColumn").value) || 0, cols.length - 1);
+  $("acColumn").innerHTML = cols.map((c, i) => `<option value="${i}">${esc(c)}</option>`).join("");
+  $("acColumn").value = String(keep);
+  acRenderPreview();
+}
+function acRenderPreview() {
+  const { values } = acDedup(acCells());
+  const rows = values.slice(0, 10).map((v) => `<tr><td>${esc(v)}</td></tr>`).join("") || `<tr class="none"><td>(no values in this column)</td></tr>`;
+  $("acPreview").innerHTML = `<table class="ac"><thead><tr><th>Preview — first ${Math.min(10, values.length)} of ${values.length}</th></tr></thead><tbody>${rows}</tbody></table>`;
+  acUpdateCount();
+}
+function acUpdateCount() {
+  const { values, dupes, blanks } = acDedup(acCells());
+  acCompanies = values;
+  const drops = [];
+  if (dupes) drops.push(`${dupes} duplicate${dupes === 1 ? "" : "s"}`);
+  if (blanks) drops.push(`${blanks} blank${blanks === 1 ? "" : "s"}`);
+  const noun = `domain${values.length === 1 ? "" : "s"}`;
+  $("acCount").innerHTML = `${values.length} ${noun} selected`
+    + (drops.length ? ` <span style="color:var(--faint)">· ${drops.join(" & ")} skipped</span>` : "");
+}
+$("acDrop").onclick = () => $("acFile").click();
+$("acFile").onchange = async () => {
+  const f = $("acFile").files[0]; if (!f) return;
+  acRows = acParseCSV(await f.text()); acMode = "file";
+  $("acNames").style.display = "none";
+  $("acDrop").innerHTML = `${icon('file')} <b>${esc(f.name)}</b> — ${acRows.length} row${acRows.length === 1 ? "" : "s"} · click to replace`;
+  $("acHeader").checked = acDetectHeader(acRows);
+  acRenderMap(true);
+};
+$("acColumn").onchange = acRenderPreview;
+$("acHeader").onchange = () => acRenderMap(false);
+$("acNames").oninput = acUpdateCount;
+$("acPasteToggle").onclick = () => {
+  if (acMode === "paste") { // toggle back to upload
+    acMode = "none"; $("acNames").style.display = "none"; $("acPasteToggle").textContent = "or paste a list instead";
+    if (acRows) acRenderMap(false); else $("acCount").textContent = "No file selected";
+  } else {
+    acMode = "paste"; acRows = null; $("acMapWrap").style.display = "none";
+    $("acNames").style.display = "block"; $("acNames").focus();
+    $("acDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">one bare domain per row — e.g. stripe.com</span>';
+    $("acPasteToggle").textContent = "use a CSV upload instead";
+    acUpdateCount();
+  }
+};
+// ---- screen switching + open/close ----
+function acShow(screen) {
+  $("acScreenList").style.display = screen === "list" ? "block" : "none";
+  $("acScreenNew").style.display = screen === "new" ? "block" : "none";
+  $("acScreenDetail").style.display = screen === "detail" ? "block" : "none";
+  $("acTitle").textContent = screen === "new" ? "New account check" : screen === "detail" ? "Account check" : "Account Checking";
+}
+function acCloseStream() { if (acDetail.es) { acDetail.es.close(); acDetail.es = null; } }
+$("acNewBtn").onclick = () => {
+  acShow("new"); $("acMsg").textContent = ""; fillHcFilters("ac", {});
+  acMode = "none"; acRows = null; acCompanies = [];
+  $("acNames").value = ""; $("acNames").style.display = "none"; $("acMapWrap").style.display = "none";
+  $("acDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">one bare domain per row — e.g. stripe.com</span>';
+  $("acPasteToggle").textContent = "or paste a list instead";
+  $("acScrapeDesc").checked = false; $("acName").value = ""; $("acCount").textContent = "No domains selected";
+};
+$("acNewBack").onclick = () => { acShow("list"); acLoadList(); };
+$("acDetailBack").onclick = () => { acCloseStream(); acShow("list"); acLoadList(); };
+
+// ---- saved-search list ----
+const acStatusChip = (s) => {
+  const m = { running: ["running", "#b45309", "#fff7ed", "ac-chip run"], done: ["done", "#0f9d6b", "#e7f6ef", "ac-chip"],
+    stopped: ["stopped", "#6b7280", "#f3f4f6", "ac-chip"], error: ["error", "#b91c1c", "#fef2f2", "ac-chip"] };
+  const [t, c, bg, cls] = m[s] || [s, "#6b7280", "#f3f4f6", "ac-chip"];
+  return `<span class="${cls}" style="color:${c};background:${bg}">${t}</span>`;
+};
+function acAgo(iso) {
+  if (!iso) return "";
+  const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z"); // SQLite UTC datetime
+  const s = Math.max(0, (Date.now() - d.getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 604800) return `${Math.floor(s / 86400)}d ago`;
+  return d.toLocaleDateString();
+}
+function acRowHtml(r) {
+  const pct = r.total ? Math.round((r.checked / r.total) * 100) : 0;
+  return `<div class="ac-row" data-id="${esc(r.id)}">
+    <div class="ac-row-main">
+      <div class="ac-row-name">${esc(r.name)}</div>
+      <div class="ac-row-sub">${acStatusChip(r.status)}
+        <span>${(r.found || 0).toLocaleString()}/${(r.total || 0).toLocaleString()} hiring</span> ·
+        <span>${(r.totalHits || 0).toLocaleString()} openings</span> ·
+        <span class="ac-ago">${acAgo(r.createdAt)}</span></div>
+      ${r.status === "running" ? `<div class="ac-mini-bar"><div style="width:${pct}%"></div></div>` : ""}
+    </div>
+    <button class="ac-row-del" data-del="${esc(r.id)}" title="Delete">${icon('x')}</button>
+  </div>`;
+}
+async function acLoadList() {
+  const q = $("acSearch").value.trim();
+  let d;
+  try {
+    const r = await fetch("/api/account/searches" + (q ? "?q=" + encodeURIComponent(q) : ""));
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) throw 0;
+    d = await r.json();
+  } catch { $("acSavedList").innerHTML = `<div class="ac-empty">Couldn't load saved checks — restart the app to update it.</div>`; return; }
+  const rows = d.items || [];
+  $("acSavedList").innerHTML = rows.length
+    ? rows.map(acRowHtml).join("")
+    : `<div class="ac-empty">${q ? "No checks match that search." : 'No saved checks yet. Click "+ New check" to run one.'}</div>`;
+}
+let acSearchT;
+$("acSearch").oninput = () => { clearTimeout(acSearchT); acSearchT = setTimeout(acLoadList, 180); };
+$("acSavedList").onclick = async (e) => {
+  const del = e.target.closest("[data-del]");
+  if (del) { e.stopPropagation(); if (!confirm("Delete this saved check? Its results will be removed.")) return;
+    await fetch("/api/account/searches/" + del.getAttribute("data-del"), { method: "DELETE" }); acLoadList(); return; }
+  const row = e.target.closest(".ac-row");
+  if (row) acOpenDetail(row.getAttribute("data-id"));
+};
+// Light auto-refresh so running checks tick forward while the list is on screen.
+setInterval(() => {
+  if (state.view === "checking" && $("acScreenList").style.display !== "none") acLoadList();
+}, 5000);
+
+// ---- detail view (params + live-building results) ----
+function acHitRow(h) {
+  // When a description was scraped, make the role expandable to read it inline.
+  const role = h.description
+    ? `<details class="ac-desc"><summary>${esc(h.title)}</summary><div>${esc(h.description)}</div></details>`
+    : esc(h.title);
+  return `<tr>
+    <td>${esc(h.input_company)}</td>
+    <td>${h.matched_company ? esc(h.matched_company) : "—"}</td>
+    <td>${role}</td>
+    <td>${esc(h.location || "—")}</td>
+    <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
+    <td>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">view ${icon('external')}</a>` : "—"}</td></tr>`;
+}
+function acRenderResults() {
+  const body = $("acResultsBody");
+  body.innerHTML = acDetail.hits.length
+    ? acDetail.hits.map(acHitRow).join("")
+    : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : "No matching openings for these companies + filters."}</td></tr>`;
+}
+function acAppendHits(newHits) {
+  if (!newHits || !newHits.length) return;
+  const body = $("acResultsBody");
+  if (!acDetail.hits.length) body.innerHTML = ""; // clear the placeholder row
+  acDetail.hits.push(...newHits);
+  body.insertAdjacentHTML("beforeend", newHits.map(acHitRow).join(""));
+}
+function acParamsHtml(p, total) {
+  const s = (p && p.search) || {};
+  const kw = (s.keywords || []).filter(Boolean);
+  const loc = (s.locations || []).map((l) => l.formatted_address).filter(Boolean);
+  const chip = (label, val) => val ? `<span class="ac-pchip">${label}: ${esc(val)}</span>` : "";
+  const list = (a) => (a && a.length) ? a.join(", ") : "";
+  const domainMode = p && p.mode === "domain";
+  return [
+    `<span class="ac-pchip"><b>${(total || 0).toLocaleString()}</b> ${domainMode ? "domains" : "companies"}</span>`,
+    `<span class="ac-pchip">${domainMode ? "By domain" : s.sourceMode === "corporate_local" ? "Companies + Local" : "Companies"}</span>`,
+    domainMode && p.scrapeDescriptions ? `<span class="ac-pchip">Descriptions: on</span>` : "",
+    `<span class="ac-pchip">Roles: ${kw.length ? esc(kw.join(", ")) : "any"}</span>`,
+    chip("Location", loc.length ? loc.join("; ") : "anywhere"),
+    chip("Workplace", list(s.workplaceTypes)), chip("Job type", list(s.commitmentTypes)),
+    chip("Experience", list(s.seniorityLevels)), chip("Department", list(s.departments)),
+    chip("Posted", s.datePostedDays ? "≤ " + s.datePostedDays + "d" : ""),
+  ].filter(Boolean).join("");
+}
+function acRenderCounters(o) {
+  const running = acDetail.status === "running";
+  $("acProgWrap").style.display = running ? "block" : "none";
+  if (running) {
+    $("acStatus").textContent = `Checking accounts… ${(o.found || 0).toLocaleString()} hiring so far`;
+    $("acNums").textContent = `${(o.checked || 0).toLocaleString()} / ${(o.total || 0).toLocaleString()}`;
+    $("acBar").style.width = `${o.total ? Math.round(((o.checked || 0) / o.total) * 100) : 0}%`;
+  }
+  $("acSummary").textContent = o.total != null
+    ? `— ${(o.found || 0).toLocaleString()} of ${(o.total || 0).toLocaleString()} companies hiring · ${(o.totalHits || 0).toLocaleString()} openings`
+    : "";
+}
+function acSetButtons() {
+  $("acStop").style.display = acDetail.status === "running" ? "inline-flex" : "none";
+  $("acStop").disabled = false;
+  $("acDownload").style.display = acDetail.hits.length ? "inline-flex" : "none";
+}
+async function acOpenDetail(id) {
+  acCloseStream();
+  acShow("detail");
+  acDetail = { id, es: null, hits: [], status: null, counters: {} };
+  $("acDName").textContent = ""; $("acDStatus").innerHTML = ""; $("acParams").innerHTML = "";
+  $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Loading…</td></tr>`;
+  let s;
+  try {
+    const r = await fetch("/api/account/searches/" + id);
+    if (!r.ok) throw 0;
+    s = await r.json();
+  } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Couldn't load this check.</td></tr>`; return; }
+  acDetail.status = s.status;
+  acDetail.mode = (s.params && s.params.mode) || "name";
+  acDetail.hits = s.hits || [];
+  acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
+  $("acDName").textContent = s.name;
+  $("acDStatus").innerHTML = acStatusChip(s.status);
+  $("acParams").innerHTML = acParamsHtml(s.params, s.total);
+  acRenderResults(); acRenderCounters(acDetail.counters); acSetButtons();
+  if (s.status === "running") acStreamDetail(id);
+}
+function acStreamDetail(id) {
+  const es = new EventSource("/api/account/searches/" + id + "/stream");
+  acDetail.es = es;
+  es.addEventListener("snapshot", (e) => {
+    const s = JSON.parse(e.data);
+    acDetail.status = s.status; acDetail.hits = s.hits || [];
+    acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
+    acRenderResults(); acRenderCounters(acDetail.counters); acSetButtons();
+  });
+  es.addEventListener("progress", (e) => {
+    const p = JSON.parse(e.data);
+    acAppendHits(p.newHits);
+    acDetail.status = "running";
+    acDetail.counters = { total: p.total, checked: p.checked, found: p.found, totalHits: p.totalHits };
+    acRenderCounters(acDetail.counters); acSetButtons();
+  });
+  es.addEventListener("done", (e) => {
+    es.close(); acDetail.es = null;
+    acDetail.status = (JSON.parse(e.data || "{}").status) || "done";
+    acFinalizeDetail();
+  });
+  es.addEventListener("error", (e) => {
+    if (e.data) { es.close(); acDetail.es = null; acDetail.status = "error"; acFinalizeDetail(); } // server-sent run error
+    // no data → transport blip; EventSource auto-reconnects and re-snapshots
+  });
+}
+function acFinalizeDetail() {
+  $("acDStatus").innerHTML = acStatusChip(acDetail.status);
+  $("acProgWrap").style.display = "none";
+  if (!acDetail.hits.length) acRenderResults(); // refresh placeholder wording to non-running
+  acRenderCounters(acDetail.counters); acSetButtons();
+  acLoadList(); // reflect the new terminal status in the list behind
+}
+$("acStop").onclick = async () => {
+  if (!acDetail.id) return;
+  $("acStop").disabled = true;
+  await fetch("/api/account/searches/" + acDetail.id + "/stop", { method: "POST" });
+  // status flips to "stopped" via the stream's done event
+};
+$("acDelete").onclick = async () => {
+  if (!acDetail.id) return;
+  if (!confirm("Delete this saved check? Its results will be removed.")) return;
+  acCloseStream();
+  await fetch("/api/account/searches/" + acDetail.id, { method: "DELETE" });
+  acShow("list"); acLoadList();
+};
+$("acDownload").onclick = () => {
+  if (!acDetail.id) return;
+  const a = document.createElement("a");
+  a.href = "/api/account/searches/" + acDetail.id + "/export"; a.download = ""; a.click();
+};
+
+// ---- run a new check ----
+$("acRun").onclick = async () => {
+  acUpdateCount();
+  if (!acCompanies.length) return acMsg("Add at least one domain", true);
+  const n = acCompanies.length, CAP = 10000, toRun = Math.min(n, CAP);
+  const secs = Math.ceil(toRun / 8) * 4; // one /org/ fetch per domain × ~8 parallel
+  const estimate = secs <= 90 ? `under ${Math.ceil(secs / 30) * 30} seconds` : `roughly ${Math.max(1, Math.round(secs / 60))} min`;
+  let warn = `Checking ${toRun.toLocaleString()} domain${toRun === 1 ? "" : "s"} — ${estimate} (already-checked domains are instant from cache).`;
+  if ($("acScrapeDesc").checked) warn += ` Scraping descriptions adds one fetch per matched role.`;
+  warn += ` Runs in the background — you can close this and come back to it.`;
+  if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
+  if ((toRun > 150 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
+  const search = { keywords: lines("acKeywords"), ...collectHcFilters("ac") };
+  const name = $("acName").value.trim();
+  const payload = { name, mode: "domain", domains: acCompanies, search, scrapeDescriptions: $("acScrapeDesc").checked };
+  acMsg("Starting…", false); $("acRun").disabled = true;
+  let id;
+  try {
+    const r = await fetch("/api/account/searches", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload) });
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) {
+      throw new Error(r.status === 404 ? "This feature isn't on the running server — restart the app to update it." : `Server error (HTTP ${r.status}).`);
+    }
+    const d = await r.json(); id = d.id;
+  } catch (e) { acMsg(e.message || "Failed to start", true); $("acRun").disabled = false; return; }
+  acMsg("", false); $("acRun").disabled = false;
+  $("acName").value = ""; // clear so the next new check starts fresh
+  acOpenDetail(id); // jump to the live detail view
+};
+
+document.querySelectorAll(".side-item").forEach(b => b.onclick = () => showView(b.dataset.view));
+// Collapsible sidebar (persisted)
+const SB_KEY = "se_sidebar_collapsed";
+if (localStorage.getItem(SB_KEY) === "1") $("sidebar").classList.add("collapsed");
+$("sideCollapse").onclick = () => {
+  const collapsed = $("sidebar").classList.toggle("collapsed");
+  localStorage.setItem(SB_KEY, collapsed ? "1" : "0");
+  $("sideCollapse").title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+};
+(async () => {
+  showView("clients"); // default tab; loads config + stats + matches scoped to kind=search
+  setInterval(() => { if (state.view !== "checking") { loadConfig(); loadStats(); } }, 60000);
+})();

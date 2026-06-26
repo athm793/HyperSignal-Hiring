@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs,
   dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbSweepClosed, dbStatusCounts,
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
-  dbGetAccountSearch, dbDeleteAccountSearch,
+  dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
@@ -27,6 +27,14 @@ export function startServer(port: number): void {
   app.use(express.json({ limit: "50mb" })); // account-check can POST a large company list
   app.use(express.static(WEB_DIR));
 
+  // Resolve a kind ("search"/"watchlist") to its client names — scopes the per-tab "All" view so the
+  // Client Monitoring and Account Monitoring tabs never bleed into each other.
+  const namesOfKind = (kind?: unknown): string[] | undefined => {
+    const k = String(kind ?? "");
+    if (k !== "search" && k !== "watchlist") return undefined;
+    return getClients().filter((c) => (c.kind ?? "search") === k).map((c) => c.name);
+  };
+
   app.get("/api/matches", (req, res) => {
     const q = req.query;
     const limit = q.limit ? Math.min(Number(q.limit), 200) : 25;
@@ -34,6 +42,9 @@ export function startServer(port: number): void {
     const settings = dbGetSettings();
     const filter: MatchFilter = {
       client: q.client ? String(q.client) : undefined,
+      clients: q.client ? undefined : namesOfKind(q.kind), // scope "All" to the active tab's kind
+      grouped: !q.client, // "All" view → one row per job with aggregated client tags
+
       source: q.source ? String(q.source) : undefined,
       state: q.state ? String(q.state) : undefined,
       remote: q.remote === "1" ? true : q.remote === "0" ? false : undefined,
@@ -49,9 +60,13 @@ export function startServer(port: number): void {
 
   app.get("/api/stats", (req, res) => {
     const client = req.query.client ? String(req.query.client) : null;
-    const cp = client ? [client] : [];
-    // hidden (dismissed) matches are excluded everywhere so counts match the table
-    const mWhere = client ? "WHERE m.dismissed = 0 AND m.client = ?" : "WHERE m.dismissed = 0";
+    // Scope: a specific client, else the active tab's kind (set of client names), else all.
+    const kindNames = client ? undefined : namesOfKind(req.query.kind);
+    // Build a reusable "AND <scope>" clause + params for the match-joined queries.
+    let scope = "", cp: string[] = [];
+    if (client) { scope = "AND m.client = ?"; cp = [client]; }
+    else if (kindNames) { scope = "AND m.client IN (" + (kindNames.length ? kindNames.map(() => "?").join(",") : "?") + ")"; cp = kindNames.length ? kindNames : [" "]; }
+    const mWhere = `WHERE m.dismissed = 0 ${scope}`;
     const totalJobs = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as any).c;
     const totalMatches = (db.prepare(`SELECT COUNT(*) c FROM matches m ${mWhere}`).get(...cp) as any).c;
     const bySource = db.prepare(
@@ -60,12 +75,25 @@ export function startServer(port: number): void {
     const byClient = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client ORDER BY c DESC").all();
     const byState = db.prepare(
       `SELECT j.state, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
-       WHERE j.state IS NOT NULL AND m.dismissed = 0 ${client ? "AND m.client = ?" : ""} GROUP BY j.state ORDER BY c DESC LIMIT 15`).all(...cp);
+       WHERE j.state IS NOT NULL AND m.dismissed = 0 ${scope} GROUP BY j.state ORDER BY c DESC LIMIT 15`).all(...cp);
+    // Top hiring companies — computed live from matches so the combined ("All") view DEDUPES a
+    // company that several searches/watchlists track. (company_rollup is keyed per-client, so reading
+    // it directly listed the same employer once per client and inflated the count.)
     const topCompanies = db.prepare(
-      `SELECT client, company, open_roles, has_repeat FROM company_rollup
-       WHERE open_roles >= 2 ${client ? "AND client = ?" : ""} ORDER BY open_roles DESC LIMIT 25`).all(...cp);
-    const statusCounts = dbStatusCounts(client ?? undefined);
-    res.json({ client, totalJobs, totalMatches, bySource, byClient, byState, topCompanies, statusCounts });
+      `SELECT j.company AS company,
+              COUNT(DISTINCT j.title) AS open_roles,
+              (COUNT(DISTINCT j.id) > COUNT(DISTINCT j.title)) AS has_repeat,
+              GROUP_CONCAT(DISTINCT m.client) AS clients
+       FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+       ${mWhere} AND j.company IS NOT NULL AND j.company <> ''
+       GROUP BY LOWER(j.company)
+       HAVING open_roles >= 2 ORDER BY open_roles DESC LIMIT 25`).all(...cp);
+    // True count of distinct companies with ≥1 visible matched role in scope (not capped, not doubled).
+    const companiesHiring = (db.prepare(
+      `SELECT COUNT(DISTINCT LOWER(j.company)) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+       ${mWhere} AND j.company IS NOT NULL AND j.company <> ''`).get(...cp) as any).c;
+    const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
+    res.json({ client, totalJobs, totalMatches, bySource, byClient, byState, topCompanies, companiesHiring, statusCounts });
   });
 
   // Configured clients + setup summary + live match counts (drives the view tabs).
@@ -76,6 +104,8 @@ export function startServer(port: number): void {
       const s = c.search ?? { keywords: [] };
       return {
         name: c.name, active: c.active,
+        kind: c.kind ?? "search",
+        orgDomains: (s.orgDomains ?? []).length,
         sourceMode: s.sourceMode ?? "corporate",
         keywords: s.keywords?.length ?? 0,
         location: s.locations?.[0]?.formatted_address ?? null,
@@ -170,6 +200,12 @@ export function startServer(port: number): void {
     const removed = dbPurgeOldJobs(days);
     reload({ backfill: false });
     res.json({ ok: true, removed, days });
+  });
+
+  // Collapse duplicate job rows (same posting via multiple boards / keyword search + /org/ scan).
+  app.post("/api/jobs/dedupe", (_req, res) => {
+    const r = dbDedupeJobs();
+    res.json({ ok: true, ...r });
   });
 
   // Full editable config for one client (stored form, pre env-interpolation).
@@ -272,15 +308,16 @@ export function startServer(port: number): void {
   interface AcRun { control: { stopped: boolean }; hits: AccountHit[]; listeners: Set<(e: string, d: unknown) => void> }
   const acRuns = new Map<string, AcRun>();
 
-  function startAccountRun(id: string, name: string, companies: string[], search: SearchSpec, maxPages: number) {
-    dbCreateAccountSearch(id, name, { companies, search, maxPages }, companies.length);
+  function startAccountRun(id: string, name: string, domains: string[], search: SearchSpec, maxPages: number, scrapeDescriptions = false) {
+    const params = { mode: "domain", domains, search, maxPages, scrapeDescriptions };
+    dbCreateAccountSearch(id, name, params, domains.length);
     const run: AcRun = { control: { stopped: false }, hits: [], listeners: new Set() };
     acRuns.set(id, run);
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
     (async () => {
       try {
-        await runAccountCheck(companies, search, {
-          maxPages,
+        await runAccountCheck(domains, search, {
+          maxPages, scrapeDescriptions,
           control: run.control,
           onProgress: (p: AccountProgress) => {
             run.hits.push(...p.newHits);
@@ -301,18 +338,20 @@ export function startServer(port: number): void {
   }
 
   // Create + start a saved search. Returns the new id; the run continues in the background.
+  // Domain-only: each row is a company domain, scanned deterministically via hiring.cafe's
+  // /org/<domain> page (no name matching), with optional full-description scraping.
   app.post("/api/account/searches", (req, res) => {
-    const all = Array.isArray(req.body?.companies)
-      ? req.body.companies.map((s: unknown) => String(s).trim()).filter(Boolean)
-      : [];
-    const companies = all.slice(0, ACCOUNT_CAP);
-    if (!companies.length) return res.status(400).json({ error: "No company names provided" });
+    const rawList = req.body?.domains ?? req.body?.companies; // tolerate an older client's key
+    const all = Array.isArray(rawList) ? rawList.map((s: unknown) => String(s).trim()).filter(Boolean) : [];
+    const list = all.slice(0, ACCOUNT_CAP);
+    if (!list.length) return res.status(400).json({ error: "No domains provided" });
     const search = (req.body?.search ?? { keywords: [] }) as SearchSpec;
     const maxPages = Math.max(1, Math.min(12, Number(req.body?.maxPages) || 8));
+    const scrapeDescriptions = !!req.body?.scrapeDescriptions;
     const name = String(req.body?.name ?? "").trim() || `Check — ${new Date().toLocaleString()}`;
     const id = randomUUID();
-    startAccountRun(id, name, companies, search, maxPages);
-    res.json({ id, name, count: companies.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });
+    startAccountRun(id, name, list, search, maxPages, scrapeDescriptions);
+    res.json({ id, name, count: list.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP, mode: "domain" });
   });
 
   // List saved searches (newest first); ?q= filters by name.
@@ -345,7 +384,7 @@ export function startServer(port: number): void {
   app.get("/api/account/searches/:id/export", (req, res) => {
     const s = dbGetAccountSearch(req.params.id);
     if (!s) return res.status(404).send("not found");
-    const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "url"];
+    const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "url", "description"];
     const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = (s.hits as Record<string, unknown>[]).map((h) => cols.map((c) => cell(h[c])).join(","));
     const csv = [cols.join(","), ...rows].join("\n");

@@ -13,11 +13,13 @@ const strArr = z.array(z.string()).optional();
 const clientSchema = z.object({
   name: z.string().min(1).regex(/^[a-z0-9][a-z0-9-_]*$/i, "name must be letters, numbers, dash, underscore"),
   active: z.boolean().default(true),
+  kind: z.enum(["search", "watchlist"]).default("search"), // watchlist = Account Monitoring (domain-scoped)
   search: z.object({
     keywords: z.array(z.string()).default([]),
     exclude: strArr,
     excludeCompanies: strArr,
     sourceMode: z.enum(["corporate", "corporate_local"]).optional(),
+    orgDomains: strArr,                              // hiring.cafe /org/<domain> deterministic monitoring
     locations: z.array(z.any()).optional(),         // hiring.cafe placeDetail objects
     workplaceTypes: strArr,
     commitmentTypes: strArr,
@@ -44,7 +46,10 @@ const clientSchema = z.object({
     mode: z.enum(["realtime", "scheduled"]).optional(),
     schedule: z.string().optional(),
   }).nullish(),
-});
+}).refine(
+  (c) => c.kind !== "watchlist" || ((c.search?.orgDomains ?? []).filter(Boolean).length > 0),
+  { message: "A watchlist needs at least one domain to monitor", path: ["search", "orgDomains"] },
+);
 
 const CLIENTS_DIR = process.env.CLIENTS_DIR ?? "clients";
 

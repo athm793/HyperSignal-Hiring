@@ -25,7 +25,9 @@ function toSignal(r: Record<string, unknown>) {
     location: r.location, state: r.state, remote: !!r.remote,
     status: (r.status as string) ?? "open",         // open | closed
     url: r.url,                                      // real apply URL
-    source: String(r.source ?? "").split(":")[0],   // hiringcafe | craigslist | simplyhired
+    // hcorg (deterministic /org/<domain> scan) is hiring.cafe data — present it as such; the
+    // match_reason ("corporate · org") is what flags an org-sourced signal.
+    source: (() => { const s = String(r.source ?? "").split(":")[0]; return s === "hcorg" ? "hiringcafe" : s; })(),
     posted_at: r.posted_at ?? null,                 // when the employer posted it (may be null)
     first_seen_at: r.seen_at ?? null,               // when we first ingested it (always set)
     match_reason: r.matchReason,

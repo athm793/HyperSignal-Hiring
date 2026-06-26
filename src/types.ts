@@ -14,6 +14,7 @@ export interface RawJob {
   url: string;
   postedAt: string | null; // ISO
   domain?: string | null;    // company domain, when the job URL points at the company's own site
+  dedupKey?: string | null;  // canonical identity across sources/boards (collapse_key ▸ url ▸ source:id)
   expiresAt?: string | null; // explicit close date where a source provides one (Himalayas, ATS)
   status?: "open" | "closed"; // explicit lifecycle when a source tells us (hiring.cafe is_expired)
   raw: unknown;          // original payload (stored as JSON)
@@ -41,7 +42,7 @@ export interface CompanySignalRules {
 }
 
 export interface SourceConfig {
-  type: "hiringcafe" | "craigslist" | "simplyhired";
+  type: "hiringcafe" | "hcorg" | "craigslist" | "simplyhired";
   interval: string;          // cron expression
   enabled?: boolean;         // default true
   [key: string]: unknown;    // per-adapter params
@@ -70,6 +71,7 @@ export interface SearchSpec {
   exclude?: string[];                       // words that drop a posting (local)
   excludeCompanies?: string[];              // company names to drop (local)
   sourceMode?: "corporate" | "corporate_local"; // corporate = hiring.cafe only; +local adds Craigslist/SimplyHired
+  orgDomains?: string[];                    // deterministic per-company monitoring via hiring.cafe /org/<domain>
   locations?: HcPlace[];                    // structured (hiring.cafe) — also drives local-source location
 
   // hiring.cafe filters (sent server-side, 1:1) — see src/hiringcafeFilters.ts for value vocabularies
@@ -101,6 +103,10 @@ export interface SearchSpec {
 export interface ClientConfig {
   name: string;
   active: boolean;
+  /** "search" = keyword-first market monitoring (Client Monitoring). "watchlist" = account-first
+   *  domain monitoring (Account Monitoring): scans only the listed orgDomains, keywords filter locally.
+   *  Absent = "search" (back-compat). */
+  kind?: "search" | "watchlist";
   search: SearchSpec;
   refreshCron?: string;                     // one schedule per client (default hourly)
   company_signals?: CompanySignalRules;

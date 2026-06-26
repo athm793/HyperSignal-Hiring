@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Local multi-client hiring-signal engine. Polls open RSS feeds, public keyless job APIs, and Craigslist HTML; matches postings against per-client ICP filters; delivers to a local dashboard and per-client webhooks.",
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",

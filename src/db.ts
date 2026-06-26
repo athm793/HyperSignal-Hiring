@@ -106,8 +106,17 @@ db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('
   if (!has("last_seen_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN last_seen_at TEXT");
   if (!has("expires_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN expires_at TEXT");
   if (!has("closed_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN closed_at TEXT");
+  // dedup_key: canonical identity of a posting across sources/boards (collapse_key ▸ url ▸ source:id),
+  // so the same role isn't stored twice (e.g. via a keyword search AND an /org/ scan, or across ATS boards).
+  if (!has("dedup_key")) db.exec("ALTER TABLE raw_jobs ADD COLUMN dedup_key TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_status ON raw_jobs(status)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_domain ON raw_jobs(domain)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_dedup ON raw_jobs(dedup_key)");
+  // /api/stats scopes the live company aggregation by (client, dismissed); this composite keeps that
+  // GROUP BY fast as matches grow (the dashboard polls stats on load + every 60s).
+  db.exec("CREATE INDEX IF NOT EXISTS idx_matches_client_dismissed ON matches(client, dismissed)");
+  // backfill existing rows from their URL (pre-existing rows have no collapse_key captured)
+  db.exec("UPDATE raw_jobs SET dedup_key = LOWER(TRIM(url)) WHERE (dedup_key IS NULL OR dedup_key = '') AND url IS NOT NULL AND TRIM(url) <> ''");
   // first run after migration: seed last_seen_at from seen_at so existing jobs aren't instantly stale
   db.exec("UPDATE raw_jobs SET last_seen_at = COALESCE(last_seen_at, seen_at, datetime('now')) WHERE last_seen_at IS NULL");
   // strip the legacy "· src:<source>" suffix from stored match reasons (we no longer surface sources)
@@ -335,9 +344,10 @@ export function dbSweepClosed(staleDays = 14): { expired: number; stale: number 
 }
 
 /** Counts for the dashboard status filter (open vs closed across visible matches in scope). */
-export function dbStatusCounts(client?: string): { open: number; closed: number } {
-  const w = client ? "AND m.client = ?" : "";
-  const p = client ? [client] : [];
+export function dbStatusCounts(client?: string, clients?: string[]): { open: number; closed: number } {
+  let w = "", p: string[] = [];
+  if (client) { w = "AND m.client = ?"; p = [client]; }
+  else if (clients) { w = "AND m.client IN (" + (clients.length ? clients.map(() => "?").join(",") : "?") + ")"; p = clients.length ? clients : [" "]; }
   const row = db.prepare(
     `SELECT SUM(CASE WHEN j.status='open' THEN 1 ELSE 0 END) o, SUM(CASE WHEN j.status='closed' THEN 1 ELSE 0 END) c
      FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}`).get(...p) as { o: number; c: number };
@@ -353,9 +363,12 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
 
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO raw_jobs
-    (id, source, external_id, title, company, location, state, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?)
+    (id, source, external_id, title, company, location, state, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
 `);
+// Is the same posting already stored under a DIFFERENT row (another source/board with the same
+// canonical key)? If so we refresh that row instead of inserting a duplicate.
+const findByDedup = db.prepare("SELECT id, status FROM raw_jobs WHERE dedup_key = ? AND id <> ? LIMIT 1");
 // Re-sighting an existing job: bump last_seen_at and re-open it (it's still listed).
 const touchJob = db.prepare(`
   UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'open', closed_at = NULL
@@ -367,13 +380,18 @@ const touchClosed = db.prepare(`
 `);
 
 /** Insert a job if new (and stamp last_seen_at); if it already exists, refresh last_seen_at.
- *  Returns true when it was newly inserted (not a dupe). */
+ *  Returns true when it was newly inserted (not a dupe). App-wide dedup: a posting already stored
+ *  under a different row (another source/board with the same canonical dedup_key) is treated as a
+ *  re-sight of that row, not a new job — so the same role is never stored twice. */
 export function upsertJob(j: RawJob): boolean {
+  const dk = (j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase();
+  const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
+  if (canon) { (j.status === "closed" ? touchClosed : touchJob).run(canon.id); return false; } // dupe of an existing posting
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", JSON.stringify(j.raw ?? null),
+    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", JSON.stringify(j.raw ?? null), dk,
   );
-  if (res.changes === 0) (j.status === "closed" ? touchClosed : touchJob).run(j.id); // already present → refresh
+  if (res.changes === 0) (j.status === "closed" ? touchClosed : touchJob).run(j.id); // same (source,external_id) → refresh
   return res.changes > 0;
 }
 
@@ -433,11 +451,58 @@ export function refreshCompanyRollup(client: string): void {
   }
 }
 
+/** Collapse duplicate job rows that represent the SAME posting (same canonical dedup key — e.g. the
+ *  same role across ATS boards, or picked up by a keyword search AND an /org/ scan). Keeps one row
+ *  per group (prefer open + resolved-domain + oldest), re-points each duplicate's matches onto the
+ *  survivor (UPDATE OR IGNORE so a client that matched both keeps a single match), deletes the
+ *  leftovers, and refreshes affected company rollups. Returns groups collapsed + rows removed. */
+export function dbDedupeJobs(): { groups: number; removed: number } {
+  const rows = db.prepare(
+    `SELECT id, COALESCE(NULLIF(dedup_key, ''), NULLIF(LOWER(TRIM(url)), ''), source || ':' || external_id) AS k,
+            status, domain, seen_at
+     FROM raw_jobs`,
+  ).all() as { id: string; k: string; status: string; domain: string | null; seen_at: string }[];
+
+  const groups = new Map<string, typeof rows>();
+  for (const r of rows) { const g = groups.get(r.k); if (g) g.push(r); else groups.set(r.k, [r]); }
+
+  const rank = (r: { status: string; domain: string | null }) =>
+    (r.status === "closed" ? 2 : 0) + (r.domain && r.domain !== "" ? 0 : 1); // open + resolved-domain ranks first
+  const clientsOf = db.prepare("SELECT client FROM matches WHERE job_id = ?");
+  const repoint = db.prepare("UPDATE OR IGNORE matches SET job_id = ? WHERE job_id = ?");
+  const delMatches = db.prepare("DELETE FROM matches WHERE job_id = ?");
+  const delJob = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
+
+  let groupCount = 0, removed = 0;
+  const touched = new Set<string>();
+  db.exec("BEGIN");
+  try {
+    for (const grp of groups.values()) {
+      if (grp.length < 2) continue;
+      groupCount++;
+      grp.sort((a, b) => (rank(a) - rank(b)) || (a.seen_at < b.seen_at ? -1 : 1));
+      const keepId = grp[0]!.id;
+      for (const dup of grp.slice(1)) {
+        for (const c of clientsOf.all(dup.id) as { client: string }[]) touched.add(c.client);
+        repoint.run(keepId, dup.id); // move matches we can onto the survivor (UNIQUE collisions ignored)
+        delMatches.run(dup.id);       // drop any that collided (survivor already has that client's match)
+        delJob.run(dup.id);
+        removed++;
+      }
+    }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+
+  for (const c of touched) refreshCompanyRollup(c);
+  return { groups: groupCount, removed };
+}
+
 export interface MatchFilter {
-  client?: string; source?: string; state?: string; remote?: boolean;
+  client?: string; clients?: string[]; source?: string; state?: string; remote?: boolean;
   sinceHours?: number; postedWithinDays?: number; q?: string; limit?: number; offset?: number;
   hideOlderThanDays?: number; // retention "hide" mode: drop jobs older than this (posted_at, else seen_at)
   status?: "open" | "closed"; // filter by job lifecycle
+  grouped?: boolean;          // collapse to one row per job, aggregating clients (the "All" view)
 }
 
 function buildWhere(opts: MatchFilter): { clause: string; params: (string | number | bigint | null)[] } {
@@ -445,6 +510,10 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   const params: (string | number | bigint | null)[] = [];
   where.push("m.dismissed = 0"); // hidden (reversibly removed) matches never show on the dashboard
   if (opts.client) { where.push("m.client = ?"); params.push(opts.client); }
+  else if (opts.clients) { // scope the "All" view to a set of clients (e.g. one kind/tab)
+    if (!opts.clients.length) where.push("1 = 0"); // a kind with no clients → match nothing
+    else { where.push("m.client IN (" + opts.clients.map(() => "?").join(",") + ")"); for (const c of opts.clients) params.push(c); }
+  }
   if (opts.source) {
     const srcs = opts.source.split(",").map((s) => s.trim()).filter(Boolean);
     if (srcs.length) {
@@ -462,19 +531,33 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   return { clause: where.length ? "WHERE " + where.join(" AND ") : "", params };
 }
 
-/** Total count of matches for a filter (for pagination). */
+/** Total count for pagination. In grouped mode it's the number of distinct JOBS (one row each),
+ *  not the number of (job, client) matches — so a job matched by 4 clients counts once. */
 export function countMatches(opts: MatchFilter = {}): number {
   const { clause, params } = buildWhere(opts);
-  const row = db.prepare(`SELECT COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id ${clause}`).get(...params) as { c: number };
+  const sel = opts.grouped ? "COUNT(DISTINCT m.job_id)" : "COUNT(*)";
+  const row = db.prepare(`SELECT ${sel} c FROM matches m JOIN raw_jobs j ON j.id = m.job_id ${clause}`).get(...params) as { c: number };
   return row.c;
 }
 
-/** Dashboard query: recent matches joined to job data, filterable + paginated. */
+/** Dashboard query: recent matches joined to job data, filterable + paginated. In grouped mode
+ *  (the "All" view) it collapses to ONE row per job and returns `clients` = a comma-joined list of
+ *  every client that matched it, so a job shared by N clients shows once with N client tags. */
 export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unknown>> {
   const { clause, params } = buildWhere(opts);
   const limit = Math.min(opts.limit ?? 50, 200);
   const offset = Math.max(opts.offset ?? 0, 0);
-  const sql = `
+  const sql = opts.grouped
+    ? `
+    SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
+           j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
+           j.domain, j.status, j.last_seen_at as lastSeenAt
+    FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+    ${clause}
+    GROUP BY j.id
+    ORDER BY MAX(m.created_at) DESC
+    LIMIT ${limit} OFFSET ${offset}`
+    : `
     SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
            j.domain, j.status, j.last_seen_at as lastSeenAt

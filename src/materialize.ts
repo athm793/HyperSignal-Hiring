@@ -35,16 +35,33 @@ function deriveCities(label?: string): string[] {
 export function materializeSources(client: ClientConfig): SourceConfig[] {
   const s = client.search ?? { keywords: [] };
   const kws = (s.keywords ?? []).filter(Boolean);
-  const queryKws = kws.length ? kws : [""];
+  const orgDomains = (s.orgDomains ?? []).map((x) => (x ?? "").trim()).filter(Boolean);
   const local = s.sourceMode === "corporate_local";
   const d = DEPTH_PAGES[s.searchDepth ?? "deep"] ?? DEPTH_PAGES.deep!;
   const label = locationLabel(s);
   const out: SourceConfig[] = [];
 
-  // hiring.cafe — always. One query per keyword; each carries the full server-side searchState.
+  // Account Monitoring (watchlist): strictly domain-scoped — ONE hcorg source carrying the whole
+  // domain list (fetched in parallel by the adapter). Keywords are a LOCAL filter (applied by the
+  // matcher), never a market-wide hiring.cafe query, so a watchlist never crawls the whole market.
+  if (client.kind === "watchlist") {
+    if (!orgDomains.length) return [];
+    return [{ type: "hcorg", interval: DUMMY_INTERVAL, domains: orgDomains, maxPages: d.hc } as SourceConfig];
+  }
+
+  // hiring.cafe keyword search — one query per keyword (each carries the full server-side searchState).
+  // An empty-keyword search browses by filters alone; but skip that broad scan when the search is
+  // purely org-domain monitoring (no keywords) so we don't crawl all of hiring.cafe.
+  const queryKws = kws.length ? kws : (orgDomains.length ? [] : [""]);
   for (const kw of queryKws) {
     out.push({ type: "hiringcafe", interval: DUMMY_INTERVAL, maxPages: d.hc,
       searchState: buildSearchState(s, kw ? { searchQuery: kw } : {}) } as SourceConfig);
+  }
+
+  // Org-domain monitoring — one deterministic /org/<domain> scan per domain (results filtered locally
+  // by the matcher: keyword ANY + date + geo). Runs alongside any keyword searches above.
+  for (const domain of orgDomains) {
+    out.push({ type: "hcorg", interval: DUMMY_INTERVAL, domain, maxPages: d.hc } as SourceConfig);
   }
 
   // Local tier — Craigslist + SimplyHired (keyword + location only; the matcher refines).

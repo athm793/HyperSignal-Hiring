@@ -4,337 +4,49 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>HyperSignal-Hiring — Hiring Radar</title>
-<style>
-  :root {
-    --bg: #f6f7f9; --card: #ffffff; --ink: #111827; --muted: #6b7280; --faint: #9ca3af;
-    --line: #e7e9ee; --line2: #eef0f4; --accent: #4f46e5; --accent-soft: #eef2ff;
-    --good: #0f9d6b; --good-soft: #e7f6ef; --warn: #b45309;
-    --shadow: 0 1px 2px rgba(16,24,40,.04), 0 1px 3px rgba(16,24,40,.06);
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--bg); color: var(--ink);
-    font: 14px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    -webkit-font-smoothing: antialiased; }
-  /* App shell: viewport-locked so the page chrome (tabs, stats, filters) stays put and
-     only the results region scrolls. Falls back to normal page scroll on narrow screens. */
-  html, body { height: 100%; overflow: hidden; }
-  body { display: flex; flex-direction: column; }
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-
-  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 28px;
-    display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 10; }
-  .logo { width: 32px; height: 32px; border-radius: 9px; background: linear-gradient(135deg, #6366f1, #4f46e5);
-    display: grid; place-items: center; color: #fff; box-shadow: var(--shadow); flex: none; }
-  .logo svg { width: 18px; height: 18px; }
-  .brand h1 { font-size: 16px; margin: 0; font-weight: 680; letter-spacing: -.01em; }
-  .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
-  .live { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px var(--good-soft); }
-
-  .wrap { width: 100%; max-width: 1480px; margin: 0 auto; padding: 22px 28px 0;
-    flex: 1; min-height: 0; display: flex; flex-direction: column; }
-
-  /* view switcher */
-  .viewbar { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
-  .seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 4px; gap: 3px; box-shadow: var(--shadow); }
-  .seg button { border: none; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600;
-    padding: 7px 15px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; transition: all .12s; }
-  .seg button:hover { color: var(--ink); }
-  .seg button.active { background: var(--accent); color: #fff; }
-  .seg button .cnt { font-size: 11px; opacity: .8; background: rgba(0,0,0,.08); border-radius: 999px; padding: 0 6px; }
-  .seg button.active .cnt { background: rgba(255,255,255,.22); }
-  .setup { font-size: 12.5px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
-  .setup b { color: var(--ink); font-weight: 600; }
-  .setup .wh { display: inline-flex; align-items: center; gap: 5px; }
-  .setup .wh .d { width: 7px; height: 7px; border-radius: 50%; }
-  .setup .wh.on .d { background: var(--good); } .setup .wh.off .d { background: var(--faint); }
-
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 20px; }
-  @media (max-width: 720px) { .stats { grid-template-columns: repeat(2, 1fr); } }
-  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow); }
-  .stat .n { font-size: 26px; font-weight: 720; letter-spacing: -.02em; line-height: 1.1; }
-  .stat .l { color: var(--muted); font-size: 12px; margin-top: 3px; }
-
-  .toolbar { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
-    padding: 12px 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 18px; }
-  select, input[type=search] { appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
-    border-radius: 10px; padding: 9px 12px; font-size: 13px; font-family: inherit; outline: none; transition: border-color .12s, box-shadow .12s; }
-  select { padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-    background-repeat: no-repeat; background-position: right 10px center; cursor: pointer; }
-  input[type=search] { min-width: 240px; flex: 1; }
-  select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .pill { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 9px 13px; font-size: 13px; font-family: inherit; cursor: pointer; color: var(--ink); transition: all .12s; }
-  .pill:hover { border-color: #d1d5db; }
-  .pill.active { background: var(--accent-soft); border-color: #c7d2fe; color: var(--accent); font-weight: 600; }
-
-  .layout { display: grid; grid-template-columns: 1fr 320px; gap: 18px; align-items: stretch;
-    flex: 1; min-height: 0; padding-bottom: 18px; }
-  @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
-  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
-    overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
-  /* the matched-postings table scrolls inside its panel; head + pager stay pinned */
-  .tbl-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-  thead th { position: sticky; top: 0; z-index: 1; }
-  #companies { flex: 1; min-height: 0; overflow-y: auto; }
-  .panel-head { padding: 14px 18px; border-bottom: 1px solid var(--line2); display: flex; align-items: center; justify-content: space-between; }
-  .panel-head h2 { margin: 0; font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: .03em; }
-  .panel-head .meta { font-size: 12.5px; color: var(--muted); }
-
-  table { width: 100%; border-collapse: collapse; }
-  thead th { text-align: left; font-size: 11px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .05em; padding: 11px 18px; border-bottom: 1px solid var(--line2); background: #fcfcfd; }
-  tbody td { padding: 13px 18px; border-bottom: 1px solid var(--line2); vertical-align: top; }
-  tbody tr:last-child td { border-bottom: none; }
-  tbody tr:hover { background: #fafbff; }
-  td.role a { font-weight: 600; color: var(--ink); }
-  td.role a:hover { color: var(--accent); }
-  td.company { color: var(--ink); font-weight: 500; }
-  td.company .none { color: var(--faint); font-weight: 400; }
-  .reason { color: var(--muted); font-size: 12px; }
-  .hide-client .col-client { display: none; }
-
-  .chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-  .chip.state { background: #f3f4f6; color: #4b5563; }
-  .chip.remote { background: var(--good-soft); color: var(--good); }
-  .chip.client { background: var(--accent-soft); color: var(--accent); }
-  .chip.open { background: var(--good-soft); color: var(--good); }
-  .chip.closed { background: #f3f4f6; color: #9ca3af; }
-  td.company .dom { display: block; font-size: 11px; font-weight: 400; color: var(--accent); margin-top: 2px; }
-  td.company .dom:hover { text-decoration: underline; }
-  .src { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; text-transform: capitalize; }
-
-  .pager { display: flex; align-items: center; justify-content: space-between; padding: 13px 18px; border-top: 1px solid var(--line2); gap: 12px; }
-  .pager .info { font-size: 12.5px; color: var(--muted); }
-  .pager .ctrls { display: flex; align-items: center; gap: 8px; }
-  .pager button { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 7px 13px; font-size: 13px; font-family: inherit; cursor: pointer; color: var(--ink); transition: all .12s; }
-  .pager button:hover:not(:disabled) { border-color: #c7cdd6; background: #fafbfc; }
-  .pager button:disabled { opacity: .45; cursor: not-allowed; }
-  .pager .page { font-size: 13px; color: var(--muted); min-width: 96px; text-align: center; }
-
-  .vrow { display: flex; align-items: center; justify-content: space-between; padding: 11px 18px; border-bottom: 1px solid var(--line2); }
-  .vrow:last-child { border-bottom: none; }
-  .vrow .co { font-weight: 550; } .vrow .n { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .vrow .badge { font-size: 11px; color: var(--warn); margin-left: 6px; }
-  .vempty { padding: 22px 18px; color: var(--faint); font-size: 13px; }
-  .empty { padding: 56px 18px; text-align: center; color: var(--faint); }
-  .skel { color: var(--faint); padding: 40px; text-align: center; }
-
-  .vbtns { margin-left: auto; display: flex; gap: 8px; }
-  .pill.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  .pill.primary:hover { background: #4338ca; border-color: #4338ca; }
-  .pill:disabled { opacity: .45; cursor: not-allowed; }
-
-  /* slide-over editor */
-  .drawer-bg { position: fixed; inset: 0; background: rgba(17,24,39,.34); opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 50; }
-  .drawer-bg.open { opacity: 1; pointer-events: auto; }
-  .drawer { position: fixed; top: 0; right: 0; height: 100vh; width: 480px; max-width: 94vw; background: var(--card);
-    box-shadow: -8px 0 30px rgba(16,24,40,.16); transform: translateX(100%); transition: transform .22s ease; z-index: 51;
-    display: flex; flex-direction: column; }
-  .drawer.open { transform: translateX(0); }
-  .drawer header { padding: 18px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; position: static; }
-  .drawer header h2 { margin: 0; font-size: 16px; font-weight: 680; }
-  .drawer header .x { border: none; background: none; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1; }
-  .drawer .body { padding: 18px 22px; overflow-y: auto; flex: 1; }
-  .drawer footer { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
-  .field { margin-bottom: 16px; }
-  .field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 5px; }
-  .field .hint { font-weight: 400; color: var(--faint); font-size: 11.5px; }
-  .field input[type=text], .field input[type=url], .field textarea, .field select {
-    width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 13px; color: var(--ink); outline: none; }
-  .field textarea { resize: vertical; min-height: 60px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.5; }
-  .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-  .check input { width: 16px; height: 16px; accent-color: var(--accent); }
-  .inline { display: flex; gap: 8px; align-items: center; }
-  .inline input { flex: 1; }
-  .btn { border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 9px 15px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--ink); }
-  .btn:hover { border-color: #c7cdd6; }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn.primary:hover { background: #4338ca; }
-  .btn.danger { color: #b91c1c; border-color: #fecaca; background: #fff; }
-  .btn.danger:hover { background: #fef2f2; }
-  .btn.ghost { background: transparent; }
-  .msg { font-size: 12.5px; margin-left: auto; }
-  .msg.err { color: #b91c1c; } .msg.ok { color: var(--good); }
-  .sec { font-size: 11px; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin: 22px 0 12px; border-top: 1px solid var(--line2); padding-top: 16px; }
-  .sec:first-child { margin-top: 0; border-top: none; padding-top: 0; }
-
-  /* Fetch New Jobs button + progress */
-  .pill.fetch { background: #0f9d6b; border-color: #0f9d6b; color: #fff; font-weight: 600; }
-  .pill.fetch:hover:not(:disabled) { background: #0c8a5d; border-color: #0c8a5d; }
-  .pill.fetch:disabled { opacity: .55; cursor: default; }
-  .fetchwrap { margin-bottom: 18px; display: none; }
-  .fetchwrap.show { display: block; }
-  .progress { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 14px 16px; }
-  .progress .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; font-size: 13px; }
-  .progress .top .status { font-weight: 600; }
-  .progress .top .nums { color: var(--muted); font-variant-numeric: tabular-nums; }
-  .bar { height: 8px; background: #eef0f4; border-radius: 999px; overflow: hidden; }
-  .bar > div { height: 100%; width: 0%; background: linear-gradient(90deg, #34d399, #0f9d6b); border-radius: 999px; transition: width .35s ease; }
-  .progress .log { margin-top: 10px; max-height: 120px; overflow-y: auto; font-size: 12px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
-  .progress .log div { padding: 1px 0; }
-  .progress .log .ok { color: var(--good); } .progress .log .err { color: #b91c1c; }
-
-  /* multi-select dropdown */
-  .ms { position: relative; }
-  .ms-btn { display: inline-flex; align-items: center; gap: 8px; }
-  .ms-btn .caret { color: var(--faint); font-size: 10px; }
-  .ms-btn .badge { background: var(--accent-soft); color: var(--accent); border-radius: 999px; font-size: 11px; font-weight: 700; padding: 0 6px; }
-  .ms-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; background: var(--card); border: 1px solid var(--line);
-    border-radius: 11px; box-shadow: var(--shadow-lg, 0 8px 24px rgba(16,24,40,.12)); padding: 6px; min-width: 190px; display: none; max-height: 320px; overflow-y: auto; }
-  .ms-panel.open { display: block; }
-  .ms-opt { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 8px; font-size: 13px; cursor: pointer; white-space: nowrap; }
-  .ms-opt:hover { background: #f6f7fb; }
-  .ms-opt input { width: 15px; height: 15px; accent-color: var(--accent); }
-  .ms-foot { display: flex; justify-content: space-between; padding: 6px 9px 2px; border-top: 1px solid var(--line2); margin-top: 4px; }
-  .ms-foot a { font-size: 12px; cursor: pointer; }
-
-  /* per-source structured editor */
-  .src-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #fcfcfd; }
-  .src-head { display: flex; gap: 8px; align-items: center; margin-bottom: 11px; }
-  .src-head select { flex: 1; font-weight: 600; }
-  .src-head .rm { border: none; background: none; color: #b91c1c; cursor: pointer; font-size: 19px; line-height: 1; padding: 0 4px; }
-  .src-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .src-fields .full { grid-column: 1 / -1; }
-  .src-fields label { display: block; font-size: 11.5px; font-weight: 600; margin-bottom: 4px; color: var(--muted); }
-  .src-fields input[type=text], .src-fields input[type=number], .src-fields textarea, .src-fields select {
-    width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 12.5px; }
-  .src-fields textarea { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; min-height: 44px; resize: vertical; }
-  .chkrow { display: flex; flex-wrap: wrap; gap: 8px 14px; }
-  .chkrow label { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; font-size: 12.5px; color: var(--ink); margin: 0; }
-  .chkrow input { width: 14px; height: 14px; accent-color: var(--accent); }
-  .ats-row { display: flex; gap: 6px; margin-bottom: 6px; }
-  .ats-row select { width: 120px; flex: none; } .ats-row input { flex: 1; }
-  .ats-row .rm { border: none; background: none; color: #b91c1c; cursor: pointer; font-size: 16px; }
-  .src-add-link { font-size: 12px; cursor: pointer; color: var(--accent); }
-
-  /* simple editor controls */
-  .seg2 { display: inline-flex; gap: 3px; background: #f1f2f5; border-radius: 9px; padding: 3px; }
-  .seg2 button { border: none; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 7px 14px; border-radius: 7px; cursor: pointer; }
-  .seg2 button.active { background: #fff; color: var(--accent); box-shadow: var(--shadow); }
-  .roster { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 14px; }
-  .roster label { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; cursor: pointer; font-weight: 500; }
-  .roster label input { margin-top: 2px; width: 15px; height: 15px; accent-color: var(--accent); flex: none; }
-  .roster .rnote { display: block; color: var(--faint); font-size: 11px; font-weight: 400; }
-  @media (max-width: 520px) { .roster { grid-template-columns: 1fr; } }
-
-  /* inline help tooltip (ⓘ badge with hover bubble) */
-  .tip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
-    border-radius: 50%; background: #e7e9ee; color: #6b7280; font-size: 10px; font-weight: 700; cursor: help; margin-left: 5px; vertical-align: middle; flex: none; }
-  .tip:hover { background: var(--accent); color: #fff; }
-  .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
-    width: max-content; max-width: 250px; background: #111827; color: #fff; font-size: 11.5px; font-weight: 400; line-height: 1.45;
-    text-align: left; padding: 8px 10px; border-radius: 8px; box-shadow: 0 6px 20px rgba(16,24,40,.22); opacity: 0; pointer-events: none; transition: opacity .14s; z-index: 60; white-space: normal; }
-  .tip:hover::after { opacity: 1; }
-
-  /* "how it works" help banner */
-  .help-banner { background: linear-gradient(135deg, #eef2ff, #f5f3ff); border: 1px solid #e0e7ff; border-radius: 14px;
-    padding: 14px 16px; margin-bottom: 18px; display: flex; gap: 14px; align-items: flex-start; }
-  .help-banner.hidden { display: none; }
-  .help-banner .ico { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); color: #fff; display: grid; place-items: center; flex: none; font-size: 17px; }
-  .help-banner h3 { margin: 0 0 4px; font-size: 13.5px; }
-  .help-banner p { margin: 0; font-size: 12.5px; color: var(--muted); }
-  .help-banner ul { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--muted); }
-  .help-banner ul li { margin: 3px 0; }
-  .help-banner .x { margin-left: auto; border: none; background: none; color: var(--faint); font-size: 20px; cursor: pointer; line-height: 1; align-self: flex-start; }
-
-  /* settings guide blocks */
-  .guide { background: #f7f8fb; border: 1px solid var(--line2); border-radius: 9px; padding: 10px 12px; font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; }
-  .guide b { color: var(--ink); } .guide code { background: #eef0f4; border-radius: 4px; padding: 0 4px; font-size: 11px; }
-
-  /* account-check drawer (wider, has a results table) */
-  .drawer.wide { width: 760px; }
-  .ac-drop { border: 1.5px dashed #cbd2dc; border-radius: 11px; padding: 16px; text-align: center; cursor: pointer; background: #fbfcfe; font-size: 13px; color: var(--muted); }
-  .ac-drop:hover { border-color: var(--accent); background: var(--accent-soft); }
-  .ac-drop b { color: var(--ink); }
-  .ac-sum { display: flex; gap: 16px; flex-wrap: wrap; margin: 12px 0; font-size: 13px; }
-  .ac-sum .k { background: #f4f5f8; border-radius: 9px; padding: 8px 12px; } .ac-sum .k b { font-size: 16px; }
-  table.ac { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  table.ac th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); padding: 8px 10px; border-bottom: 1px solid var(--line2); position: sticky; top: 0; background: #fff; }
-  table.ac td { padding: 8px 10px; border-bottom: 1px solid var(--line2); vertical-align: top; }
-  table.ac tr.none td { color: var(--faint); }
-  .ac-results { max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 11px; margin-top: 8px; }
-  .ac-preview { border: 1px solid var(--line); border-radius: 9px; margin-top: 10px; max-height: 230px; overflow-y: auto; }
-  .ac-preview table.ac td { color: var(--ink); }
-
-  /* Account Check section: saved-search list + detail */
-  .ac-listbar { display: flex; gap: 10px; align-items: center; margin: 14px 0 12px; }
-  .ac-listbar input[type=search] { flex: 1; min-width: 0; }
-  .ac-saved { display: flex; flex-direction: column; gap: 8px; }
-  .ac-empty { padding: 34px 18px; text-align: center; color: var(--faint); font-size: 13px; border: 1px dashed var(--line); border-radius: 12px; }
-  .ac-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px; cursor: pointer; transition: border-color .12s, background .12s; }
-  .ac-row:hover { border-color: #c7d2fe; background: #fafbff; }
-  .ac-row-main { flex: 1; min-width: 0; }
-  .ac-row-name { font-weight: 600; font-size: 13.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ac-row-sub { font-size: 12px; color: var(--muted); margin-top: 3px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  .ac-ago { color: var(--faint); }
-  .ac-mini-bar { height: 4px; background: #eef0f4; border-radius: 999px; overflow: hidden; margin-top: 7px; }
-  .ac-mini-bar > div { height: 100%; background: linear-gradient(90deg, #34d399, #0f9d6b); border-radius: 999px; transition: width .35s; }
-  .ac-row-del { border: none; background: none; color: var(--faint); font-size: 15px; cursor: pointer; padding: 4px 6px; border-radius: 7px; flex: none; }
-  .ac-row-del:hover { background: #fef2f2; color: #b91c1c; }
-  .ac-chip { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 700; text-transform: capitalize; }
-  .ac-chip.run::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; animation: acpulse 1.1s infinite; }
-  @keyframes acpulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
-  .ac-back { font-size: 12.5px; cursor: pointer; display: inline-block; margin-bottom: 6px; }
-  .ac-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 4px 0 4px; }
-  .ac-detail-head h3 { margin: 0 0 5px; font-size: 16px; }
-  .ac-detail-actions { display: flex; gap: 8px; flex: none; }
-  .ac-params { display: flex; flex-wrap: wrap; gap: 7px; }
-  .ac-pchip { background: #f4f5f8; border-radius: 8px; padding: 5px 10px; font-size: 12px; color: var(--muted); }
-  .ac-pchip b { color: var(--ink); }
-  .ac-diff { display: inline-block; color: var(--warn); font-weight: 700; cursor: help; margin-left: 2px; }
-
-  /* shared hiring.cafe filter panel (dashboard editor + account check) */
-  .hc-sec { font-size: 11px; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin: 18px 0 10px; }
-  .hc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .hc-grid .full { grid-column: 1 / -1; }
-  .hc-lab { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; color: var(--ink); }
-  .hc-lab .hint { font-weight: 400; color: var(--faint); font-size: 11.5px; }
-  .hc-row2 { display: flex; gap: 8px; align-items: center; }
-  .hc-row2 input { flex: 1; min-width: 0; }
-  .hc-mode { display: inline-flex; gap: 3px; background: #f1f2f5; border-radius: 9px; padding: 3px; }
-  .hc-mode button { border: none; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 8px 13px; border-radius: 7px; cursor: pointer; }
-  .hc-mode button.active { background: #fff; color: var(--accent); box-shadow: var(--shadow); }
-  .hc-note { font-size: 11.5px; color: var(--faint); margin-top: 7px; }
-  .hc-ms .ms-btn { width: 100%; justify-content: space-between; }
-  .hc-ms .ms-panel { left: 0; right: 0; min-width: 0; }
-  /* location autocomplete */
-  .hc-ac { position: relative; }
-  .hc-ac-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(16,24,40,.12); z-index: 40; max-height: 240px; overflow-y: auto; display: none; }
-  .hc-ac-menu.open { display: block; }
-  .hc-ac-item { padding: 8px 11px; font-size: 13px; cursor: pointer; }
-  .hc-ac-item:hover, .hc-ac-item.active { background: var(--accent-soft); }
-  .hc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .hc-chip { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
-  .hc-chip button { border: none; background: none; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
-
-  /* panel-head inline actions (Hide old / Restore) */
-  .ph-actions { display: flex; align-items: center; gap: 12px; }
-  .linklike { border: none; background: none; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 0; white-space: nowrap; }
-  .linklike:hover { text-decoration: underline; }
-  .linklike.danger { color: #b91c1c; }
-
-  /* On narrow screens, abandon the viewport-lock and let the whole page scroll normally. */
-  @media (max-width: 1080px) {
-    html, body { height: auto; overflow: auto; }
-    .wrap { display: block; padding-bottom: 40px; }
-    .layout { display: block; }
-    .panel { display: block; }
-    .layout > .panel { margin-bottom: 18px; }
-    .tbl-scroll, #companies { overflow: visible; }
-    thead th { position: static; }
-  }
-</style>
+<link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-<header>
-  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
-  <div class="brand"><h1>HyperSignal-Hiring</h1><p>Find hiring signals for free.</p></div>
-  <div class="live"><span class="dot"></span> live</div>
-</header>
+<nav class="sidebar" id="sidebar">
+  <div class="side-top">
+    <div class="side-brand">
+      <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
+      <div class="sb-name"><h1>HyperSignal</h1><p>Hiring signal radar</p></div>
+    </div>
+    <button class="side-collapse" id="sideCollapse" title="Collapse sidebar" aria-label="Toggle sidebar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg>
+    </button>
+  </div>
+  <div class="side-nav">
+    <button class="side-item active" data-view="clients" title="Client Monitoring">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
+      <span class="si-label">Client Monitoring</span>
+    </button>
+    <button class="side-item" data-view="accounts" title="Account Monitoring">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg></span>
+      <span class="si-label">Account Monitoring</span>
+    </button>
+    <button class="side-item" data-view="checking" title="Account Checking">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span>
+      <span class="si-label">Account Checking</span>
+    </button>
+  </div>
+  <div class="side-foot">
+    <button class="side-mini" id="settingsBtn" title="Settings">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></span>
+      <span class="si-label">Settings</span>
+    </button>
+    <button class="side-mini" id="helpBtn" title="How it works">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.7v.3"/><path d="M12 17h.01"/></svg></span>
+      <span class="si-label">How it works</span>
+    </button>
+  </div>
+</nav>
 
-<div class="wrap">
+<main class="main">
+<section class="view" id="viewMonitor">
+  <div class="view-head"><h2 id="monitorTitle">Client Monitoring</h2><p class="view-sub" id="monitorSub">Keyword-first: find everyone hiring for your roles, anywhere.</p></div>
+  <div class="wrap">
   <div class="viewbar">
     <div class="seg" id="clientTabs"></div>
     <div class="setup" id="setup"></div>
@@ -342,23 +54,20 @@
       <button class="pill fetch" id="fetchBtn" disabled>Fetch New Jobs</button>
       <button class="pill" id="editBtn">Edit</button>
       <button class="pill primary" id="newBtn">+ New search</button>
-      <button class="pill" id="acBtn" title="Account Check — are your target accounts hiring? Saved, searchable checks.">📋 Account Check</button>
-      <button class="pill" id="settingsBtn" title="Settings — retention & webhooks">⚙ Settings</button>
-      <button class="pill" id="helpBtn" title="How this works">?</button>
     </div>
   </div>
 
   <div class="help-banner hidden" id="helpBanner">
-    <div class="ico">✦</div>
+    <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg></div>
     <div>
-      <h3>How HyperSignal-Hiring works</h3>
-      <p>Each <b>search</b> (the tabs above) finds matching jobs and lists them below. Nothing leaves your machine unless you add a webhook to a search.</p>
+      <h3>How HyperSignal works</h3>
+      <p>Each tab above is a saved monitor — it finds matching roles and lists them below. Nothing leaves your machine unless you add a webhook.</p>
       <ul>
-        <li><b>Fetch New Jobs</b> pulls fresh postings now for the selected search. It searches every keyword across all results, so it can take a few minutes. A 5-minute cooldown prevents over-running — you can override with a warning.</li>
+        <li><b>Fetch New Jobs</b> pulls fresh postings now for the selected tab. It searches across all results, so it can take a few minutes. A 5-minute cooldown prevents over-running — you can override with a warning.</li>
         <li><b>Posted</b> shows the age when it's available; some listings don't include one, shown as “—”. Use <b>Posted within</b> to filter by freshness.</li>
-        <li><b>Editing</b> a search and saving re-checks stored jobs against the new rules. <b>Deleting</b> a search removes it and its matches; jobs other searches still match are kept.</li>
-        <li><b>Webhook</b> (set per search) POSTs new matches to your URL in batches — never old/historical jobs, and never duplicates.</li>
-        <li><b>⚙ Settings</b> lets you auto-hide or delete jobs once they're old, and cap webhook batch size.</li>
+        <li><b>Editing</b> a monitor and saving re-checks stored jobs against the new rules. <b>Deleting</b> one removes it and its matches; jobs other monitors still match are kept.</li>
+        <li><b>Webhook</b> (set per monitor) POSTs new matches to your URL in batches — never old/historical jobs, and never duplicates.</li>
+        <li><b>Settings</b> lets you auto-hide or delete jobs once they're old, and cap webhook batch size.</li>
       </ul>
     </div>
     <button class="x" id="helpClose" title="Dismiss">&times;</button>
@@ -376,7 +85,7 @@
 
   <div class="toolbar">
     <div class="ms" id="msRemote">
-      <button class="pill ms-btn" id="msRemoteBtn">Remote: any <span class="caret">▾</span></button>
+      <button class="pill ms-btn" id="msRemoteBtn">Remote: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel" id="msRemotePanel"></div>
     </div>
     <select id="status" title="Filter by whether the posting is still open">
@@ -402,6 +111,7 @@
         <h2>Matched postings</h2>
         <div class="ph-actions">
           <button class="linklike" id="verifyBtn" title="Re-check open postings' URLs; close any that return 404/gone">Verify open</button>
+          <button class="linklike" id="dedupeBtn" title="Merge duplicate postings — the same role appearing more than once — into a single row">Remove duplicates</button>
           <button class="linklike" id="restoreBtn" style="display:none"></button>
           <button class="linklike danger" id="hideOldBtn" style="display:none">Hide old…</button>
           <span class="meta" id="resultMeta"></span>
@@ -425,11 +135,12 @@
       </div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h2>Top hiring companies</h2><span class="meta">by open roles</span></div>
+      <div class="panel-head"><h2 id="companiesTitle">Top hiring companies</h2><span class="meta">by open roles</span></div>
       <div id="companies"><div class="vempty">Loading…</div></div>
     </div>
   </div>
-</div>
+  </div>
+</section>
 
 <div class="drawer-bg" id="drawerBg"></div>
 <aside class="drawer" id="drawer" aria-hidden="true">
@@ -449,6 +160,10 @@
     <div id="fFilters"></div>
 
     <div class="sec">Optional</div>
+    <div class="field">
+      <label>Monitor specific companies by domain <span class="hint">one bare domain per line — e.g. stripe.com</span> <span class="tip" data-tip="Each company is looked up directly by its domain (no name guessing). Use bare domains like stripe.com (not https://www.stripe.com/careers) for the most accurate results. All of that company's openings are pulled, then filtered by your keywords/date/location. Runs alongside any keyword search above.">i</span></label>
+      <textarea id="fOrgDomains" rows="2" placeholder="stripe.com&#10;notion.so"></textarea>
+    </div>
     <div class="field">
       <label>Exclude words <span class="hint">drop postings containing these</span></label>
       <textarea id="fExclude" rows="2" placeholder="senior&#10;manager"></textarea>
@@ -471,13 +186,9 @@
   </footer>
 </aside>
 
-<div class="drawer-bg" id="acBg"></div>
-<aside class="drawer wide" id="acDrawer" aria-hidden="true">
-  <header>
-    <h2 id="acTitle">Account Check</h2>
-    <button class="x" id="acCloseX" title="Close">&times;</button>
-  </header>
-  <div class="body">
+<section class="view" id="viewChecking" hidden>
+  <div class="view-head"><h2 id="acTitle">Account Checking</h2><p class="view-sub">One-off snapshot — upload a list and see who's hiring right now. Saved &amp; exportable.</p></div>
+  <div class="wrap">
 
     <!-- SCREEN: saved searches list -->
     <div id="acScreenList">
@@ -491,20 +202,20 @@
 
     <!-- SCREEN: new check -->
     <div id="acScreenNew" style="display:none">
-      <a class="ac-back" id="acNewBack">← Back to saved checks</a>
-      <div class="guide">Name this check, upload a CSV of your target accounts (pick the <b>company-name column</b> — preview shown), then set the role &amp; filters. We check each company across 40+ job boards and applicant systems. The export lists the <b>matched company name</b> so you can confirm the right employer.</div>
+      <a class="ac-back" id="acNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
+      <div class="guide" id="acGuide">Name this check, upload a CSV of your target accounts (pick the <b>domain column</b> — e.g. <code>stripe.com</code>), then set the role &amp; filters. Each company is looked up directly by its domain, and you can optionally pull each matched role's full description.</div>
 
       <div class="sec">Name this check</div>
       <div class="field"><input type="text" id="acName" placeholder="e.g. Q3 target accounts — support roles" /></div>
 
-      <div class="sec">1 · Companies</div>
+      <div class="sec" id="acSecList">1 · Company domains <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/careers) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
       <div class="field">
-        <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of companies<span class="rnote" style="display:block">up to 50 MB</span></div>
+        <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">one bare domain per row — e.g. stripe.com</span></div>
         <input type="file" id="acFile" accept=".csv,text/csv,text/plain" style="display:none" />
         <div id="acMapWrap" style="display:none; margin-top:10px">
           <div class="grid2">
             <div class="field" style="margin-bottom:0">
-              <label>Which column is the company name?</label>
+              <label>Which column has the domain?</label>
               <select id="acColumn"></select>
             </div>
             <div class="field" style="margin-bottom:0; display:flex; align-items:flex-end">
@@ -513,7 +224,7 @@
           </div>
           <div class="ac-preview" id="acPreview"></div>
         </div>
-        <textarea id="acNames" rows="3" placeholder="Stripe&#10;Infobip&#10;Shopify" style="display:none; margin-top:8px"></textarea>
+        <textarea id="acNames" rows="3" placeholder="stripe.com&#10;notion.so&#10;shopify.com" style="display:none; margin-top:8px"></textarea>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px">
           <span class="hint" id="acCount">No file selected</span>
           <a class="src-add-link" id="acPasteToggle">or paste a list instead</a>
@@ -524,6 +235,9 @@
       <div class="field">
         <label>Role keywords <span class="hint">one per line — blank = any role</span></label>
         <textarea id="acKeywords" rows="2" placeholder="customer support&#10;data entry"></textarea>
+      </div>
+      <div class="field" id="acDescWrap" style="margin-top:-4px">
+        <label class="check"><input type="checkbox" id="acScrapeDesc" /> Also scrape full job descriptions <span class="hint">slower — one extra page fetch per matched role</span></label>
       </div>
       <!-- shared hiring.cafe filter panel (rendered by renderHcFilters) -->
       <div id="acFilters"></div>
@@ -536,12 +250,12 @@
 
     <!-- SCREEN: detail (params + live-building results) -->
     <div id="acScreenDetail" style="display:none">
-      <a class="ac-back" id="acDetailBack">← Back to saved checks</a>
+      <a class="ac-back" id="acDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
       <div class="ac-detail-head">
         <div><h3 id="acDName"></h3><span id="acDStatus"></span></div>
         <div class="ac-detail-actions">
-          <button class="btn danger" id="acStop" type="button" style="display:none">■ Stop</button>
-          <button class="btn" id="acDownload" type="button" style="display:none">⬇ Export CSV</button>
+          <button class="btn danger" id="acStop" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
+          <button class="btn" id="acDownload" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
           <button class="btn danger" id="acDelete" type="button">Delete</button>
         </div>
       </div>
@@ -563,7 +277,8 @@
     </div>
 
   </div>
-</aside>
+</section>
+</main>
 
 <div class="drawer-bg" id="settingsBg"></div>
 <aside class="drawer" id="settingsDrawer" aria-hidden="true">
@@ -603,915 +318,72 @@
   </footer>
 </aside>
 
-<script>
-const $ = (id) => document.getElementById(id);
-const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [] };
+<!-- Account Monitoring: watchlist editor (domains + role filter + cadence + webhook) -->
+<div class="drawer-bg" id="wlBg"></div>
+<aside class="drawer" id="wlDrawer" aria-hidden="true">
+  <header>
+    <h2 id="wlTitle">New watchlist</h2>
+    <button class="x" id="wlCloseX" title="Close">&times;</button>
+  </header>
+  <div class="body">
+    <div class="guide">Watch a fixed list of <b>company domains</b> for specific roles. Each company is looked up directly by its domain — no name guessing. New matching roles fire your webhook (and show on the dashboard). Strictly scoped to the companies you list: it never crawls the whole market.</div>
 
-const SRC_COLORS = {
-  craigslist: ["#fff4e6", "#b45309"], rss: ["#e6fbf6", "#0f766e"], ats: ["#eef2ff", "#4f46e5"],
-  muse: ["#fdf2f8", "#be185d"], remotive: ["#ecfdf3", "#15803d"], hnalgolia: ["#fff7ed", "#c2410c"],
-  wpjm: ["#eff6ff", "#1d4ed8"], himalayas: ["#eef2ff", "#3730a3"],
-  hiringcafe: ["#fef3c7", "#92400e"], refereeai: ["#e0f2fe", "#0369a1"], simplyhired: ["#dcfce7", "#166534"],
-  default: ["#f3f4f6", "#4b5563"],
-};
-const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
-const fmtNum = (n) => Number(n).toLocaleString();
-const fmtTime = (s) => s ? new Date(s.replace(" ", "T") + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
-function fmtAgo(s) {
-  if (!s) return '<span style="color:var(--faint)">—</span>';
-  const iso = s.includes("T") ? s : s.replace(" ", "T") + "Z";
-  const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
-  if (isNaN(mins) || mins < 0) return '<span style="color:var(--faint)">—</span>';
-  const txt = mins < 60 ? (mins <= 1 ? "just now" : mins + "m ago")
-    : mins < 1440 ? Math.floor(mins / 60) + "h ago"
-    : mins < 43200 ? Math.floor(mins / 1440) + "d ago"
-    : Math.floor(mins / 43200) + "mo ago";
-  return `<span style="color:${mins < 2880 ? "var(--good)" : "var(--muted)"}">${txt}</span>`;
-}
-function srcChip(source) { const k = String(source).split(":")[0]; const [bg, fg] = SRC_COLORS[k] || SRC_COLORS.default; return `<span class="src" style="background:${bg};color:${fg}">${esc(k)}</span>`; }
+    <div class="field"><label>Name this watchlist</label><input type="text" id="wlName" placeholder="e.g. Q3 target accounts" /></div>
 
-let CONFIGS = [];
-
-async function loadConfig() {
-  CONFIGS = await (await fetch("/api/config")).json();
-  // segmented client tabs: All + each client
-  const allCount = CONFIGS.reduce((a, c) => a + c.matches, 0);
-  const tabs = [`<button data-c="" class="${state.client === "" ? "active" : ""}">All clients <span class="cnt">${fmtNum(allCount)}</span></button>`]
-    .concat(CONFIGS.map(c => `<button data-c="${esc(c.name)}" class="${state.client === c.name ? "active" : ""}">${esc(c.name)} <span class="cnt">${fmtNum(c.matches)}</span></button>`));
-  $("clientTabs").innerHTML = tabs.join("");
-  $("clientTabs").querySelectorAll("button").forEach(b => b.onclick = () => selectClient(b.dataset.c));
-  renderSetup();
-}
-
-function renderSetup() {
-  $("editBtn").disabled = !state.client;
-  $("fetchBtn").disabled = !state.client;
-  if (state.client) refreshFetchStatus();
-  const c = CONFIGS.find(x => x.name === state.client);
-  if (!c) {
-    $("setup").innerHTML = `<span><b>${CONFIGS.length}</b> clients configured · combined view</span>`;
-    return;
-  }
-  const dpd = c.datePostedDays ? `≤${c.datePostedDays}d` : "any time";
-  const wp = (c.workplaceTypes || []).length ? c.workplaceTypes.join(", ") : "any workplace";
-  const sl = (c.seniorityLevels || []).length ? c.seniorityLevels.join(", ") : "";
-  $("setup").innerHTML = `
-    <span><b>${c.keywords}</b> keyword${c.keywords === 1 ? "" : "s"}</span>
-    <span><b>${c.sourceMode === "corporate_local" ? "Corporate + Local" : "Corporate"}</b></span>
-    ${sl ? `<span><b>${esc(sl)}</b></span>` : ""}
-    <span>📍 <b>${esc(c.location || "anywhere")}</b>${c.locationCount > 1 ? ` +${c.locationCount - 1}` : ""}</span>
-    <span>${esc(wp)}</span>
-    <span>posted: <b>${dpd}</b></span>
-    <span class="wh ${c.hasWebhook ? "on" : "off"}"><span class="d"></span>${c.hasWebhook ? "webhook set" : "dashboard only"}</span>`;
-}
-
-function selectClient(name) {
-  state.client = name; state.offset = 0;
-  localStorage.setItem("se_client", name);
-  $("clientTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.c === name));
-  $("tablePanel").classList.toggle("hide-client", name !== ""); // show Client column only in All view
-  renderSetup(); loadStats(); loadMatches();
-}
-
-async function loadStats() {
-  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-  const s = await (await fetch("/api/stats" + p)).json();
-  $("stats").innerHTML = [
-    ["Jobs scanned", fmtNum(s.totalJobs)],
-    [state.client ? "Matches (this client)" : "Total matches", fmtNum(s.totalMatches)],
-    ["Open now", fmtNum(s.statusCounts?.open ?? 0)],
-    ["Companies hiring", s.topCompanies.length],
-  ].map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
-
-  const stSel = $("state"), cur = stSel.value;
-  stSel.innerHTML = '<option value="">All states</option>' + s.byState.map(r => `<option value="${r.state}">${r.state} (${r.c})</option>`).join("");
-  stSel.value = cur;
-
-  $("companies").innerHTML = s.topCompanies.length
-    ? s.topCompanies.map(c => `<div class="vrow"><span class="co">${esc(c.company)}${c.has_repeat ? '<span class="badge" title="re-posted role">⟳ repeat</span>' : ''}</span><span class="n">${c.open_roles} roles${!state.client ? ' · ' + esc(c.client) : ''}</span></div>`).join("")
-    : '<div class="vempty">No company has ≥2 matched roles in this view yet.</div>';
-}
-
-function filterParams() {
-  const p = new URLSearchParams();
-  if (state.client) p.set("client", state.client);
-  if ($("state").value) p.set("state", $("state").value);
-  if ($("status").value) p.set("status", $("status").value);
-  if ($("q").value) p.set("q", $("q").value);
-  if ($("since").value) p.set("postedWithinDays", $("since").value);
-  if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
-  return p;
-}
-
-async function loadMatches() {
-  const p = filterParams();
-  p.set("limit", state.limit); p.set("offset", state.offset);
-  const data = await (await fetch("/api/matches?" + p)).json();
-  state.total = data.total;
-  $("empty").style.display = data.items.length ? "none" : "block";
-  $("rows").innerHTML = data.items.map(r => `
-    <tr>
-      <td class="col-client"><span class="chip client">${esc(r.client)}</span></td>
-      <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
-      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
-      <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
-      <td>${r.state ? `<span class="chip state">${r.state}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
-      <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
-      <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
-      <td style="color:var(--faint);white-space:nowrap">${fmtAgo(r.matchedAt)}</td>
-      <td class="reason">${esc(r.matchReason)}</td>
-    </tr>`).join("");
-  renderPager();
-  refreshOldSummary();
-}
-
-// ---- Reversible "Hide old jobs" — scoped to the current tab (All clients = every search) ----
-let oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 };
-async function refreshOldSummary() {
-  try {
-    const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-    oldSummary = await (await fetch("/api/jobs/old-summary" + p)).json();
-  } catch { oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 }; }
-  const hideBtn = $("hideOldBtn"), restoreBtn = $("restoreBtn");
-  hideBtn.style.display = oldSummary.oldCount > 0 ? "inline" : "none";
-  hideBtn.textContent = `Hide ${fmtNum(oldSummary.oldCount)} old`;
-  restoreBtn.style.display = oldSummary.hiddenCount > 0 ? "inline" : "none";
-  restoreBtn.textContent = `Restore ${fmtNum(oldSummary.hiddenCount)} hidden`;
-}
-const scopeLabel = () => state.client ? `"${state.client}"` : `ALL ${CONFIGS.length} searches`;
-$("hideOldBtn").onclick = async () => {
-  if (!oldSummary.oldCount) return;
-  const note = state.client ? "Other searches keep these jobs." : "This affects every search.";
-  if (!confirm(`Hide ${oldSummary.oldCount.toLocaleString()} job(s) older than ${oldSummary.days} days from ${scopeLabel()}?\n\nThey stay in the database — you can Restore them anytime. ${note}`)) return;
-  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-  await fetch("/api/jobs/hide-old" + p, { method: "POST" });
-  loadConfig(); loadStats(); loadMatches();
-};
-$("restoreBtn").onclick = async () => {
-  if (!oldSummary.hiddenCount) return;
-  if (!confirm(`Restore ${oldSummary.hiddenCount.toLocaleString()} hidden job(s) to ${scopeLabel()}?`)) return;
-  const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-  await fetch("/api/jobs/restore" + p, { method: "POST" });
-  loadConfig(); loadStats(); loadMatches();
-};
-$("verifyBtn").onclick = async () => {
-  const scope = state.client ? `"${state.client}"` : "ALL searches";
-  if (!confirm(`Re-check the OPEN postings in ${scope} by visiting their URLs, and mark any that are gone (404) as Closed?\n\nOne request per job (up to 400 at a time), so it can take a moment. Bot-walled pages are left Open to avoid false closes.`)) return;
-  const btn = $("verifyBtn"), orig = btn.textContent;
-  btn.textContent = "Verifying…"; btn.disabled = true;
-  try {
-    const p = state.client ? "?client=" + encodeURIComponent(state.client) : "";
-    const r = await (await fetch("/api/jobs/verify" + p, { method: "POST" })).json();
-    alert(`Checked ${r.checked} open posting(s); closed ${r.closed} that were gone.`);
-    loadStats(); loadMatches();
-  } catch (e) { alert("Verify failed: " + e.message); }
-  finally { btn.textContent = orig; btn.disabled = false; }
-};
-
-function renderPager() {
-  const start = state.total ? state.offset + 1 : 0;
-  const end = Math.min(state.offset + state.limit, state.total);
-  const pages = Math.max(1, Math.ceil(state.total / state.limit));
-  $("resultMeta").textContent = `${fmtNum(state.total)} match${state.total === 1 ? "" : "es"}`;
-  $("pageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(state.total)}`;
-  $("pageNum").textContent = `Page ${Math.floor(state.offset / state.limit) + 1} of ${pages}`;
-  $("prev").disabled = state.offset === 0;
-  $("next").disabled = end >= state.total;
-}
-
-function resetAndLoad() { state.offset = 0; loadMatches(); }
-for (const id of ["state", "since", "status"]) $(id).onchange = resetAndLoad;
-$("pageSize").onchange = () => { state.limit = Number($("pageSize").value); resetAndLoad(); };
-const scrollResultsTop = () => $("tblScroll")?.scrollTo({ top: 0, behavior: "smooth" });
-$("prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); loadMatches(); scrollResultsTop(); };
-$("next").onclick = () => { state.offset += state.limit; loadMatches(); scrollResultsTop(); };
-let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(resetAndLoad, 250); };
-
-// ---- multi-select dropdowns (sources + remote) ----
-const REMOTE_OPTS = [["remote", "Remote"], ["onsite", "On-site"]];
-
-function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
-  const panel = $(panelId), btn = $(btnId);
-  panel.innerHTML = opts.map(([v, l]) => `<label class="ms-opt"><input type="checkbox" value="${v}" ${sel.includes(v) ? "checked" : ""}/> ${l}</label>`).join("")
-    + `<div class="ms-foot"><a data-act="all">Select all</a><a data-act="none">Clear</a></div>`;
-  const sync = () => {
-    sel.length = 0;
-    panel.querySelectorAll('input:checked').forEach((c) => sel.push(c.value));
-    btn.innerHTML = `${label}${sel.length ? ` <span class="badge">${sel.length}</span>` : ""} <span class="caret">▾</span>`;
-    onChange();
-  };
-  panel.onclick = (e) => e.stopPropagation(); // keep dropdown open while checking boxes
-  panel.querySelectorAll('input').forEach((c) => c.onchange = sync);
-  panel.querySelectorAll('.ms-foot a').forEach((a) => a.onclick = (e) => {
-    e.stopPropagation();
-    panel.querySelectorAll('input').forEach((c) => c.checked = a.dataset.act === "all");
-    sync();
-  });
-  btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
-}
-document.addEventListener('click', () => document.querySelectorAll('.ms-panel').forEach((p) => p.classList.remove('open')));
-buildMultiselect("msRemotePanel", "msRemoteBtn", REMOTE_OPTS, state.remoteSel, "Remote", () => { $("msRemoteBtn").innerHTML = `Remote: ${state.remoteSel.length === 1 ? (state.remoteSel[0] === "remote" ? "remote" : "on-site") : "any"} <span class="caret">▾</span>`; resetAndLoad(); });
-
-// ================= Shared hiring.cafe filter panel (dashboard editor + account check) =================
-// Option vocabularies match hiring.cafe exactly (see docs/hiringcafe-contract.md).
-const HCO = {
-  workplaceTypes: ["Remote", "Hybrid", "Onsite", "Field"],
-  commitmentTypes: ["Full Time", "Part Time", "Contract", "Internship", "Temporary", "Seasonal", "Volunteer"],
-  seniorityLevels: ["No Prior Experience Required", "Entry Level", "Mid Level", "Senior Level"],
-  roleTypes: ["Individual Contributor", "People Manager"],
-  securityClearances: ["None", "Confidential", "Secret", "Top Secret", "Top Secret/SCI", "Public Trust", "Interim Clearances", "Other"],
-  organizationTypes: ["private", "public", "non-profit", "government", "cooperative / mutual"],
-  fundingStages: ["angel", "pre-seed", "seed", "series a", "series b", "series c", "series d", "series e", "series f", "series g", "series h", "series i", "crowdfunding", "private equity", "convertible note", "debt financing", "secondary market", "grant", "corporate round", "initial coin offering (ico)", "post-ipo equity", "post-ipo debt", "post-ipo secondary", "non-equity assistance", "funding round"],
-  salaryFrequency: ["Hourly", "Daily", "Weekly", "Bi-Weekly", "Monthly", "Yearly"],
-  companySizes: [[1, 10], [11, 50], [51, 200], [201, 500], [501, 1000], [1001, 2000], [2001, 5000], [5001, 10000], [10001, null]],
-  sortBy: [["default", "Relevance"], ["date", "Most recent"], ["date_asc", "Oldest"], ["compensation_desc", "Highest salary"], ["compensation_asc", "Lowest salary"], ["experience_asc", "Least experience"], ["experience_desc", "Most experience"]],
-  departments: ["Software Development", "Information Technology", "Engineering", "Data and Analytics", "Product Management", "Design", "Quality Assurance", "Project and Program Management", "Business Operations", "Legal and Compliance", "Finance and Accounting", "Human Resources", "Administrative & Clerical Support", "Sales", "Marketing", "Communications and Public Affairs", "Business Development", "Healthcare Services - Advanced Practice", "Healthcare Services - Allied Health", "Healthcare Services - Nursing", "Healthcare Services - Pharmacy", "Healthcare Services - Veterinary", "Customer Service", "Social Services", "Skilled Trades - Construction", "Skilled Trades - Mechanical and Electrical", "Skilled Trades - Manufacturing and Industrial", "Skilled Trades - Maintenance and Repair", "Skilled Trades - General Labor", "Transportation Services", "Supply Chain / Logistics / Procurement", "Environment, Health, and Safety", "Research and Development (R&D)", "Education services", "Food and Beverage Services", "Protective Services", "Custodial Services"],
-  currencies: ["USD", "EUR", "GBP", "CAD", "AUD", "INR", "SGD", "BRL", "MXN"],
-};
-const HC_LABELS = { workplaceTypes: "Workplace", commitmentTypes: "Job type", seniorityLevels: "Experience", roleTypes: "Role", departments: "Department", companySizeRanges: "Company size", organizationTypes: "Org type", fundingStages: "Funding", securityClearances: "Clearance" };
-const HC_MS_FIELDS = ["workplaceTypes", "commitmentTypes", "seniorityLevels", "roleTypes", "departments", "companySizeRanges", "organizationTypes", "fundingStages", "securityClearances"];
-const titleCase = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
-const sizeLabel = ([a, b]) => b == null ? `${a.toLocaleString()}+` : `${a.toLocaleString()}–${b.toLocaleString()}`;
-const sizeKey = ([a, b]) => `${a}-${b == null ? "" : b}`;
-const hcState = {}; // prefix -> { mode, locations:[], <field>:[] }
-
-function hcMsOpts(field) {
-  if (field === "companySizeRanges") return HCO.companySizes.map((s) => [sizeKey(s), sizeLabel(s)]);
-  if (field === "fundingStages" || field === "organizationTypes") return HCO[field].map((v) => [v, titleCase(v)]);
-  return HCO[field].map((v) => [v, v]);
-}
-function refreshMsBtn(p, f) {
-  const n = hcState[p][f].length;
-  $(`${p}_${f}_btn`).innerHTML = `${HC_LABELS[f]}${n ? ` <span class="badge">${n}</span>` : ""} <span class="caret">▾</span>`;
-}
-function renderLocChips(p) {
-  const box = $(p + "_locChips");
-  box.innerHTML = hcState[p].locations.map((pl, i) => `<span class="hc-chip"><b>${esc(pl.formatted_address || "")}</b><button type="button" data-i="${i}" title="Remove">×</button></span>`).join("");
-  box.querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].locations.splice(Number(b.dataset.i), 1); renderLocChips(p); });
-}
-function wireLocationAc(p) {
-  const inp = $(p + "_locInput"), menu = $(p + "_locMenu"); let t, items = [];
-  inp.oninput = () => {
-    clearTimeout(t); const q = inp.value.trim();
-    if (q.length < 2) { menu.classList.remove("open"); return; }
-    t = setTimeout(async () => {
-      try {
-        const d = await (await fetch("/api/location-autocomplete?q=" + encodeURIComponent(q))).json();
-        items = d.items || [];
-        menu.innerHTML = items.length ? items.map((it, i) => `<div class="hc-ac-item" data-i="${i}">${esc(it.label)}</div>`).join("") : `<div class="hc-ac-item" style="color:var(--faint)">No matches</div>`;
-        menu.classList.add("open");
-        menu.querySelectorAll(".hc-ac-item[data-i]").forEach((el) => el.onclick = () => {
-          const it = items[Number(el.dataset.i)];
-          if (it?.place) { hcState[p].locations.push(it.place); renderLocChips(p); }
-          inp.value = ""; menu.classList.remove("open");
-        });
-      } catch { menu.classList.remove("open"); }
-    }, 220);
-  };
-  inp.onblur = () => setTimeout(() => menu.classList.remove("open"), 200);
-}
-function renderHcFilters(p) {
-  hcState[p] = { mode: "corporate", locations: [], workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], roleTypes: [], fundingStages: [], securityClearances: [], organizationTypes: [], companySizeRanges: [] };
-  const ms = (field) => `<div class="field hc-ms"><label class="hc-lab">${HC_LABELS[field]}</label><div class="ms"><button type="button" class="pill ms-btn" id="${p}_${field}_btn">${HC_LABELS[field]} <span class="caret">▾</span></button><div class="ms-panel" id="${p}_${field}_panel"></div></div></div>`;
-  $(p + "Filters").innerHTML = `
-    <div class="hc-sec">Sources</div>
-    <div class="hc-mode" id="${p}_mode">
-      <button type="button" data-v="corporate" class="active">Corporate</button>
-      <button type="button" data-v="corporate_local">Corporate + Local Businesses</button>
+    <div class="sec">1 · Domains to watch <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/jobs) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
+    <div class="field">
+      <div class="ac-drop" id="wlDrop">Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span></div>
+      <input type="file" id="wlFile" accept=".csv,text/csv,text/plain" style="display:none" />
+      <textarea id="wlDomains" rows="5" placeholder="stripe.com&#10;notion.so&#10;fpc-global.com" style="margin-top:8px"></textarea>
+      <div class="hint" id="wlCount" style="margin-top:6px">No domains yet</div>
     </div>
-    <div class="hc-note">Corporate searches hiring.cafe (40+ ATS &amp; boards). “+ Local” also searches Craigslist &amp; SimplyHired for small/local businesses (keyword + location only — the advanced filters below apply to Corporate results).</div>
-    <div class="hc-sec">Location</div>
-    <div class="field hc-ac">
-      <input type="text" id="${p}_locInput" placeholder="Type a city, state, or country…" autocomplete="off" />
-      <div class="hc-ac-menu" id="${p}_locMenu"></div>
-      <div class="hc-chips" id="${p}_locChips"></div>
+
+    <div class="sec">2 · Role filter <span class="hint">applied locally to each account's openings</span></div>
+    <div class="field">
+      <label>Role keywords <span class="hint">one per line — blank = any role at the account</span></label>
+      <textarea id="wlKeywords" rows="2" placeholder="customer support&#10;sales development"></textarea>
     </div>
-    <div class="hc-sec">Role &amp; workplace</div>
-    <div class="hc-grid">
-      ${ms("workplaceTypes")}${ms("commitmentTypes")}${ms("seniorityLevels")}${ms("roleTypes")}${ms("departments")}
-      <div class="field"><label class="hc-lab">Posted within</label><select id="${p}_date"><option value="0">Any time</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div>
+    <div class="grid2">
+      <div class="field" style="margin-bottom:0">
+        <label>Posted within</label>
+        <select id="wlSince">
+          <option value="0">Any time</option>
+          <option value="7">7 days</option>
+          <option value="14">14 days</option>
+          <option value="30">30 days</option>
+          <option value="60">60 days</option>
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label>Check every</label>
+        <select id="wlCadence">
+          <option value="0 * * * *">Hour</option>
+          <option value="0 */6 * * *" selected>6 hours</option>
+          <option value="0 */12 * * *">12 hours</option>
+          <option value="0 9 * * *">Day (9am)</option>
+        </select>
+      </div>
     </div>
-    <div class="hc-grid">
-      <div class="field"><label class="hc-lab">Min years experience</label><input type="number" id="${p}_yoeMin" min="0" max="20" placeholder="any" /></div>
-      <div class="field"><label class="hc-lab">Max years experience</label><input type="number" id="${p}_yoeMax" min="0" max="20" placeholder="any" /></div>
+    <div class="field">
+      <label>Exclude words <span class="hint">drop postings containing these</span></label>
+      <textarea id="wlExclude" rows="2" placeholder="senior&#10;intern"></textarea>
     </div>
-    <div class="hc-sec">Compensation</div>
-    <div class="hc-grid">
-      <div class="field"><label class="hc-lab">Min salary</label><input type="number" id="${p}_salMin" min="0" placeholder="any" /></div>
-      <div class="field"><label class="hc-lab">Max salary</label><input type="number" id="${p}_salMax" min="0" placeholder="any" /></div>
-      <div class="field"><label class="hc-lab">Currency</label><select id="${p}_cur">${HCO.currencies.map((c) => `<option>${c}</option>`).join("")}</select></div>
-      <div class="field"><label class="hc-lab">Pay period</label><select id="${p}_freq">${HCO.salaryFrequency.map((f) => `<option ${f === "Yearly" ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+
+    <div class="sec">3 · Notify</div>
+    <div class="field">
+      <label>Webhook <span class="hint">Slack/Zapier/CRM — blank = dashboard only</span></label>
+      <div class="inline"><input type="url" id="wlWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="wlTest" type="button">Test</button></div>
     </div>
-    <label class="check" style="margin-top:6px"><input type="checkbox" id="${p}_transparent" /> Only jobs with a published salary</label>
-    <div class="hc-sec">Company</div>
-    <div class="hc-grid">
-      ${ms("companySizeRanges")}${ms("organizationTypes")}${ms("fundingStages")}${ms("securityClearances")}
-      <div class="field"><label class="hc-lab">Founded after</label><input type="number" id="${p}_yrMin" min="1800" max="2030" placeholder="any" /></div>
-      <div class="field"><label class="hc-lab">Founded before</label><input type="number" id="${p}_yrMax" min="1800" max="2030" placeholder="any" /></div>
-    </div>
-    <div class="hc-sec">Sort</div>
-    <div class="field"><label class="hc-lab">Order results by</label><select id="${p}_sort">${HCO.sortBy.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
-  `;
-  $(p + "_mode").querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].mode = b.dataset.v; $(p + "_mode").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b)); });
-  for (const f of HC_MS_FIELDS) { buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), hcState[p][f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
-  wireLocationAc(p);
-}
-function collectHcFilters(p) {
-  const st = hcState[p];
-  const num = (id) => { const v = $(p + "_" + id).value.trim(); return v === "" ? null : Number(v); };
-  const sizes = st.companySizeRanges.map((k) => { const [a, b] = k.split("-"); return [Number(a), b === "" ? null : Number(b)]; });
-  return {
-    sourceMode: st.mode, locations: st.locations.slice(),
-    workplaceTypes: st.workplaceTypes.slice(), commitmentTypes: st.commitmentTypes.slice(),
-    seniorityLevels: st.seniorityLevels.slice(), departments: st.departments.slice(),
-    roleTypes: st.roleTypes.slice(), organizationTypes: st.organizationTypes.slice(),
-    fundingStages: st.fundingStages.slice(), securityClearances: st.securityClearances.slice(),
-    companySizeRanges: sizes,
-    yoeMin: num("yoeMin"), yoeMax: num("yoeMax"),
-    salaryMin: num("salMin"), salaryMax: num("salMax"),
-    salaryCurrency: $(p + "_cur").value, salaryFrequency: $(p + "_freq").value,
-    onlyTransparentSalary: $(p + "_transparent").checked,
-    minYearFounded: num("yrMin"), maxYearFounded: num("yrMax"),
-    datePostedDays: Number($(p + "_date").value) || 0,
-    sortBy: $(p + "_sort").value,
-  };
-}
-function fillHcFilters(p, s) {
-  s = s || {}; const st = hcState[p];
-  st.mode = s.sourceMode || "corporate";
-  $(p + "_mode").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.v === st.mode));
-  st.locations = Array.isArray(s.locations) ? s.locations.slice() : []; renderLocChips(p);
-  const arrs = { workplaceTypes: s.workplaceTypes, commitmentTypes: s.commitmentTypes, seniorityLevels: s.seniorityLevels, departments: s.departments, roleTypes: s.roleTypes, organizationTypes: s.organizationTypes, fundingStages: s.fundingStages, securityClearances: s.securityClearances };
-  for (const [f, arr] of Object.entries(arrs)) { st[f] = (arr || []).slice(); buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), st[f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
-  st.companySizeRanges = (s.companySizeRanges || []).map((t) => `${t[0]}-${t[1] == null ? "" : t[1]}`);
-  buildMultiselect(`${p}_companySizeRanges_panel`, `${p}_companySizeRanges_btn`, hcMsOpts("companySizeRanges"), st.companySizeRanges, "Company size", () => refreshMsBtn(p, "companySizeRanges")); refreshMsBtn(p, "companySizeRanges");
-  const setv = (id, v) => { $(p + "_" + id).value = v == null ? "" : v; };
-  setv("yoeMin", s.yoeMin); setv("yoeMax", s.yoeMax); setv("salMin", s.salaryMin); setv("salMax", s.salaryMax);
-  $(p + "_cur").value = s.salaryCurrency || "USD"; $(p + "_freq").value = s.salaryFrequency || "Yearly";
-  $(p + "_transparent").checked = !!s.onlyTransparentSalary;
-  setv("yrMin", s.minYearFounded); setv("yrMax", s.maxYearFounded);
-  $(p + "_date").value = String(s.datePostedDays || 0); $(p + "_sort").value = s.sortBy || "default";
-}
-renderHcFilters("f");
-renderHcFilters("ac");
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="wlActive" checked /> Active — keep this watchlist running</label>
+  </div>
+  <footer>
+    <button class="btn danger" id="wlDelete" type="button">Delete</button>
+    <button class="btn ghost" id="wlCancel" type="button">Cancel</button>
+    <button class="btn primary" id="wlSave" type="button">Save watchlist</button>
+    <span class="msg" id="wlMsg"></span>
+  </footer>
+</aside>
 
-// ---- Fetch New Jobs (live SSE progress + cooldown) ----
-let cooldownTimer = null;
-async function refreshFetchStatus() {
-  if (!state.client) return;
-  try {
-    const s = await (await fetch(`/api/clients/${encodeURIComponent(state.client)}/fetch-status`)).json();
-    paintFetchBtn(s.inProgress, s.cooldownMs);
-  } catch {}
-}
-function paintFetchBtn(running, cooldownMs) {
-  const btn = $("fetchBtn");
-  clearInterval(cooldownTimer);
-  if (running) { btn.disabled = true; btn.textContent = "Fetching…"; return; }
-  btn.disabled = !state.client;
-  if (cooldownMs > 0) {
-    const tick = () => {
-      const left = Math.max(0, cooldownMs - (Date.now() - start));
-      const s = Math.ceil(left / 1000);
-      btn.textContent = `Fetch (${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")})`;
-      if (left <= 0) { clearInterval(cooldownTimer); btn.textContent = "Fetch New Jobs"; }
-    };
-    const start = Date.now();
-    tick(); cooldownTimer = setInterval(tick, 1000);
-  } else btn.textContent = "Fetch New Jobs";
-}
-function startFetch(override) {
-  const client = state.client;
-  if (!client) return;
-  $("fetchwrap").classList.add("show");
-  $("fpStatus").textContent = "Starting…"; $("fpNums").textContent = ""; $("fpBar").style.width = "0%"; $("fpLog").innerHTML = "";
-  $("fetchBtn").disabled = true; $("fetchBtn").textContent = "Fetching…";
-  let total = 0, done = 0;
-  const es = new EventSource(`/api/clients/${encodeURIComponent(client)}/fetch-stream${override ? "?override=1" : ""}`);
-  const log = (msg, cls) => { const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = msg; $("fpLog").prepend(d); };
-  es.addEventListener("start", (e) => { total = JSON.parse(e.data).total; $("fpNums").textContent = `0 / ${total}`; });
-  es.addEventListener("progress", (e) => {
-    const p = JSON.parse(e.data);
-    if (p.phase === "start") $("fpStatus").textContent = `Fetching ${p.source}…`;
-    else {
-      done = p.index + 1;
-      $("fpBar").style.width = `${Math.round((done / total) * 100)}%`;
-      $("fpNums").textContent = `${done} / ${total}`;
-      if (p.error && p.error !== "disabled") log(`${p.source}: ${p.error}`, "err");
-      else log(`${p.source}: ${p.fetched} fetched, ${p.fresh} new, ${p.matched} matched`, "ok");
-    }
-  });
-  es.addEventListener("cooldown", (e) => {
-    es.close();
-    const sec = Math.ceil(JSON.parse(e.data).remainingMs / 1000);
-    $("fetchwrap").classList.remove("show");
-    if (confirm(`This client was fetched recently (cooldown ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} left).\n\nFetching again now uses browser sessions and may trip rate limits. Fetch anyway?`)) startFetch(true);
-    else refreshFetchStatus();
-  });
-  es.addEventListener("done", (e) => {
-    es.close();
-    const d = JSON.parse(e.data);
-    $("fpBar").style.width = "100%";
-    $("fpStatus").textContent = `Done — ${d.fresh} new jobs, ${d.matched} matched`;
-    loadConfig(); loadStats(); loadMatches();
-    paintFetchBtn(false, d.cooldownMs);
-    setTimeout(() => $("fetchwrap").classList.remove("show"), 4000);
-  });
-  es.addEventListener("error", (e) => {
-    es.close();
-    const msg = e.data ? (JSON.parse(e.data).message || "fetch failed") : "connection lost";
-    $("fpStatus").textContent = "Error: " + msg;
-    paintFetchBtn(false, 0);
-  });
-}
-$("fetchBtn").onclick = () => startFetch(false);
-
-// ---- Client editor (slide-over) ----
-let editingName = null, editingConfig = null;
-const NEW_DEFAULT = {
-  name: "", active: true,
-  search: { keywords: [], exclude: [], excludeCompanies: [], sourceMode: "corporate", locations: [],
-    workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], datePostedDays: 0, searchDepth: "deep", sortBy: "default" },
-  delivery: { webhook_url: "", mode: "realtime" }
-};
-const lines = (id) => $(id).value.split(/\n+/).map(s => s.trim()).filter(Boolean);
-const showMsg = (text, isErr) => { const m = $("drawerMsg"); m.textContent = text; m.className = "msg " + (isErr ? "err" : "ok"); };
-
-function fillForm(c) {
-  const s = c.search || {};
-  $("fName").value = c.name || "";
-  $("fActive").checked = c.active !== false;
-  $("fKeywords").value = (s.keywords || []).join("\n");
-  $("fExclude").value = (s.exclude || []).join("\n");
-  $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
-  $("fWebhook").value = c.delivery?.webhook_url || "";
-  fillHcFilters("f", s);
-}
-
-function collectForm() {
-  return {
-    name: $("fName").value.trim(), active: $("fActive").checked,
-    search: {
-      keywords: lines("fKeywords"), exclude: lines("fExclude"),
-      excludeCompanies: lines("fExcludeCompanies"),
-      searchDepth: "deep",
-      ...collectHcFilters("f"),
-    },
-    delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
-  };
-}
-
-async function openEditor(name) {
-  editingName = name; editingConfig = null;
-  $("drawerTitle").textContent = name ? "Edit search · " + name : "New search";
-  $("deleteBtn").style.display = name ? "inline-flex" : "none";
-  const cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT);
-  editingConfig = cfg; fillForm(cfg); showMsg("", false);
-  $("drawerBg").classList.add("open"); $("drawer").classList.add("open");
-}
-const closeEditor = () => { $("drawerBg").classList.remove("open"); $("drawer").classList.remove("open"); };
-
-async function saveClient() {
-  let cfg; try { cfg = collectForm(); } catch (e) { return showMsg(e.message, true); }
-  if (!cfg.name) return showMsg("Name is required", true);
-  showMsg("Saving…", false);
-  const editing = !!editingName;
-  const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(editingName) : "/api/clients", {
-    method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg)
-  });
-  const data = await res.json();
-  if (!res.ok) return showMsg(data.error || "Save failed", true);
-  showMsg("Saved ✓", false);
-  await loadConfig();
-  if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
-  setTimeout(closeEditor, 450);
-}
-
-async function deleteClient() {
-  if (!editingName) return;
-  if (!confirm(`Delete client "${editingName}"? This removes its matches.`)) return;
-  await fetch("/api/clients/" + encodeURIComponent(editingName), { method: "DELETE" });
-  if (state.client === editingName) { state.client = ""; localStorage.setItem("se_client", ""); }
-  closeEditor(); await loadConfig();
-  $("tablePanel").classList.toggle("hide-client", state.client !== "");
-  loadStats(); loadMatches();
-}
-
-async function testWebhook() {
-  const url = $("fWebhook").value.trim();
-  if (!url) return showMsg("Enter a webhook URL first", true);
-  showMsg("Sending test…", false);
-  try {
-    const res = await fetch("/api/test-webhook", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, client: $("fName").value || "test" }) });
-    const data = await res.json();
-    if (res.ok && data.ok) showMsg(`Test delivered (HTTP ${data.status})`, false);
-    else showMsg("Test failed: " + (data.error || ("HTTP " + data.status)), true);
-  } catch (e) { showMsg("Test failed: " + e.message, true); }
-}
-
-$("newBtn").onclick = () => openEditor(null);
-$("editBtn").onclick = () => { if (state.client) openEditor(state.client); };
-$("drawerClose").onclick = closeEditor; $("cancelBtn").onclick = closeEditor; $("drawerBg").onclick = closeEditor;
-$("saveBtn").onclick = saveClient; $("deleteBtn").onclick = deleteClient; $("testWebhook").onclick = testWebhook;
-
-// ---- Help banner (first-run guide; dismissible + reopenable) ----
-const HELP_KEY = "se_help_dismissed";
-if (!localStorage.getItem(HELP_KEY)) $("helpBanner").classList.remove("hidden");
-$("helpClose").onclick = () => { $("helpBanner").classList.add("hidden"); localStorage.setItem(HELP_KEY, "1"); };
-$("helpBtn").onclick = () => $("helpBanner").classList.toggle("hidden");
-
-// ---- Settings drawer (job retention + webhook batching) ----
-const RET_GUIDE = {
-  off: "<b>Keep all</b> — every job stays and shows on the dashboard, no matter how old.",
-  hide: "<b>Hide it</b> — old jobs drop off the dashboard but stay in the database, so webhooks and history are untouched. Fully reversible.",
-  delete: "<b>Delete it</b> — old jobs are permanently removed (a cleanup runs daily at 3am, plus the button below). Frees space; can't be undone.",
-};
-let setRetModeVal = "off";
-function paintRetMode(v) {
-  setRetModeVal = v;
-  $("setRetMode").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.v === v));
-  $("retGuide").innerHTML = RET_GUIDE[v] || "";
-  refreshOldCount();
-}
-$("setRetMode").querySelectorAll("button").forEach(b => b.onclick = () => paintRetMode(b.dataset.v));
-
-async function refreshOldCount() {
-  const days = Math.max(1, Number($("setRetDays").value) || 30);
-  try {
-    const r = await (await fetch("/api/jobs/old-count?days=" + days)).json();
-    const verb = setRetModeVal === "delete" ? "would be deleted" : setRetModeVal === "hide" ? "would be hidden now" : "are older than this";
-    $("oldCountGuide").innerHTML = `<b>${r.count.toLocaleString()}</b> job${r.count === 1 ? "" : "s"} ${verb} (older than ${days} days).`;
-  } catch {}
-}
-let ocTimer;
-$("setRetDays").oninput = () => { clearTimeout(ocTimer); ocTimer = setTimeout(refreshOldCount, 250); };
-
-async function openSettings() {
-  const s = await (await fetch("/api/settings")).json();
-  $("setRetDays").value = s.retentionDays;
-  $("setBatch").value = s.webhookBatchSize;
-  paintRetMode(s.retentionMode);
-  $("settingsMsg").textContent = "";
-  $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
-}
-const closeSettings = () => { $("settingsBg").classList.remove("open"); $("settingsDrawer").classList.remove("open"); };
-const setMsg = (t, err) => { const m = $("settingsMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
-
-$("settingsBtn").onclick = openSettings;
-$("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
-$("settingsSave").onclick = async () => {
-  setMsg("Saving…", false);
-  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0) };
-  const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const data = await res.json();
-  if (!res.ok) return setMsg(data.error || "Save failed", true);
-  setMsg("Saved ✓", false);
-  loadStats(); loadMatches(); // hide-mode toggles affect the table immediately
-  setTimeout(closeSettings, 500);
-};
-// ---- Account Check section (saved, named, searchable, stoppable, live-building) ----
-let acCompanies = [], acRows = null, acMode = "none";
-let acDetail = { id: null, es: null, hits: [], status: null, counters: {} };
-const acNorm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-const acMsg = (t, err) => { const m = $("acMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
-
-// RFC-4180-ish CSV parser (handles quoted fields, embedded commas/newlines).
-function acParseCSV(text) {
-  const rows = []; let row = [], field = "", q = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (q) { if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; } else field += c; }
-    else if (c === '"') q = true;
-    else if (c === ",") { row.push(field); field = ""; }
-    else if (c === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
-    else if (c !== "\r") field += c;
-  }
-  if (field.length || row.length) { row.push(field); rows.push(row); }
-  return rows.filter((r) => r.some((c) => c.trim() !== "")); // drop blank rows
-}
-const acHeaderish = (cell) => { const c = (cell || "").trim(); return c.length > 0 && c.length <= 28 && /\b(compan(y|ies)|names?|employer|account|organi[sz]ation|org|business|vendor|supplier|domain|website|url)\b/i.test(c); };
-function acDetectHeader(rows) {
-  if (rows.length < 2) return false;
-  const cols = Math.max(...rows.map((r) => r.length));
-  return cols > 1 ? true : acHeaderish(rows[0][0]); // multi-column CSVs essentially always have a header row
-}
-function acColumns() {
-  if (!acRows || !acRows.length) return [];
-  const n = Math.max(...acRows.map((r) => r.length));
-  const useHeader = $("acHeader").checked;
-  return Array.from({ length: n }, (_, i) => (useHeader && acRows[0][i]?.trim()) ? acRows[0][i].trim() : `Column ${i + 1}`);
-}
-function acBestColumn(cols) {
-  let i = cols.findIndex((c) => /^compan|employer|^account|organi[sz]ation|^business/i.test(c));
-  if (i < 0) i = cols.findIndex((c) => /name/i.test(c));
-  return i < 0 ? 0 : i;
-}
-// Raw cell strings for the chosen column (file) or the pasted lines.
-function acCells() {
-  if (acMode === "paste") return $("acNames").value.split(/\r?\n/).map((l) => l.split(",")[0]);
-  if (!acRows) return [];
-  const idx = Number($("acColumn").value) || 0;
-  const data = $("acHeader").checked ? acRows.slice(1) : acRows;
-  return data.map((r) => r[idx] || "");
-}
-// Dedup case-insensitively (keep first-seen casing); report blanks + duplicates dropped.
-function acDedup(cells) {
-  const seen = new Set(); const values = []; let dupes = 0, blanks = 0;
-  for (const raw of cells) {
-    const v = (raw || "").trim();
-    if (!v) { blanks++; continue; }
-    const k = v.toLowerCase();
-    if (seen.has(k)) dupes++; else { seen.add(k); values.push(v); }
-  }
-  return { values, dupes, blanks };
-}
-function acRenderMap(resetCol) {
-  if (!acRows) { $("acMapWrap").style.display = "none"; return; }
-  $("acMapWrap").style.display = "block";
-  const cols = acColumns();
-  const keep = resetCol ? acBestColumn(cols) : Math.min(Number($("acColumn").value) || 0, cols.length - 1);
-  $("acColumn").innerHTML = cols.map((c, i) => `<option value="${i}">${esc(c)}</option>`).join("");
-  $("acColumn").value = String(keep);
-  acRenderPreview();
-}
-function acRenderPreview() {
-  const { values } = acDedup(acCells());
-  const rows = values.slice(0, 10).map((v) => `<tr><td>${esc(v)}</td></tr>`).join("") || `<tr class="none"><td>(no values in this column)</td></tr>`;
-  $("acPreview").innerHTML = `<table class="ac"><thead><tr><th>Preview — first ${Math.min(10, values.length)} of ${values.length}</th></tr></thead><tbody>${rows}</tbody></table>`;
-  acUpdateCount();
-}
-function acUpdateCount() {
-  const { values, dupes, blanks } = acDedup(acCells());
-  acCompanies = values;
-  const drops = [];
-  if (dupes) drops.push(`${dupes} duplicate${dupes === 1 ? "" : "s"}`);
-  if (blanks) drops.push(`${blanks} blank${blanks === 1 ? "" : "s"}`);
-  $("acCount").innerHTML = `${values.length} compan${values.length === 1 ? "y" : "ies"} selected`
-    + (drops.length ? ` <span style="color:var(--faint)">· ${drops.join(" & ")} skipped</span>` : "");
-}
-$("acDrop").onclick = () => $("acFile").click();
-$("acFile").onchange = async () => {
-  const f = $("acFile").files[0]; if (!f) return;
-  acRows = acParseCSV(await f.text()); acMode = "file";
-  $("acNames").style.display = "none";
-  $("acDrop").innerHTML = `📄 <b>${esc(f.name)}</b> — ${acRows.length} row${acRows.length === 1 ? "" : "s"} · click to replace`;
-  $("acHeader").checked = acDetectHeader(acRows);
-  acRenderMap(true);
-};
-$("acColumn").onchange = acRenderPreview;
-$("acHeader").onchange = () => acRenderMap(false);
-$("acNames").oninput = acUpdateCount;
-$("acPasteToggle").onclick = () => {
-  if (acMode === "paste") { // toggle back to upload
-    acMode = "none"; $("acNames").style.display = "none"; $("acPasteToggle").textContent = "or paste a list instead";
-    if (acRows) acRenderMap(false); else $("acCount").textContent = "No file selected";
-  } else {
-    acMode = "paste"; acRows = null; $("acMapWrap").style.display = "none";
-    $("acNames").style.display = "block"; $("acNames").focus();
-    $("acDrop").innerHTML = 'Click to upload a <b>.csv</b> of companies<span class="rnote" style="display:block">up to 50 MB</span>';
-    $("acPasteToggle").textContent = "use a CSV upload instead";
-    acUpdateCount();
-  }
-};
-// ---- screen switching + open/close ----
-function acShow(screen) {
-  $("acScreenList").style.display = screen === "list" ? "block" : "none";
-  $("acScreenNew").style.display = screen === "new" ? "block" : "none";
-  $("acScreenDetail").style.display = screen === "detail" ? "block" : "none";
-  $("acTitle").textContent = screen === "new" ? "New account check" : screen === "detail" ? "Account check" : "Account Check";
-}
-function acCloseStream() { if (acDetail.es) { acDetail.es.close(); acDetail.es = null; } }
-const openAc = () => { $("acBg").classList.add("open"); $("acDrawer").classList.add("open"); acShow("list"); acLoadList(); };
-const closeAc = () => { acCloseStream(); $("acBg").classList.remove("open"); $("acDrawer").classList.remove("open"); };
-$("acBtn").onclick = openAc;
-$("acCloseX").onclick = closeAc; $("acBg").onclick = closeAc;
-$("acNewBtn").onclick = () => { acShow("new"); $("acMsg").textContent = ""; fillHcFilters("ac", {}); };
-$("acNewBack").onclick = () => { acShow("list"); acLoadList(); };
-$("acDetailBack").onclick = () => { acCloseStream(); acShow("list"); acLoadList(); };
-
-// ---- saved-search list ----
-const acStatusChip = (s) => {
-  const m = { running: ["running", "#b45309", "#fff7ed", "ac-chip run"], done: ["done", "#0f9d6b", "#e7f6ef", "ac-chip"],
-    stopped: ["stopped", "#6b7280", "#f3f4f6", "ac-chip"], error: ["error", "#b91c1c", "#fef2f2", "ac-chip"] };
-  const [t, c, bg, cls] = m[s] || [s, "#6b7280", "#f3f4f6", "ac-chip"];
-  return `<span class="${cls}" style="color:${c};background:${bg}">${t}</span>`;
-};
-function acAgo(iso) {
-  if (!iso) return "";
-  const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z"); // SQLite UTC datetime
-  const s = Math.max(0, (Date.now() - d.getTime()) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 604800) return `${Math.floor(s / 86400)}d ago`;
-  return d.toLocaleDateString();
-}
-function acRowHtml(r) {
-  const pct = r.total ? Math.round((r.checked / r.total) * 100) : 0;
-  return `<div class="ac-row" data-id="${esc(r.id)}">
-    <div class="ac-row-main">
-      <div class="ac-row-name">${esc(r.name)}</div>
-      <div class="ac-row-sub">${acStatusChip(r.status)}
-        <span>${(r.found || 0).toLocaleString()}/${(r.total || 0).toLocaleString()} hiring</span> ·
-        <span>${(r.totalHits || 0).toLocaleString()} openings</span> ·
-        <span class="ac-ago">${acAgo(r.createdAt)}</span></div>
-      ${r.status === "running" ? `<div class="ac-mini-bar"><div style="width:${pct}%"></div></div>` : ""}
-    </div>
-    <button class="ac-row-del" data-del="${esc(r.id)}" title="Delete">✕</button>
-  </div>`;
-}
-async function acLoadList() {
-  const q = $("acSearch").value.trim();
-  let d;
-  try {
-    const r = await fetch("/api/account/searches" + (q ? "?q=" + encodeURIComponent(q) : ""));
-    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) throw 0;
-    d = await r.json();
-  } catch { $("acSavedList").innerHTML = `<div class="ac-empty">Couldn't load saved checks — restart the app to update it.</div>`; return; }
-  const rows = d.items || [];
-  $("acSavedList").innerHTML = rows.length
-    ? rows.map(acRowHtml).join("")
-    : `<div class="ac-empty">${q ? "No checks match that search." : 'No saved checks yet. Click "+ New check" to run one.'}</div>`;
-}
-let acSearchT;
-$("acSearch").oninput = () => { clearTimeout(acSearchT); acSearchT = setTimeout(acLoadList, 180); };
-$("acSavedList").onclick = async (e) => {
-  const del = e.target.closest("[data-del]");
-  if (del) { e.stopPropagation(); if (!confirm("Delete this saved check? Its results will be removed.")) return;
-    await fetch("/api/account/searches/" + del.getAttribute("data-del"), { method: "DELETE" }); acLoadList(); return; }
-  const row = e.target.closest(".ac-row");
-  if (row) acOpenDetail(row.getAttribute("data-id"));
-};
-// Light auto-refresh so running checks tick forward while the list is on screen.
-setInterval(() => {
-  if ($("acDrawer").classList.contains("open") && $("acScreenList").style.display !== "none") acLoadList();
-}, 5000);
-
-// ---- detail view (params + live-building results) ----
-function acHitRow(h) {
-  // Flag when the matched employer's name differs from the account you uploaded.
-  const mismatch = h.matched_company && acNorm(h.matched_company) !== acNorm(h.input_company);
-  return `<tr>
-    <td>${esc(h.input_company)}</td>
-    <td>${h.matched_company ? esc(h.matched_company) : "—"}${mismatch ? ' <span class="ac-diff" title="Matched company differs from your uploaded account">≠</span>' : ""}</td>
-    <td>${esc(h.title)}</td>
-    <td>${esc(h.location || "—")}</td>
-    <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
-    <td>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">view&nbsp;↗</a>` : "—"}</td></tr>`;
-}
-function acRenderResults() {
-  const body = $("acResultsBody");
-  body.innerHTML = acDetail.hits.length
-    ? acDetail.hits.map(acHitRow).join("")
-    : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : "No matching openings for these companies + filters."}</td></tr>`;
-}
-function acAppendHits(newHits) {
-  if (!newHits || !newHits.length) return;
-  const body = $("acResultsBody");
-  if (!acDetail.hits.length) body.innerHTML = ""; // clear the placeholder row
-  acDetail.hits.push(...newHits);
-  body.insertAdjacentHTML("beforeend", newHits.map(acHitRow).join(""));
-}
-function acParamsHtml(p, total) {
-  const s = (p && p.search) || {};
-  const kw = (s.keywords || []).filter(Boolean);
-  const loc = (s.locations || []).map((l) => l.formatted_address).filter(Boolean);
-  const chip = (label, val) => val ? `<span class="ac-pchip">${label}: ${esc(val)}</span>` : "";
-  const list = (a) => (a && a.length) ? a.join(", ") : "";
-  return [
-    `<span class="ac-pchip"><b>${(total || 0).toLocaleString()}</b> companies</span>`,
-    `<span class="ac-pchip">${s.sourceMode === "corporate_local" ? "Corporate + Local" : "Corporate"}</span>`,
-    `<span class="ac-pchip">Roles: ${kw.length ? esc(kw.join(", ")) : "any"}</span>`,
-    chip("Location", loc.length ? loc.join("; ") : "anywhere"),
-    chip("Workplace", list(s.workplaceTypes)), chip("Job type", list(s.commitmentTypes)),
-    chip("Experience", list(s.seniorityLevels)), chip("Department", list(s.departments)),
-    chip("Posted", s.datePostedDays ? "≤ " + s.datePostedDays + "d" : ""),
-  ].filter(Boolean).join("");
-}
-function acRenderCounters(o) {
-  const running = acDetail.status === "running";
-  $("acProgWrap").style.display = running ? "block" : "none";
-  if (running) {
-    $("acStatus").textContent = `Checking accounts… ${(o.found || 0).toLocaleString()} hiring so far`;
-    $("acNums").textContent = `${(o.checked || 0).toLocaleString()} / ${(o.total || 0).toLocaleString()}`;
-    $("acBar").style.width = `${o.total ? Math.round(((o.checked || 0) / o.total) * 100) : 0}%`;
-  }
-  $("acSummary").textContent = o.total != null
-    ? `— ${(o.found || 0).toLocaleString()} of ${(o.total || 0).toLocaleString()} companies hiring · ${(o.totalHits || 0).toLocaleString()} openings`
-    : "";
-}
-function acSetButtons() {
-  $("acStop").style.display = acDetail.status === "running" ? "inline-flex" : "none";
-  $("acStop").disabled = false;
-  $("acDownload").style.display = acDetail.hits.length ? "inline-flex" : "none";
-}
-async function acOpenDetail(id) {
-  acCloseStream();
-  acShow("detail");
-  acDetail = { id, es: null, hits: [], status: null, counters: {} };
-  $("acDName").textContent = ""; $("acDStatus").innerHTML = ""; $("acParams").innerHTML = "";
-  $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Loading…</td></tr>`;
-  let s;
-  try {
-    const r = await fetch("/api/account/searches/" + id);
-    if (!r.ok) throw 0;
-    s = await r.json();
-  } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Couldn't load this check.</td></tr>`; return; }
-  acDetail.status = s.status;
-  acDetail.hits = s.hits || [];
-  acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
-  $("acDName").textContent = s.name;
-  $("acDStatus").innerHTML = acStatusChip(s.status);
-  $("acParams").innerHTML = acParamsHtml(s.params, s.total);
-  acRenderResults(); acRenderCounters(acDetail.counters); acSetButtons();
-  if (s.status === "running") acStreamDetail(id);
-}
-function acStreamDetail(id) {
-  const es = new EventSource("/api/account/searches/" + id + "/stream");
-  acDetail.es = es;
-  es.addEventListener("snapshot", (e) => {
-    const s = JSON.parse(e.data);
-    acDetail.status = s.status; acDetail.hits = s.hits || [];
-    acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
-    acRenderResults(); acRenderCounters(acDetail.counters); acSetButtons();
-  });
-  es.addEventListener("progress", (e) => {
-    const p = JSON.parse(e.data);
-    acAppendHits(p.newHits);
-    acDetail.status = "running";
-    acDetail.counters = { total: p.total, checked: p.checked, found: p.found, totalHits: p.totalHits };
-    acRenderCounters(acDetail.counters); acSetButtons();
-  });
-  es.addEventListener("done", (e) => {
-    es.close(); acDetail.es = null;
-    acDetail.status = (JSON.parse(e.data || "{}").status) || "done";
-    acFinalizeDetail();
-  });
-  es.addEventListener("error", (e) => {
-    if (e.data) { es.close(); acDetail.es = null; acDetail.status = "error"; acFinalizeDetail(); } // server-sent run error
-    // no data → transport blip; EventSource auto-reconnects and re-snapshots
-  });
-}
-function acFinalizeDetail() {
-  $("acDStatus").innerHTML = acStatusChip(acDetail.status);
-  $("acProgWrap").style.display = "none";
-  if (!acDetail.hits.length) acRenderResults(); // refresh placeholder wording to non-running
-  acRenderCounters(acDetail.counters); acSetButtons();
-  acLoadList(); // reflect the new terminal status in the list behind
-}
-$("acStop").onclick = async () => {
-  if (!acDetail.id) return;
-  $("acStop").disabled = true;
-  await fetch("/api/account/searches/" + acDetail.id + "/stop", { method: "POST" });
-  // status flips to "stopped" via the stream's done event
-};
-$("acDelete").onclick = async () => {
-  if (!acDetail.id) return;
-  if (!confirm("Delete this saved check? Its results will be removed.")) return;
-  acCloseStream();
-  await fetch("/api/account/searches/" + acDetail.id, { method: "DELETE" });
-  acShow("list"); acLoadList();
-};
-$("acDownload").onclick = () => {
-  if (!acDetail.id) return;
-  const a = document.createElement("a");
-  a.href = "/api/account/searches/" + acDetail.id + "/export"; a.download = ""; a.click();
-};
-
-// ---- run a new check ----
-$("acRun").onclick = async () => {
-  acUpdateCount();
-  if (!acCompanies.length) return acMsg("Add at least one company name", true);
-  // Batched (~40 companies/query) + concurrent (~8 in parallel) + cached (repeats instant).
-  const n = acCompanies.length, CAP = 10000, toRun = Math.min(n, CAP);
-  const secs = Math.ceil(Math.ceil(toRun / 40) / 8) * 25; // ~25s per wave of 8 parallel batches
-  const estimate = secs <= 90 ? `under ${Math.ceil(secs / 30) * 30} seconds` : `roughly ${Math.max(1, Math.round(secs / 60))} min`;
-  let warn = `Checking ${toRun.toLocaleString()} compan${toRun === 1 ? "y" : "ies"} — ${estimate} (already-checked companies are instant from cache). Runs in the background — you can close this and come back to it.`;
-  if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
-  if ((toRun > 150 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
-  const search = { keywords: lines("acKeywords"), ...collectHcFilters("ac") };
-  const name = $("acName").value.trim();
-  acMsg("Starting…", false); $("acRun").disabled = true;
-  let id;
-  try {
-    const r = await fetch("/api/account/searches", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, companies: acCompanies, search }) });
-    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) {
-      throw new Error(r.status === 404 ? "This feature isn't on the running server — restart the app to update it." : `Server error (HTTP ${r.status}).`);
-    }
-    const d = await r.json(); id = d.id;
-  } catch (e) { acMsg(e.message || "Failed to start", true); $("acRun").disabled = false; return; }
-  acMsg("", false); $("acRun").disabled = false;
-  $("acName").value = ""; // clear so the next new check starts fresh
-  acOpenDetail(id); // jump to the live detail view
-};
-
-(async () => {
-  await loadConfig();
-  $("tablePanel").classList.toggle("hide-client", state.client !== "");
-  loadStats(); loadMatches();
-  setInterval(() => { loadConfig(); loadStats(); }, 60000);
-})();
-</script>
+<script src="app.js"></script>
 </body>
 </html>

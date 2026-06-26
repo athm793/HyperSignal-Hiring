@@ -10,7 +10,7 @@ function rowToJob(r: Record<string, unknown>): RawJob {
     id: String(r.id), source: String(r.source), externalId: String(r.external_id),
     title: String(r.title), company: (r.company as string) ?? null, location: (r.location as string) ?? null,
     state: (r.state as string) ?? null, remote: !!r.remote, url: String(r.url),
-    postedAt: (r.posted_at as string) ?? null, raw: null,
+    postedAt: (r.posted_at as string) ?? null, domain: (r.domain as string) ?? null, raw: null,
   };
 }
 
@@ -20,7 +20,7 @@ function rowToJob(r: Record<string, unknown>): RawJob {
  * pool immediately, instead of only matching future ingests. Idempotent.
  */
 export function backfillMatches(clients: ClientConfig[]): number {
-  const rows = db.prepare("SELECT id, source, external_id, title, company, location, state, remote, url, posted_at FROM raw_jobs").all() as Record<string, unknown>[];
+  const rows = db.prepare("SELECT id, source, external_id, title, company, location, state, remote, url, posted_at, domain FROM raw_jobs").all() as Record<string, unknown>[];
   let added = 0;
   const touched = new Set<string>();
   for (const row of rows) {

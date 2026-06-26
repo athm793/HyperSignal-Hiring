@@ -44,6 +44,33 @@ hiring.cafe, SimplyHired, and Craigslist use Playwright (lazy-loaded), free, no 
 - **hiring.cafe** is server-rendered: we navigate its `?searchState=` URL and read the SSR
   `ssrHits`. **SimplyHired** (Firefox) returns `[]` gracefully if DataDome ever walls it.
 
+**Adaptive concurrency gate (`src/sources/hcGate.ts`).** Every hiring.cafe fetch — scheduled search,
+`/org/` scans, and account checks — flows through one shared **AIMD** governor (the TCP-congestion
+idea). It runs at full concurrency while hiring.cafe is happy and **only** slows when actually
+throttled: on a Cloudflare block it halves the concurrency limit and briefly pauses the whole
+hiring.cafe pipeline (a block means the IP/session is hot — hammering in parallel makes it worse),
+then a streak of clean results ramps the limit back to the ceiling. So a watchlist or account check
+over thousands of companies stays fast when the site tolerates it and self-limits to the site's
+tolerance otherwise, with no fixed go-slow. Knobs: `HC_MAX_CONCURRENCY` (ceiling, default 6),
+`HC_COOLDOWN_MS` (pause after a block, default 15000), `HC_RAMP_AFTER` (clean results per +1, default 8).
+
+**Optional anti-detect engine (experimental).** If Cloudflare blocks become chronic, set
+`BROWSER_ENGINE=camoufox` to swap the browser layer (in `src/sources/browser.ts`, the single
+`withPage`/`runPage` swap point) for **Camoufox** — a Firefox fork that spoofs fingerprints at the
+C++ level before any JS runs, which beats Cloudflare/DataDome more reliably than the JS-layer
+`fingerprint-injector`. Every adapter keeps working unchanged (it still gets a normal Playwright
+`page` with `page.evaluate`). It's opt-in because it pulls a ~100MB browser binary:
+
+```bash
+npm i camoufox-js && npx camoufox-js fetch   # one-time
+BROWSER_ENGINE=camoufox npm run cycle        # A/B against the default Chromium stack
+```
+
+Camoufox does its own fingerprinting (we skip `fingerprint-injector` for it) and `geoip` keeps the
+timezone/locale coherent with your real IP. Tradeoff vs the default: one coherent fingerprint per
+process run (not rotated per session), and a heavier binary. Leave `BROWSER_ENGINE` unset for the
+default Chromium + `fingerprint-injector` path (nothing extra to install).
+
 Pagination is **deep by default** (`searchDepth`: deep / standard / quick → per-keyword page
 ceiling); each adapter stops early when a query is exhausted. Lower it for faster, shallower runs.
 
@@ -75,6 +102,7 @@ its own filters and webhook.
 | **Years of experience · Salary (currency/period/min/max) · Company size · Industry · Funding · Security clearance · Org type · Founding year** | hiring.cafe's full advanced filter set | hiring.cafe `searchState` |
 | **Posted within / Sort** | date-posted + sort order | hiring.cafe `dateFetchedPastNDays` / `sortBy` |
 | **Search depth** | All pages (default) / Balanced / Fast | per-keyword page ceiling |
+| **Org domains** | monitor specific companies by domain via hiring.cafe `/org/<domain>` (deterministic, no name matching); one per line | `hcorg` adapter + local matcher |
 | **Exclude words / companies** | drop postings containing these | local matcher |
 | **Notify me** | webhook URL — blank = dashboard only | `delivery.webhook_url` |
 
@@ -149,11 +177,21 @@ clicking during cooldown shows a warning and lets you override. New postings are
 delivered (realtime searches) right away; historical dupes are skipped. Scheduled crons and
 the manual Fetch use the **exact same adapters**, so the same pagination + filters apply to both.
 
-## Account Check (CSV of company names → are they hiring?)
+## Account Check (CSV of company domains → are they hiring?)
 
 The **Account Check** section answers "which of my target accounts are hiring for this role?"
 Every check is **saved, named, and searchable** — runs continue server-side (independent of the
 browser tab) and can be stopped, re-opened, and exported at any time.
+
+**Domain-based (deterministic).** Upload a CSV with a **domain column** and each row is looked up on
+hiring.cafe's **`/org/<domain>`** page directly — no name guessing, no homonym risk. Inputs are
+normalized to the bare registrable domain (`normalizeOrgDomain` strips scheme, `www`, paths and common
+job/careers subdomains; ccTLD-safe), so `https://www.stripe.com/careers` and `jobs.stripe.com` both
+resolve to `stripe.com`. Upload **normalized bare domains** for the most accurate results. All of that
+company's openings are pulled, then filtered **locally** by your role keywords / date / location.
+Optionally tick **"Also scrape full job descriptions"** to pull each matched role's full description
+(one extra page fetch per matched role; capped per run via `ACCOUNT_DESC_MAX`, default 200) — it rides
+along in the live table (expand a role) and the CSV export's `description` column.
 
 1. **+ New check** → name it, upload a CSV of **company names** (one per line, or a `company`
    column), and set role keywords + filters (**country** dropdown, remote, posted-within).
@@ -179,7 +217,7 @@ by a restart is automatically marked `stopped` on boot.
 
 ```
 one standardized search → materialize onto each source → adapters
-  (rss | publicApi | craigslist | browser: simplyhired/hiringcafe/refereeai)
+  (craigslist | browser: simplyhired/hiringcafe/hcorg[/org/<domain>])
   → normalize → raw_jobs (SQLite, dedup by source+external_id)
   → matcher (exclude words/companies · keyword any/all · match-in · seniority ·
              remote · date-posted → match_reason)
@@ -190,7 +228,12 @@ one standardized search → materialize onto each source → adapters
   `data/signals.db`; access is isolated in `src/db.ts` (swap point for Postgres/Neon).
 - **Scheduling:** `node-cron`, one job per search (default hourly) running all its sources,
   plus a daily 3am retention-purge job.
-- **Dedup:** `raw_jobs UNIQUE(source, external_id)` and `matches UNIQUE(job_id, client)`.
+- **Dedup:** `raw_jobs UNIQUE(source, external_id)` and `matches UNIQUE(job_id, client)`, plus a
+  **canonical `dedup_key`** (`collapse_key` ▸ `url` ▸ `source:id`) so the *same* posting isn't stored
+  twice — e.g. one role listed across several ATS boards, or picked up by both a keyword search and an
+  `/org/` scan. `upsertJob` skips a job whose `dedup_key` already exists under another row (app-wide,
+  always on), and the dashboard's **Remove duplicates** button (`POST /api/jobs/dedupe`) collapses any
+  pre-existing dupes — keeping one row per posting and re-pointing matches onto it so history is kept.
 
 ## Webhook payload
 

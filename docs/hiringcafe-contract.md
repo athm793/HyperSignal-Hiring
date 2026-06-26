@@ -7,6 +7,22 @@ ground truth for building the exact `searchState` so hiring.cafe filters server-
 - Jobs page: `GET https://hiring.cafe/?searchState=<urlencoded JSON>&page=N` → SSR `__NEXT_DATA__.props.pageProps.ssrHits[]` (already used by `scrapeHiringCafe`).
 - `POST /api/search-jobs` → 405 (not usable). SSR param is the way.
 
+## Org page (deterministic per-company lookup)  ✅ used by `scrapeHiringCafeOrg`
+- `GET https://hiring.cafe/org/<domain>?page=N` (e.g. `/org/scorpiogroup.net`) — a company's openings
+  keyed by **domain** (unique; no fuzzy name matching). Verified live 2026-06.
+- Jobs are at `__NEXT_DATA__.props.pageProps.initialJobs[]` — **NOT** `ssrHits`. Each entry has the
+  identical shape `mapHit()` consumes (`id, apply_url, source, board_token, is_expired,
+  job_information, v5_processed_job_data, enriched_company_data`).
+- Other `pageProps`: `totalJobs` (number — stop paginating once collected ≥ it), `companyURI`
+  (the domain), `companyInfo` (firmographics), `notInDatabase: true` when hiring.cafe doesn't know the
+  domain (→ 0 jobs, not an error), `serverError`.
+- Pagination: `?page=N`, **25 per page** (probe: page0=25, page1=9 of a 34-total company).
+- **The full job description is NOT in `initialJobs`** (only structured `requirements_summary` /
+  `role_activities` in `v5_processed_job_data`). It lives on the detail page:
+  `GET /job/<slug>-<token>` → `__NEXT_DATA__.props.pageProps.job.job_information.description` (HTML).
+  The bare `/job/<id>` form (raw job id) **404s** — you must use the DOM anchor href from the org/list
+  page (`a[href^="/job/"]`), which `scrapeHiringCafeOrg` pairs to jobs by index.
+
 ## Location autocomplete  ✅ plain server-side fetch works (no Cloudflare, no cookies)
 - `GET https://hiring.cafe/api/searchLocation?query=<text>`  (only `?query=` works; `?q`/`?searchString` → `[]`; POST → 405)
 - Returns: `[{ label, value, placeDetail }]`
