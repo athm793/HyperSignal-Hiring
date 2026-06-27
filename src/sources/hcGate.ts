@@ -1,68 +1,70 @@
-// Adaptive concurrency gate for ALL hiring.cafe access (scheduled search, /org/ scans, account
-// checks). One shared governor so we go FAST when hiring.cafe is happy and back off only when it
-// actually throttles — instead of a fixed low concurrency that's slow even when we could push.
+// One free governor for ALL hiring.cafe access (search, /org/ scans, account checks, JD enrichment).
 //
-// AIMD (the TCP congestion idea): additive-increase while healthy, multiplicative-decrease on a
-// block. On a Cloudflare "blocked" error we halve the concurrency limit and pause the WHOLE
-// hiring.cafe pipeline for a short cooldown (a block means the IP/session is hot — hammering in
-// parallel makes it worse). A streak of clean results ramps the limit back toward the ceiling.
-// Waiter-queue based (no busy-polling), so thousands of queued companies cost nothing while waiting.
-import { sleep } from "./browser.ts";
+// HTTP-FIRST with a browser FALLBACK, both from your own residential IP (no proxies, no paid scraper):
+//   • HTTP lane  — lightweight fetch (transports.fetchViaHttp). Its concurrency self-tunes via AIMD (the
+//                  TCP congestion idea): additive-increase while hiring.cafe is happy, multiplicative-
+//                  decrease + a short global cooldown when it challenges us. Because HTTP is so light,
+//                  the ceiling can be much higher than the browser's (HC_HTTP_CONCURRENCY).
+//   • Browser lane — fingerprinted Playwright (transports.fetchViaBrowser), a small fixed pool
+//                  (HC_MAX_CONCURRENCY, ~6). Used only when an HTTP request is challenged/fails.
+//
+// hcFetchHtml(url) is the single entry point every scraper calls; it returns the page HTML. The honest
+// ceiling is what one IP tolerates — AIMD discovers it; the browser fallback keeps a challenged request
+// from failing outright. Set HC_TRANSPORT=browser to force the old browser-only behavior, or =http to
+// disable the fallback.
+import { fetchViaHttp, fetchViaBrowser } from "./transports.ts";
+import { Semaphore, sleep } from "./browser.ts";
 
-const MAX = Math.max(1, Number(process.env.HC_MAX_CONCURRENCY ?? 6));   // ceiling when healthy
-const MIN = 1;                                                          // floor under throttling
+const HTTP_MAX = Math.max(1, Number(process.env.HC_HTTP_CONCURRENCY ?? 24)); // HTTP ceiling when healthy
+const HTTP_MIN = 1;
+const BROWSER_MAX = Math.max(1, Number(process.env.HC_MAX_CONCURRENCY ?? 6)); // conservative fallback pool
 const COOLDOWN_MS = Math.max(0, Number(process.env.HC_COOLDOWN_MS ?? 15000)); // global pause after a block
-const RAMP_AFTER = Math.max(1, Number(process.env.HC_RAMP_AFTER ?? 8)); // +1 concurrency per N clean results
-
-let limit = MAX;
-let inflight = 0;
-let okStreak = 0;
-let cooldownUntil = 0;
-const waiters: Array<() => void> = [];
+const RAMP_AFTER = Math.max(1, Number(process.env.HC_RAMP_AFTER ?? 12));      // +1 HTTP concurrency per N clean
+const TRANSPORT = (process.env.HC_TRANSPORT ?? "").toLowerCase();             // "", "http", or "browser"
+const HTTP_OFF = TRANSPORT === "browser";
+const BROWSER_OFF = TRANSPORT === "http";
 
 const isBlock = (e: unknown) => /block/i.test(String((e as Error)?.message ?? e));
 
-/** Admit as many queued waiters as the current limit + cooldown allow. */
-function admit(): void {
-  while (waiters.length && Date.now() >= cooldownUntil && inflight < limit) {
-    inflight++;
-    waiters.shift()!();
-  }
-}
-
-/** AIMD update after each fetch finishes. */
+// ── HTTP lane: adaptive (AIMD), waiter-queue based (no busy-poll) ──
+let limit = HTTP_MAX, inflight = 0, okStreak = 0, cooldownUntil = 0;
+const waiters: Array<() => void> = [];
+function admit(): void { while (waiters.length && Date.now() >= cooldownUntil && inflight < limit) { inflight++; waiters.shift()!(); } }
 function onResult(blocked: boolean): void {
   if (blocked) {
-    limit = Math.max(MIN, Math.floor(limit / 2));      // multiplicative decrease
-    cooldownUntil = Date.now() + COOLDOWN_MS;           // pause the whole pipeline briefly
+    limit = Math.max(HTTP_MIN, Math.floor(limit / 2));
+    cooldownUntil = Date.now() + COOLDOWN_MS;
     okStreak = 0;
-    console.warn(`[hcgate] hiring.cafe block → concurrency=${limit}, cooldown=${COOLDOWN_MS}ms`);
-    if (COOLDOWN_MS) setTimeout(admit, COOLDOWN_MS + 10); // resume after the cooldown
-  } else if (limit < MAX && ++okStreak >= RAMP_AFTER) {
-    limit++; okStreak = 0;                              // additive increase
-  }
+    console.warn(`[hcgate] hiring.cafe block → HTTP concurrency=${limit}, cooldown=${COOLDOWN_MS}ms (falling back to browser)`);
+    if (COOLDOWN_MS) setTimeout(admit, COOLDOWN_MS + 10);
+  } else if (limit < HTTP_MAX && ++okStreak >= RAMP_AFTER) { limit++; okStreak = 0; }
 }
-
-function acquire(): Promise<void> {
+function acquireHttp(): Promise<void> {
   if (Date.now() >= cooldownUntil && inflight < limit) { inflight++; return Promise.resolve(); }
   return new Promise<void>((res) => waiters.push(res));
 }
+function releaseHttp(blocked: boolean): void { inflight--; onResult(blocked); admit(); }
 
-/** Run a hiring.cafe fetch under the adaptive gate. A thrown "…blocked" error drives the backoff. */
-export async function hcRun<T>(fn: () => Promise<T>): Promise<T> {
-  await acquire();
-  if (COOLDOWN_MS) await sleep(Math.random() * 150); // micro-jitter so co-admitted tasks don't fire in lockstep
-  let blocked = false;
-  try {
-    return await fn();
-  } catch (e) {
-    blocked = isBlock(e);
-    throw e;
-  } finally {
-    inflight--;
-    onResult(blocked);
-    admit();
+// ── browser lane: small fixed pool (the fallback) ──
+const browserLane = new Semaphore(BROWSER_MAX);
+
+/** Fetch a hiring.cafe URL's HTML: HTTP-first under the adaptive gate, falling back to the fingerprinted
+ *  browser on a block/failure. Throws only if BOTH lanes fail (or the active single lane fails). */
+export async function hcFetchHtml(url: string): Promise<string> {
+  if (!HTTP_OFF) {
+    await acquireHttp();
+    if (COOLDOWN_MS) await sleep(Math.random() * 120); // micro-jitter so co-admitted requests don't fire in lockstep
+    try {
+      const html = await fetchViaHttp(url);
+      releaseHttp(false); // clean → AIMD ramps
+      return html;
+    } catch (e) {
+      releaseHttp(isBlock(e)); // block → AIMD backs off + cooldown
+      if (BROWSER_OFF) throw e; // http-only mode: no fallback
+      // fall through to the browser fallback
+    }
   }
+  return browserLane.run(() => fetchViaBrowser(url));
 }
 
 /** Wait out any active global cooldown WITHOUT taking a slot — for caller-managed retry loops. */
@@ -71,6 +73,6 @@ export async function hcCooldownWait(): Promise<void> {
 }
 
 /** Current gate state (for logging/diagnostics). */
-export function hcGateStats(): { limit: number; inflight: number; waiting: number; cooldownMs: number } {
-  return { limit, inflight, waiting: waiters.length, cooldownMs: Math.max(0, cooldownUntil - Date.now()) };
+export function hcGateStats(): { httpLimit: number; httpInflight: number; waiting: number; cooldownMs: number; browserMax: number } {
+  return { httpLimit: limit, httpInflight: inflight, waiting: waiters.length, cooldownMs: Math.max(0, cooldownUntil - Date.now()), browserMax: BROWSER_MAX };
 }

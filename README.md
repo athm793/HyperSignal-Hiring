@@ -34,32 +34,37 @@ experience level, department, role type, years of experience, salary (currency +
 min/max), company size, industry, funding stage, security clearance, org type, founding year,
 date posted, and sort. Only **exclude words / exclude companies** are applied locally.
 
-### Browser & anti-bot
+### Fetching: HTTP-first, browser fallback (free, no proxies)
 
-hiring.cafe, SimplyHired, and Craigslist use Playwright (lazy-loaded), free, no proxies:
-- **Coherent fingerprint per session** (`fingerprint-injector`: UA, `sec-ch-ua`, platform,
-  locale, timezone, screen all from one real browser), rotated per session, never per request.
-- **Hourly+ cadence** + the **local residential IP** (sidesteps the datacenter-IP signal most
-  paid-proxy advice exists to solve).
-- **hiring.cafe** is server-rendered: we navigate its `?searchState=` URL and read the SSR
-  `ssrHits`. **SimplyHired** (Firefox) returns `[]` gracefully if DataDome ever walls it.
+hiring.cafe server-renders every result into `<script id="__NEXT_DATA__">` (search → `ssrHits`,
+`/org/<domain>` → `initialJobs`, job detail → `job_information.description`), so **no JS execution is
+needed — the page HTML already carries all the data.** The browser was only ever there to clear
+Cloudflare, so fetching runs as two lanes behind one shared governor (`src/sources/hcGate.ts` →
+`hcFetchHtml`), both free and from your own IP:
 
-**Adaptive concurrency gate (`src/sources/hcGate.ts`).** Every hiring.cafe fetch — scheduled search,
-`/org/` scans, and account checks — flows through one shared **AIMD** governor (the TCP-congestion
-idea). It runs at full concurrency while hiring.cafe is happy and **only** slows when actually
-throttled: on a Cloudflare block it halves the concurrency limit and briefly pauses the whole
-hiring.cafe pipeline (a block means the IP/session is hot — hammering in parallel makes it worse),
-then a streak of clean results ramps the limit back to the ceiling. So a watchlist or account check
-over thousands of companies stays fast when the site tolerates it and self-limits to the site's
-tolerance otherwise, with no fixed go-slow. Knobs: `HC_MAX_CONCURRENCY` (ceiling, default 6),
-`HC_COOLDOWN_MS` (pause after a block, default 15000), `HC_RAMP_AFTER` (clean results per +1, default 8).
+- **HTTP lane (primary).** A plain `fetch` with realistic headers (`src/sources/transports.ts`).
+  ~100× lighter than a browser context, so hundreds can run at once. Concurrency self-tunes via **AIMD**
+  (the TCP-congestion idea): additive-increase while hiring.cafe is happy, multiplicative-decrease + a
+  brief global cooldown when it challenges us, then ramp back. Knobs: `HC_HTTP_CONCURRENCY` (ceiling,
+  default 24), `HC_COOLDOWN_MS` (default 15000), `HC_RAMP_AFTER` (clean results per +1, default 12).
+- **Browser lane (fallback).** Used only when an HTTP request is actually challenged. The fingerprinted
+  Playwright path (`src/sources/browser.ts`): a coherent per-session fingerprint (`fingerprint-injector`:
+  UA, `sec-ch-ua`, platform, locale, timezone, screen from one real browser) on the **local residential
+  IP**. Small fixed pool: `HC_MAX_CONCURRENCY` (default 6).
 
-**Optional anti-detect engine (experimental).** If Cloudflare blocks become chronic, set
-`BROWSER_ENGINE=camoufox` to swap the browser layer (in `src/sources/browser.ts`, the single
-`withPage`/`runPage` swap point) for **Camoufox** — a Firefox fork that spoofs fingerprints at the
-C++ level before any JS runs, which beats Cloudflare/DataDome more reliably than the JS-layer
-`fingerprint-injector`. Every adapter keeps working unchanged (it still gets a normal Playwright
-`page` with `page.evaluate`). It's opt-in because it pulls a ~100MB browser binary:
+Both lanes return page HTML and feed the **same** `__NEXT_DATA__` parsers, so results are identical
+(verified: the `/org/` path matches 1:1; keyword search matches except for hiring.cafe's own request-time
+ranking jitter). The honest ceiling is what one residential IP tolerates — AIMD discovers it and the
+browser fallback catches anything challenged. Force a single lane with `HC_TRANSPORT=http` (no fallback)
+or `HC_TRANSPORT=browser` (old behavior). **Free, no proxies, ever.** SimplyHired (Firefox) and Craigslist
+keep using the browser path and return `[]` gracefully if DataDome ever walls them.
+
+**Optional anti-detect engine (experimental).** If Cloudflare blocks on the browser-fallback lane become
+chronic, set `BROWSER_ENGINE=camoufox` to swap the browser layer (in `src/sources/browser.ts`, the single
+`runPage` swap point) for **Camoufox** — a Firefox fork that spoofs fingerprints at the C++ level before
+any JS runs, which beats Cloudflare/DataDome more reliably than the JS-layer `fingerprint-injector`. The
+fallback keeps working unchanged (it still drives a normal Playwright `page`). It's opt-in because it pulls
+a ~100MB browser binary:
 
 ```bash
 npm i camoufox-js && npx camoufox-js fetch   # one-time
@@ -188,6 +193,13 @@ A **5-minute cooldown** per search guards against hammering sites; clicking duri
 override. New postings are matched and delivered (realtime searches) right away; historical dupes are
 skipped. Scheduled crons and the manual Fetch use the **exact same path** and broadcast to the same
 feed, so identical pagination + filters apply to both.
+
+A fetch shows its **prominent** progress bar only on its own screen (its monitoring tab, or — for an
+account check — its detail view). Fetches running **elsewhere** appear in a compact **top-right dock**,
+each tagged with its type (**Client Monitoring** / **Account Monitoring** / **Account Checking**) and a
+mini progress bar; click one to jump to it. So a watchlist refresh never intrudes on the Account Checking
+screen, but you can still watch it from anywhere. Watchlist/account-check progress is reported per
+**account** (e.g. `1,247/4,575 accounts`), not per internal batch.
 
 **Auto-fetch schedule:** each search's cadence (hourly → daily) is set per-search in the editor and
 saved as `refreshCron`; the view shows a live **"next auto-fetch in …" countdown**. Client/search

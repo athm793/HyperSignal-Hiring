@@ -49,7 +49,18 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
   // matcher), never a market-wide hiring.cafe query, so a watchlist never crawls the whole market.
   if (client.kind === "watchlist") {
     if (!orgDomains.length) return [];
-    return [{ type: "hcorg", interval: DUMMY_INTERVAL, domains: orgDomains, maxPages: d.hc } as SourceConfig];
+    // Chunk the domain list into several hcorg sources (not one giant source). A large watchlist —
+    // hundreds or thousands of domains — must fetch with VISIBLE progress and INCREMENTAL persistence:
+    // each chunk is a source, so runClientSources writes matches + advances the progress bar after every
+    // chunk instead of going dark (0/1, nothing saved) until all domains finish. The adapter fetches a
+    // chunk's domains in parallel through the adaptive gate; runClientSources bounds how many chunks run
+    // at once. Tunable via HCORG_CHUNK.
+    const CHUNK = Math.max(1, Number(process.env.HCORG_CHUNK) || 25);
+    const chunks: SourceConfig[] = [];
+    for (let i = 0; i < orgDomains.length; i += CHUNK) {
+      chunks.push({ type: "hcorg", interval: DUMMY_INTERVAL, domains: orgDomains.slice(i, i + CHUNK), maxPages: d.hc } as SourceConfig);
+    }
+    return chunks;
   }
 
   // hiring.cafe keyword search — one query per keyword (each carries the full server-side searchState).

@@ -4,14 +4,44 @@
 // (exact open/closed), an accurate publish date, the company name, the company's real homepage
 // (enriched_company_data.homepage_uri — note the card's company_website is obfuscated), and a
 // deep facet set (industry, size, funding, seniority, YOE, visa, clearance, compensation).
-import { runPage, jitter, looksBlocked } from "./browser.ts";
-import { hcRun, hcCooldownWait } from "./hcGate.ts";
+import { jitter } from "./browser.ts";
+import { hcFetchHtml, hcCooldownWait } from "./hcGate.ts";
+import { load } from "cheerio";
 import { makeJob, extractDomain, normalizeOrgDomain } from "../normalize.ts";
-import type { Page } from "playwright";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://hiring.cafe";
 const HCORG_RETRIES = Math.max(0, Number(process.env.HCORG_RETRIES ?? 2)); // block-retries per domain
+
+// ───────────────────────── transport-agnostic parsers (HTML string → data) ─────────────────────────
+// Both transports (plain HTTP and the fingerprinted browser) return page HTML; these extract the same
+// structured payload from it, so the two lanes are interchangeable.
+/** Pull the Next.js __NEXT_DATA__ JSON out of a page's HTML. Regex fast-path (Next always emits the exact
+ *  script tag; it escapes `<` so the JSON never contains a literal </script>), cheerio fallback. Null when
+ *  absent (a 404 or block page). */
+function extractNextData(html: string): any {
+  const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+  if (m) { try { return JSON.parse(m[1]!); } catch { /* fall through to cheerio */ } }
+  try { const t = load(html)("#__NEXT_DATA__").first().html(); if (t) return JSON.parse(t); } catch { /* none */ }
+  return null;
+}
+/** Search results → ssrHits[] (the full server payload; unaffected by the DOM's list virtualization). */
+function parseSearchHits(html: string): Hit[] {
+  return (extractNextData(html)?.props?.pageProps?.ssrHits ?? []) as Hit[];
+}
+/** /org/<domain> page → its jobs + the /job/ detail hrefs (for hc_url pairing) + total/notInDatabase. */
+function parseOrgPage(html: string): { jobs: Hit[]; anchors: (string | null)[]; notInDatabase: boolean; total: number } {
+  const pp = extractNextData(html)?.props?.pageProps ?? {};
+  const $ = load(html);
+  const anchors = $('a[href^="/job/"]').map((_, a) => $(a).attr("href") ?? null).get() as (string | null)[];
+  return { jobs: (pp.initialJobs ?? []) as Hit[], anchors, notInDatabase: !!pp.notInDatabase, total: Number(pp.totalJobs ?? 0) };
+}
+/** Job detail page → the full description as plain text (HTML stripped), or null. */
+function parseJobDetail(html: string): string | null {
+  const desc = extractNextData(html)?.props?.pageProps?.job?.job_information?.description;
+  if (typeof desc !== "string" || !desc) return null;
+  return load(desc).text().replace(/\s+\n/g, "\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim() || null;
+}
 
 /** type: hiringcafe — { searchState, maxPages?, enabled? }. searchState is built by buildSearchState()
  *  (src/hiringcafeFilters.ts) so hiring.cafe filters server-side. Legacy { query } still works. */
@@ -19,41 +49,29 @@ export async function hiringCafeAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (cfg.enabled === false) return [];
   const maxPages = Number(cfg.maxPages ?? 25);
   const searchState = ((cfg.searchState as Record<string, unknown>) ?? { searchQuery: String(cfg.query ?? "").trim() });
-
-  // Through the adaptive gate (hcRun → runPage), so concurrent fetches (e.g. a manual fetch while a
-  // scheduled refresh runs) execute in parallel up to the gate's ceiling instead of queueing serially.
-  const jobs = await hcRun(() => runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafe(page, searchState, maxPages)));
+  const jobs = await scrapeHiringCafe(searchState, maxPages);
   console.log(`[hiringcafe] ${JSON.stringify(searchState).slice(0, 60)} → ${jobs.length} jobs (structured)`);
   return jobs;
 }
 
-/** Scrape hiring.cafe's structured ssrHits for a given searchState, on an already-open page.
- *  Shared by the search adapter and the account-check — both run through the adaptive gate (hcRun),
- *  which manages concurrency. shouldStop lets a caller (e.g. a cancelled account-check) wind down. */
-export async function scrapeHiringCafe(page: Page, searchState: Record<string, unknown>, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
+/** Scrape hiring.cafe's structured ssrHits for a given searchState. Each page goes through the free
+ *  HTTP-first gate (hcFetchHtml → HTTP, browser fallback only when challenged). Shared by the search
+ *  adapter and the account-check. shouldStop lets a caller (e.g. a cancelled account-check) wind down.
+ *  NOTE: no detail-href capture for keyword searches — the search list's /job/ anchors use a token absent
+ *  from the ssrHit, so full-JD scraping is only reliable on the /org/ path (scrapeHiringCafeOrg). */
+export async function scrapeHiringCafe(searchState: Record<string, unknown>, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
   const enc = encodeURIComponent(JSON.stringify(searchState));
   const hits: Hit[] = [];
   const seen = new Set<string>();
   for (let n = 0; n < maxPages; n++) {
     if (n > 0 && shouldStop?.()) break; // cancelled mid-pagination → keep what we have
-    const resp = await page.goto(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
-    // Distinguish a Cloudflare block (retryable) from a genuinely-empty result (not retryable).
-    if (n === 0 && looksBlocked(await page.content(), resp?.status())) throw new Error("hiringcafe-blocked");
-    try { await page.waitForSelector('a[href^="/job/"]', { timeout: 15000 }); }
-    catch { break; } // page loaded but no job cards → genuine empty result
-    await page.waitForTimeout(400);
-    // NOTE: no detail-href capture here. The search list is virtualized (only ~40 of N cards in the DOM)
-    // and its /job/ anchors use a hiring.cafe token absent from the ssrHit, so full-JD scraping isn't
-    // reliable for keyword searches — only the /org/ path (scrapeHiringCafeOrg) captures hc_url.
-    const batch = (await page.evaluate(() => {
-      const nd = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__;
-      return (nd?.props?.pageProps?.ssrHits ?? []) as unknown[];
-    })) as Hit[];
-    if (!batch.length) break;
+    const html = await hcFetchHtml(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`);
+    const batch = parseSearchHits(html);
+    if (!batch.length) break; // genuinely empty result / end of pages (a block throws upstream in the gate)
     let fresh = 0;
     for (const h of batch) { const id = h?.id; if (id && !seen.has(id)) { seen.add(id); hits.push(h); fresh++; } }
     if (fresh === 0) break; // only dupes → end of results
-    await jitter(800, 1600);
+    await jitter(400, 900);
   }
   return hits.map((h) => mapHit(h)).filter((j): j is RawJob => !!j && !!j.title && j.title !== "(untitled)");
 }
@@ -72,22 +90,19 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
   const domains = [...new Set(raw.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
   if (!domains.length) return [];
 
-  if (domains.length === 1) { // single domain (Client Monitoring) — gate-managed like every other scrape
-    const jobs = await hcRun(() => runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafeOrg(page, domains[0]!, maxPages)));
+  if (domains.length === 1) { // single domain (Client Monitoring)
+    const jobs = await scrapeHiringCafeOrg(domains[0]!, maxPages);
     console.log(`[hcorg] ${domains[0]} → ${jobs.length} jobs`);
     return jobs;
   }
 
-  // Many domains (watchlist) — fetched through the adaptive gate (hcRun), which sets the real
-  // concurrency and globally cools down on a block. One blocked/unknown domain can't sink the batch.
+  // Many domains (watchlist chunk) — fetched concurrently; the gate bounds real concurrency and cools
+  // down on a block. One blocked/unknown domain can't sink the batch (per-domain block-retry).
   const all: RawJob[] = [];
   await Promise.all(domains.map((domain) => (async () => {
     for (let attempt = 0; ; attempt++) {
-      try {
-        const jobs = await hcRun(() => runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafeOrg(page, domain, maxPages)));
-        all.push(...jobs);
-        return;
-      } catch (e) {
+      try { all.push(...await scrapeHiringCafeOrg(domain, maxPages)); return; }
+      catch (e) {
         const blocked = String((e as Error)?.message ?? e).includes("blocked");
         if (blocked && attempt < HCORG_RETRIES) { await hcCooldownWait(); continue; } // wait out the gate cooldown, then retry
         console.warn(`[hcorg] ${domain} failed: ${(e as Error).message}`);
@@ -95,7 +110,7 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
       }
     }
   })()));
-  console.log(`[hcorg] ${domains.length} domains → ${all.length} jobs (adaptive gate)`);
+  console.log(`[hcorg] ${domains.length} domains → ${all.length} jobs`);
   return all;
 }
 
@@ -104,22 +119,15 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
  *  by ?page=N, with pageProps.notInDatabase=true when the domain is unknown. Captures each job's
  *  hiring.cafe detail href (for optional description scraping) by pairing the page's /job/ anchors
  *  with initialJobs by index (only when the counts match). */
-export async function scrapeHiringCafeOrg(page: Page, domain: string, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
+export async function scrapeHiringCafeOrg(domain: string, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
   const dom = normalizeOrgDomain(domain);
   if (!dom) return [];
   const collected: Array<{ hit: Hit; href: string | null }> = [];
   const seen = new Set<string>();
   for (let n = 0; n < maxPages; n++) {
     if (n > 0 && shouldStop?.()) break;
-    const resp = await page.goto(`${BASE}/org/${encodeURIComponent(dom)}${n > 0 ? `?page=${n}` : ""}`, { waitUntil: "domcontentloaded", timeout: 45000 });
-    if (n === 0 && looksBlocked(await page.content(), resp?.status())) throw new Error("hiringcafe-blocked");
-    await page.waitForTimeout(400);
-    const pd = (await page.evaluate(() => {
-      const pp = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__?.props?.pageProps ?? {};
-      const jobs = (pp.initialJobs ?? []) as unknown[];
-      const anchors = Array.from(document.querySelectorAll('a[href^="/job/"]')).map((a) => (a as HTMLAnchorElement).getAttribute("href"));
-      return { jobs, anchors, notInDatabase: !!pp.notInDatabase, total: Number(pp.totalJobs ?? 0) };
-    })) as { jobs: Hit[]; anchors: (string | null)[]; notInDatabase: boolean; total: number };
+    const html = await hcFetchHtml(`${BASE}/org/${encodeURIComponent(dom)}${n > 0 ? `?page=${n}` : ""}`);
+    const pd = parseOrgPage(html);
     if (pd.notInDatabase) break;       // domain unknown to hiring.cafe → no openings, not an error
     if (!pd.jobs.length) break;
     const pair = pd.anchors.length === pd.jobs.length; // 1:1 → trust index pairing for detail hrefs
@@ -130,7 +138,7 @@ export async function scrapeHiringCafeOrg(page: Page, domain: string, maxPages: 
     }
     if (fresh === 0) break;                          // only dupes → end of results
     if (pd.total && collected.length >= pd.total) break; // collected the whole company
-    await jitter(800, 1600);
+    await jitter(400, 900);
   }
   return collected
     .map(({ hit, href }) => mapHit(hit, { source: "hcorg", domain: dom, hcUrl: href ? `${BASE}${href}` : null }))
@@ -139,18 +147,9 @@ export async function scrapeHiringCafeOrg(page: Page, domain: string, maxPages: 
 
 /** Fetch one job's full description (plain text) from its hiring.cafe detail page. The raw /job/<id>
  *  form 404s, so `hcUrl` must be the DOM anchor href captured by scrapeHiringCafeOrg. */
-export async function scrapeJobDescription(page: Page, hcUrl: string): Promise<string | null> {
-  const resp = await page.goto(hcUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
-  if (looksBlocked(await page.content(), resp?.status())) throw new Error("hiringcafe-blocked");
-  if ((resp?.status() ?? 0) >= 400) return null;
-  await page.waitForTimeout(250);
-  const html = (await page.evaluate(() => {
-    const job = (window as unknown as { __NEXT_DATA__?: any }).__NEXT_DATA__?.props?.pageProps?.job;
-    return (job?.job_information?.description as string) ?? null;
-  })) as string | null;
-  if (!html) return null;
-  const { load } = await import("cheerio");
-  return load(html).text().replace(/\s+\n/g, "\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim() || null;
+export async function scrapeJobDescription(hcUrl: string): Promise<string | null> {
+  const html = await hcFetchHtml(hcUrl);
+  return parseJobDetail(html);
 }
 
 interface Hit {

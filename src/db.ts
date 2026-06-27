@@ -11,6 +11,11 @@ mkdirSync(dirname(DB_PATH), { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);
 
+// Free throughput: WAL lets reads run concurrently with the writer; NORMAL sync keeps writes fast (safe
+// under WAL); a busy timeout rides out brief lock contention under higher fetch concurrency. Batched
+// transactions (backfill/dedupe/bulk ops) already avoid per-row fsyncs.
+db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS raw_jobs (
     id TEXT PRIMARY KEY,
@@ -355,7 +360,7 @@ export function dbSweepClosed(staleDays = 14): { expired: number; stale: number 
 export function dbStatusCounts(client?: string, clients?: string[]): { open: number; closed: number } {
   let w = "", p: string[] = [];
   if (client) { w = "AND m.client = ?"; p = [client]; }
-  else if (clients) { w = "AND m.client IN (" + (clients.length ? clients.map(() => "?").join(",") : "?") + ")"; p = clients.length ? clients : [" "]; }
+  else if (clients) { w = "AND m.client IN (" + (clients.length ? clients.map(() => "?").join(",") : "?") + ")"; p = clients.length ? clients : [""]; }
   const row = db.prepare(
     `SELECT SUM(CASE WHEN j.status='open' THEN 1 ELSE 0 END) o, SUM(CASE WHEN j.status='closed' THEN 1 ELSE 0 END) c
      FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}`).get(...p) as { o: number; c: number };

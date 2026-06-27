@@ -5,8 +5,8 @@
 // CACHED per domain so repeat checks are near-instant, and (optionally) each matched role's full
 // description is scraped from its hiring.cafe detail page.
 import { createHash } from "node:crypto";
-import { runPage, Semaphore } from "./sources/browser.ts";
-import { hcRun, hcCooldownWait } from "./sources/hcGate.ts";
+import { Semaphore } from "./sources/browser.ts";
+import { hcCooldownWait } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { dbGetAccountCache, dbSetAccountCache, upsertJob } from "./db.ts";
@@ -29,7 +29,7 @@ async function fetchOrgJobs(domain: string, maxPages: number, shouldStop?: () =>
   for (let attempt = 0; ; attempt++) {
     if (shouldStop?.()) return [];
     try {
-      return await hcRun(() => runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeHiringCafeOrg(page, domain, maxPages, shouldStop)));
+      return await scrapeHiringCafeOrg(domain, maxPages, shouldStop);
     } catch (e) {
       const blocked = String((e as Error)?.message ?? e).includes("blocked");
       if (blocked && attempt < MAX_RETRIES) { await hcCooldownWait(); continue; }
@@ -152,7 +152,7 @@ export async function runAccountCheck(
       descBudget--;
       const raw = j.raw as Record<string, unknown>;
       try {
-        const text = await hcRun(() => runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeJobDescription(page, raw.hc_url as string)));
+        const text = await scrapeJobDescription(raw.hc_url as string);
         if (text) raw.description = text;
       } catch { /* leave description null */ }
     })));

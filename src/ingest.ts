@@ -4,9 +4,8 @@ import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
 import { deliver, isRealtime } from "./delivery.ts";
 import { scrapeJobDescription } from "./sources/hiringcafe.ts";
-import { runPage, Semaphore } from "./sources/browser.ts";
-import { hcRun } from "./sources/hcGate.ts";
-import { fetchStarted, fetchProgress, fetchDone, isFetching } from "./fetchBus.ts";
+import { Semaphore } from "./sources/browser.ts";
+import { fetchStarted, fetchProgress, fetchDone, isFetching, clientKey } from "./fetchBus.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 
 // JD scrapes per source-run. DEFAULT UNLIMITED — scrape a full description for EVERY newly-matched
@@ -34,7 +33,7 @@ async function enrichJobDescriptions(jobs: RawJob[]): Promise<number> {
   await Promise.all(targets.map((j) => sem.run(async () => {
     const raw = j.raw as Record<string, unknown>;
     try {
-      const text = await hcRun(() => runPage({ site: "hiringcafe", timeoutMs: 45000 }, (page) => scrapeJobDescription(page, raw.hc_url as string)));
+      const text = await scrapeJobDescription(raw.hc_url as string);
       if (text) { raw.description = text; dbUpdateJobRaw(j.id, JSON.stringify(raw)); done++; }
     } catch { /* leave description null — best-effort */ }
   })));
@@ -161,26 +160,43 @@ export async function runClientSources(
   client: ClientConfig, allClients: ClientConfig[], onProgress?: (p: FetchProgress) => void,
 ): Promise<{ fetched: number; fresh: number; matched: number; sources: SourceStats[]; skipped?: boolean }> {
   // Never overlap two runs of the SAME client (e.g. a manual fetch while its scheduled one is mid-flight).
-  if (isFetching(client.name)) return { fetched: 0, fresh: 0, matched: 0, sources: [], skipped: true };
+  const key = clientKey(client.name);
+  if (isFetching(key)) return { fetched: 0, fresh: 0, matched: 0, sources: [], skipped: true };
   const enabled = materializeSources(client); // standardized search → concrete adapter configs
   const total = enabled.length;
   const sources: SourceStats[] = new Array(total);
-  let fetched = 0, fresh = 0, matched = 0, completed = 0;
-  fetchStarted(client.name, total); // → /api/activity feed (manual AND scheduled fetches both broadcast)
+  // Progress is reported in "units" so the bar is meaningful per client type: a keyword source is 1 unit,
+  // but a chunked watchlist source counts each of its domains — so the feed shows "1247/4575 accounts"
+  // rather than an opaque "12/183 chunks". Searches are unaffected (every source weighs 1).
+  const unitsOf = (src: SourceConfig) => Array.isArray(src.domains) ? Math.max(1, src.domains.length) : 1;
+  const totalUnits = enabled.reduce((s, src) => s + unitsOf(src), 0);
+  let fetched = 0, fresh = 0, matched = 0, completed = 0, doneUnits = 0;
+  fetchStarted(key, { client: client.name, kind: client.kind ?? "search", total: totalUnits }); // → /api/activity feed (manual AND scheduled fetches both broadcast)
   try {
-    await Promise.all(enabled.map((source, i) => (async () => {
-      onProgress?.({ index: i, total, source: source.type, phase: "start" });
-      const st = await runSource(client.name, source, allClients);
-      sources[i] = st; // keep input order; completion order is nondeterministic
-      fetched += st.fetched; fresh += st.fresh; matched += st.matched; completed++;
-      onProgress?.({ index: i, total, completed, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
-      fetchProgress(client.name, { completed, fetched, fresh, matched });
-    })()));
+    // Sources run through a bounded worker pool, not an unbounded Promise.all. A keyword search has a
+    // handful of sources (runs them all at once, as before), but a chunked watchlist has hundreds — and
+    // firing every chunk simultaneously floods the adaptive gate into cascading cooldowns and makes the
+    // progress bar jump only at the very end. The pool keeps a steady few chunks in flight, so progress
+    // advances smoothly and matches persist incrementally. Tunable via FETCH_SOURCE_CONCURRENCY.
+    const POOL = Math.max(1, Number(process.env.FETCH_SOURCE_CONCURRENCY) || 8);
+    let next = 0;
+    const worker = async () => {
+      for (let i = next++; i < total; i = next++) {
+        const source = enabled[i]!;
+        onProgress?.({ index: i, total, source: source.type, phase: "start" });
+        const st = await runSource(client.name, source, allClients);
+        sources[i] = st; // keep input order; completion order is nondeterministic
+        fetched += st.fetched; fresh += st.fresh; matched += st.matched; completed++; doneUnits += unitsOf(source);
+        onProgress?.({ index: i, total, completed, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
+        fetchProgress(key, { completed: doneUnits, fetched, fresh, matched });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(POOL, total) }, () => worker()));
     if (isRealtime(client)) await deliver(client);
-    fetchDone(client.name, { fetched, fresh, matched });
+    fetchDone(key, { fetched, fresh, matched });
     return { fetched, fresh, matched, sources };
   } catch (e) {
-    fetchDone(client.name, { fetched, fresh, matched }, (e as Error).message);
+    fetchDone(key, { fetched, fresh, matched }, (e as Error).message);
     throw e;
   }
 }

@@ -105,6 +105,7 @@ function selectClient(name) {
   $("clientTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.c === name));
   $("tablePanel").classList.toggle("hide-client", name !== ""); // show Client column only in All view
   renderSetup(); loadStats(); loadMatches();
+  renderProminentFetch(); renderFetchDock(); // re-scope the in-view bar + the "elsewhere" dock to this tab
 }
 
 // ---- Sidebar feature switch: Client Monitoring (search) / Account Monitoring (watchlist) / Account Checking ----
@@ -125,13 +126,14 @@ function showView(view) {
   $("viewMonitor").hidden = (view !== "clients" && view !== "accounts");
   $("viewChecking").hidden = (view !== "checking");
   $("viewAdmin").hidden = (view !== "admin");
-  if (view === "checking") { acCloseStream(); acShow("list"); acLoadList(); return; }
-  if (view === "admin") { loadAdmin(); return; }
+  if (view === "checking") { renderProminentFetch(); renderFetchDock(); acCloseStream(); acShow("list"); acLoadList(); return; }
+  if (view === "admin") { renderProminentFetch(); renderFetchDock(); loadAdmin(); return; }
   const newKind = KIND_OF_VIEW[view] || "search";
   if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
   state.kind = newKind;
   applyKindChrome();
   loadConfig(); loadStats(); loadMatches();
+  renderProminentFetch(); renderFetchDock(); // re-scope the in-view bar + "elsewhere" dock to the new view/kind
 }
 
 async function loadStats() {
@@ -180,7 +182,8 @@ async function loadMatches() {
     <tr style="--i:${i}">
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
       <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
-      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>${r.description ? `<details class="jd"><summary>Job description</summary><div class="jd-body">${esc(r.description)}</div></details>` : ""}</td>
+      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
+      ${jdCell(r.description)}
       <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
       <td>${r.state ? `<span class="chip state">${r.state}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
@@ -188,8 +191,28 @@ async function loadMatches() {
       <td style="color:var(--faint);white-space:nowrap">${fmtAgo(r.matchedAt)}</td>
       <td class="reason">${esc(r.matchReason)}</td>
     </tr>`).join("");
+  wireJdCells($("rows"));
   renderPager();
   refreshOldSummary();
+}
+
+// ---- Job-description column: an always-visible clamped preview that expands inline. ----
+// One shared cell renderer + post-render wiring, used by BOTH the matched-postings and jobs-database
+// tables. The preview text shows on sight (3-line clamp); "Show more" only appears when it overflows.
+function jdCell(desc) {
+  if (!desc) return '<td class="jd-col"><span class="jd-none">—</span></td>';
+  return `<td class="jd-col"><div class="jd-prev">${esc(desc)}</div><button type="button" class="jd-toggle" hidden>Show more</button></td>`;
+}
+function wireJdCells(root) {
+  if (!root) return;
+  root.querySelectorAll(".jd-col").forEach((cell) => {
+    const prev = cell.querySelector(".jd-prev"), btn = cell.querySelector(".jd-toggle");
+    if (!prev || !btn) return;
+    if (prev.scrollHeight - prev.clientHeight > 2) { // text is actually clamped → offer expand
+      btn.hidden = false;
+      btn.onclick = () => { const open = prev.classList.toggle("open"); btn.textContent = open ? "Show less" : "Show more"; };
+    }
+  });
 }
 
 // ---- Reversible "Hide old jobs" — scoped to the current tab (All clients = every search) ----
@@ -509,34 +532,114 @@ function toast(msg, isErr) {
   setTimeout(() => { t.classList.remove("in"); setTimeout(() => t.remove(), 300); }, 6000);
 }
 
-// ---- Global fetch activity feed: progress for EVERY fetch (manual + scheduled), a running new-jobs
-//      counter, and a completion notification. One feed, connected once on load. ----
+// ---- Fetch activity: progress for EVERY fetch (Client Monitoring, Account Monitoring, Account Checking).
+//      A fetch shows PROMINENTLY (the big in-view bar, or the account-check detail view) only on its OWN
+//      screen; everywhere else it lives in the top-right "active fetches" dock, labelled by type, so it
+//      never intrudes on an unrelated view. One feed, connected once on load. ----
+const activeFetches = new Map(); // key -> latest running FetchActivity (removed on done/error)
 let fetchHideTimer = null;
-function showFetchProgress(a) {
-  $("fetchwrap").classList.add("show");
-  clearTimeout(fetchHideTimer);
-  const pct = a.total ? Math.round((a.completed / a.total) * 100) : (a.phase === "done" ? 100 : 8);
-  $("fpBar").style.width = Math.max(pct, a.phase === "done" ? 100 : 6) + "%";
-  $("fpStatus").textContent = a.phase === "done" ? `Done — ${a.client}` : a.phase === "error" ? `Error — ${a.client}` : `Fetching ${a.client}…`;
-  $("fpNums").textContent = a.total ? `${a.completed}/${a.total} sources` : "";
+// Each activity now carries its own kind (no CONFIGS lookup needed; works for account checks too).
+const kindLabel = (a) => a.kind === "watchlist" ? "Account Monitoring" : a.kind === "account-check" ? "Account Checking" : "Client Monitoring";
+const unitNoun = (a) => a.kind === "search" ? "sources" : "accounts";
+const acIdOf = (a) => (typeof a.key === "string" && a.key.startsWith("ac:")) ? a.key.slice(3) : null;
+// Does a fetch belong to the big monitor bar (#fetchwrap) on the screen you're on? Monitoring kinds only:
+// you're in that monitoring view, same kind, on its tab or the combined "All" tab. (Account checks never
+// use #fetchwrap — they have their own progress in the detail view.)
+function inFetchwrapScope(a) {
+  if (a.kind === "account-check") return false;
+  if (state.view !== "clients" && state.view !== "accounts") return false;
+  if (a.kind !== state.kind) return false;
+  return state.client === "" || state.client === a.client;
+}
+// Is this fetch already shown prominently somewhere on the current screen (so the dock should omit it)?
+function prominentlyShown(a) {
+  if (inFetchwrapScope(a)) return true;
+  if (a.kind === "account-check") return state.view === "checking" && acDetail && acDetail.id === acIdOf(a); // its own detail view
+  return false;
+}
+function paintProminent(a, done) {
+  const wrap = $("fetchwrap"); wrap.classList.add("show");
+  const pct = a.total ? Math.round((a.completed / a.total) * 100) : (done ? 100 : 8);
+  $("fpBar").style.width = Math.max(pct, done ? 100 : 6) + "%";
+  $("fpStatus").textContent = done ? `Done — ${a.client}` : a.phase === "error" ? `Error — ${a.client}` : `Fetching ${a.client}…`;
+  $("fpNums").textContent = a.total ? `${fmtNum(a.completed)}/${fmtNum(a.total)} ${unitNoun(a)}` : "";
   $("fpCount").innerHTML = `<b>${fmtNum(a.fresh || 0)}</b> new job${(a.fresh || 0) === 1 ? "" : "s"} found · ${fmtNum(a.matched || 0)} matched`;
-  if (a.phase === "done" || a.phase === "error") fetchHideTimer = setTimeout(() => $("fetchwrap").classList.remove("show"), 6000);
+}
+// The in-#fetchwrap-scope running fetch (latest if several) — the monitoring fetch that "owns" this screen.
+function pickInScope() {
+  let pick = null;
+  for (const a of activeFetches.values()) if (inFetchwrapScope(a) && (!pick || a.startedAt >= pick.startedAt)) pick = a;
+  return pick;
+}
+// Show the prominent bar only for the in-scope RUNNING monitoring fetch. A done-flash is handled separately.
+function renderProminentFetch() {
+  if (fetchHideTimer) return; // a done-flash is currently lingering; let it finish
+  const pick = pickInScope();
+  if (pick) paintProminent(pick, false);
+  else $("fetchwrap").classList.remove("show");
+}
+// Top-right dock: the fetches happening ELSEWHERE — every active fetch EXCEPT those already shown
+// prominently on this screen. Each item is labelled with its type and links to its own view.
+function renderFetchDock() {
+  const dock = $("fetchDock"); if (!dock) return;
+  const list = [...activeFetches.values()].filter((a) => !prominentlyShown(a)).sort((a, b) => a.startedAt - b.startedAt);
+  if (!list.length) { dock.hidden = true; $("fdPanel").hidden = true; return; }
+  dock.hidden = false;
+  $("fdLabel").textContent = `${list.length} fetch${list.length === 1 ? "" : "es"} running`;
+  $("fdList").innerHTML = list.map((a) => {
+    const pct = a.total ? Math.min(100, Math.round((a.completed / a.total) * 100)) : 6;
+    return `<button type="button" class="fd-item" data-key="${esc(a.key)}">
+      <div class="fd-item-top"><span class="fd-name">${esc(a.client)}</span><span class="fd-pct">${a.total ? pct + "%" : "…"}</span></div>
+      <div class="fd-kind k-${a.kind}">${kindLabel(a)}</div>
+      <div class="fd-bar"><div style="width:${Math.max(pct, 4)}%"></div></div>
+      <div class="fd-sub">${a.total ? `${fmtNum(a.completed)}/${fmtNum(a.total)} ${unitNoun(a)}` : "starting…"} · <b>${fmtNum(a.fresh || 0)}</b> ${a.kind === "account-check" ? "found" : "new"}</div>
+    </button>`;
+  }).join("");
+  // Click a dock item → jump to that fetch's own view/tab/detail (where it shows prominently).
+  $("fdList").querySelectorAll(".fd-item").forEach((b) => b.onclick = () => { const a = activeFetches.get(b.dataset.key); if (a) jumpToFetch(a); $("fdPanel").hidden = true; });
+}
+// Navigate to the view + tab/detail that owns a fetch, so its prominent progress is visible.
+function jumpToFetch(a) {
+  if (a.kind === "account-check") {
+    const id = acIdOf(a);
+    if (state.view !== "checking") showView("checking");
+    if (id) acOpenDetail(id);
+    return;
+  }
+  const view = a.kind === "watchlist" ? "accounts" : "clients";
+  if (state.view !== view) showView(view);
+  selectClient(a.client);
+}
+function upsertActive(a) {
+  if (a.phase === "done" || a.phase === "error") activeFetches.delete(a.key);
+  else activeFetches.set(a.key, a);
 }
 function connectActivity() {
   const es = new EventSource("/api/activity");
-  es.addEventListener("snapshot", (e) => { (JSON.parse(e.data).active || []).forEach(showFetchProgress); });
-  es.addEventListener("start", (e) => showFetchProgress(JSON.parse(e.data)));
-  es.addEventListener("progress", (e) => showFetchProgress(JSON.parse(e.data)));
+  const onLive = (a) => { upsertActive(a); renderProminentFetch(); renderFetchDock(); };
+  es.addEventListener("snapshot", (e) => { (JSON.parse(e.data).active || []).forEach(upsertActive); renderProminentFetch(); renderFetchDock(); });
+  es.addEventListener("start", (e) => onLive(JSON.parse(e.data)));
+  es.addEventListener("progress", (e) => onLive(JSON.parse(e.data)));
   es.addEventListener("done", (e) => {
     const a = JSON.parse(e.data);
-    showFetchProgress(a);
+    activeFetches.delete(a.key);
+    // Flash the completion in the prominent monitor bar only if you're on its view, then clear after a beat.
+    if (inFetchwrapScope(a)) { clearTimeout(fetchHideTimer); paintProminent(a, true); fetchHideTimer = setTimeout(() => { fetchHideTimer = null; renderProminentFetch(); }, 6000); }
+    renderFetchDock();
     if (a.phase === "error") toast(`Fetch failed for "${a.client}": ${a.error || "error"}`, true);
+    else if (a.kind === "account-check") toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} matching role${(a.fresh || 0) === 1 ? "" : "s"} found`);
     else toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} new job${(a.fresh || 0) === 1 ? "" : "s"} found, ${fmtNum(a.matched || 0)} matched`);
-    loadConfig(); loadStats();
-    if (state.client === "" || a.client === state.client) loadMatches();
-    if (a.client === state.client) refreshFetchStatus();
+    if (a.kind !== "account-check") { // account checks update their own detail view via its SSE
+      loadConfig(); loadStats();
+      if (state.client === "" || a.client === state.client) loadMatches();
+      if (a.client === state.client) refreshFetchStatus();
+    }
   });
 }
+// Dock open/close (app.js runs at end of body, so the elements exist)
+$("fdBtn").onclick = (e) => { e.stopPropagation(); const p = $("fdPanel"); p.hidden = !p.hidden; };
+$("fdPanel").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", () => { $("fdPanel").hidden = true; });
 
 // ---- Client editor (slide-over) ----
 let editingName = null, editingConfig = null;
@@ -1179,10 +1282,11 @@ async function loadAdmin() {
   const p = admFilterParams(); p.set("limit", adm.limit); p.set("offset", adm.offset);
   let d;
   try { d = await (await fetch("/api/admin/jobs?" + p)).json(); }
-  catch { $("admRows").innerHTML = `<tr><td colspan="9" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
+  catch { $("admRows").innerHTML = `<tr><td colspan="10" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
   adm.total = d.total;
   $("admEmpty").style.display = d.items.length ? "none" : "block";
   $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i)).join("");
+  wireJdCells($("admRows"));
   $("admRows").querySelectorAll(".adm-cb").forEach(cb => cb.onchange = () => { cb.checked ? adm.sel.add(cb.dataset.id) : adm.sel.delete(cb.dataset.id); admPaintSel(); });
   $("admRows").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => admOpenEdit(b.dataset.edit));
   $("admRows").querySelectorAll("[data-del]").forEach(b => b.onclick = () => admDeleteOne(b.dataset.del, b.dataset.label));
@@ -1192,7 +1296,8 @@ function admRowHtml(r, i) {
   return `<tr style="--i:${i}">
     <td><input type="checkbox" class="adm-cb" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
     <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
-    <td class="role">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}${r.description ? `<details class="jd"><summary>Job description</summary><div class="jd-body">${esc(r.description)}</div></details>` : ""}</td>
+    <td class="role">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
+    ${jdCell(r.description)}
     <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>

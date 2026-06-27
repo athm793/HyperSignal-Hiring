@@ -10,7 +10,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
-import { subscribeFetch, activeFetches, isFetching } from "./fetchBus.ts";
+import { subscribeFetch, activeFetches, isFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
 import { stopSchedules } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
@@ -387,7 +387,7 @@ export function startServer(port: number): void {
     const name = req.params.name;
     const client = getClients().find((c) => c.name === name);
     const nextFetchAt = client?.active ? nextCronRun(client.refreshCron ?? "0 * * * *") : null;
-    res.json({ inProgress: isFetching(name), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS, nextFetchAt });
+    res.json({ inProgress: isFetching(clientKey(name)), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS, nextFetchAt });
   });
 
   // Trigger a manual fetch. Runs in the BACKGROUND; progress streams to every open dashboard over
@@ -396,7 +396,7 @@ export function startServer(port: number): void {
     const name = req.params.name;
     const client = getClients().find((c) => c.name === name);
     if (!client) return res.status(404).json({ error: "Client not found" });
-    if (isFetching(name)) return res.json({ started: false, running: true });
+    if (isFetching(clientKey(name))) return res.json({ started: false, running: true });
     const rem = cooldownRemaining(name);
     if (rem > 0 && req.query.override !== "1") return res.json({ started: false, cooldown: true, cooldownMs: rem });
     lastManualFetch.set(name, Date.now());
@@ -448,6 +448,12 @@ export function startServer(port: number): void {
     if (resume) dbFinishAccountSearch(id, "running"); else dbCreateAccountSearch(id, name, params, domains.length); // resume reuses the existing row (keeps its hits)
     const run: AcRun = { control: { stopped: false }, hits: [], listeners: new Set() };
     acRuns.set(id, run);
+    const acKey = accountKey(id);
+    let lastP: AccountProgress | undefined;
+    // Also publish to the shared fetch feed so this check shows in the top-right "active fetches" dock
+    // (alongside Client/Account Monitoring fetches). Its prominent progress stays in the detail view.
+    fetchStarted(acKey, { client: name, kind: "account-check", total: domains.length });
+    const acTotals = () => ({ fetched: lastP?.totalHits ?? run.hits.length, fresh: lastP?.totalHits ?? run.hits.length, matched: lastP?.found ?? 0 });
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
     (async () => {
       try {
@@ -456,18 +462,22 @@ export function startServer(port: number): void {
           control: run.control,
           onProgress: (p: AccountProgress) => {
             run.hits.push(...p.newHits);
+            lastP = p;
             dbAccountProgress(id, { checked: p.checked, found: p.found, totalHits: p.totalHits, hits: run.hits });
             broadcast("progress", p); // newHits delta + cumulative counters
+            fetchProgress(acKey, { completed: p.checked, fetched: p.totalHits, fresh: p.totalHits, matched: p.found });
           },
         });
         const status = run.control.paused ? "paused" : run.control.stopped ? "stopped" : "done";
         dbFinishAccountSearch(id, status);
         broadcast("done", { status });
+        fetchDone(acKey, acTotals());
       } catch (e) {
         // a shutdown that aborts in-flight scrapes lands here too — keep it resumable when pausing
         const status = run.control.paused ? "paused" : "error";
         dbFinishAccountSearch(id, status, status === "error" ? (e as Error).message : null);
         broadcast(status === "paused" ? "done" : "error", status === "paused" ? { status } : { message: (e as Error).message });
+        fetchDone(acKey, acTotals(), status === "error" ? (e as Error).message : undefined);
       } finally {
         acRuns.delete(id);
       }

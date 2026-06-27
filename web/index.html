@@ -149,9 +149,9 @@
       <div class="tbl-scroll" id="tblScroll">
         <table>
           <thead><tr>
-            <th class="col-client">Client</th><th>Company</th><th>Role</th><th>Location</th><th>State</th><th>Status</th><th>Posted</th><th>Found</th><th>Why</th>
+            <th class="col-client">Client</th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Location</th><th>State</th><th>Status</th><th>Posted</th><th>Found</th><th>Why</th>
           </tr></thead>
-          <tbody id="rows"><tr><td colspan="9" class="skel">Loading…</td></tr></tbody>
+          <tbody id="rows"><tr><td colspan="10" class="skel">Loading…</td></tr></tbody>
         </table>
         <div class="empty" id="empty" style="display:none">No matches for these filters.</div>
       </div>
@@ -348,9 +348,9 @@
         <div class="tbl-scroll" id="admScroll">
           <table>
             <thead><tr>
-              <th style="width:26px"></th><th>Company</th><th>Role</th><th>Location</th><th>Status</th><th>Source</th><th>Matches</th><th>Posted</th><th>Actions</th>
+              <th style="width:26px"></th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Location</th><th>Status</th><th>Source</th><th>Matches</th><th>Posted</th><th>Actions</th>
             </tr></thead>
-            <tbody id="admRows"><tr><td colspan="9" class="skel">Loading…</td></tr></tbody>
+            <tbody id="admRows"><tr><td colspan="10" class="skel">Loading…</td></tr></tbody>
           </table>
           <div class="empty" id="admEmpty" style="display:none">No job records match these filters.</div>
         </div>
@@ -366,6 +366,21 @@
   </div>
 </section>
 </main>
+
+<!-- Active-fetches dock: a top-right indicator of fetches running in OTHER views. A fetch shows its big
+     progress bar only in its own view/tab; from anywhere you can watch any in-progress fetch here and
+     click through to it. Hidden when nothing is running. -->
+<div class="fetch-dock" id="fetchDock" hidden>
+  <button class="fd-btn" id="fdBtn" type="button" title="Fetches in progress">
+    <span class="fd-spin"></span>
+    <span class="fd-label" id="fdLabel">0 fetches running</span>
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <div class="fd-panel" id="fdPanel" hidden>
+    <div class="fd-head">Active fetches</div>
+    <div class="fd-list" id="fdList"></div>
+  </div>
+</div>
 
 <div class="drawer-bg" id="settingsBg"></div>
 <aside class="drawer" id="settingsDrawer" aria-hidden="true">
