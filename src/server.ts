@@ -10,15 +10,30 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
-import { materializeSources } from "./materialize.ts";
+import { subscribeFetch, activeFetches, isFetching } from "./fetchBus.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
 
 const FETCH_COOLDOWN_MS = 5 * 60 * 1000; // 5 min between manual fetches
 const lastManualFetch = new Map<string, number>();
-const fetchInProgress = new Set<string>();
 const cooldownRemaining = (name: string) => Math.max(0, FETCH_COOLDOWN_MS - (Date.now() - (lastManualFetch.get(name) ?? 0)));
+
+/** Epoch ms of the next time a cron fires. Handles the minute + hour fields (others assumed "*", which
+ *  covers every cadence preset the UI offers). Drives the per-client "next auto-fetch in …" countdown. */
+function nextCronRun(cron: string, from = new Date()): number | null {
+  const parts = (cron || "").trim().split(/\s+/);
+  if (parts.length < 5) return null;
+  const hit = (field: string, val: number) => field === "*" ? true
+    : field.startsWith("*/") ? (Number(field.slice(2)) > 0 && val % Number(field.slice(2)) === 0)
+    : field.split(",").some((x) => Number(x) === val);
+  const d = new Date(from); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
+  for (let i = 0; i < 60 * 24 * 8; i++) { // search up to 8 days out
+    if (hit(parts[0]!, d.getMinutes()) && hit(parts[1]!, d.getHours())) return d.getTime();
+    d.setMinutes(d.getMinutes() + 1);
+  }
+  return null;
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(__dirname, "..", "web");
@@ -80,9 +95,11 @@ export function startServer(port: number): void {
       `SELECT substr(j.source,1,instr(j.source||':',':')-1) src, COUNT(*) c
        FROM matches m JOIN raw_jobs j ON j.id=m.job_id ${mWhere} GROUP BY src ORDER BY c DESC`).all(...cp);
     const byClient = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client ORDER BY c DESC").all();
+    // Every state present in scope (drives the State filter dropdown) — NOT a top-N, or states past
+    // the cap would be unselectable. State cardinality is tiny (~50), so an unbounded GROUP BY is fine.
     const byState = db.prepare(
       `SELECT j.state, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
-       WHERE j.state IS NOT NULL AND m.dismissed = 0 ${scope} GROUP BY j.state ORDER BY c DESC LIMIT 15`).all(...cp);
+       WHERE j.state IS NOT NULL AND m.dismissed = 0 ${scope} GROUP BY j.state ORDER BY c DESC`).all(...cp);
     // Top hiring companies — computed live from matches so the combined ("All") view DEDUPES a
     // company that several searches/watchlists track. (company_rollup is keyed per-client, so reading
     // it directly listed the same employer once per client and inflated the count.)
@@ -173,23 +190,33 @@ export function startServer(port: number): void {
     const r = dbSweepClosed();
     res.json({ ok: true, ...r });
   });
-  // On-demand "verify": re-check OPEN job URLs in scope; close ones that 404/410 (gone). Bounded.
-  app.post("/api/jobs/verify", async (req, res) => {
+  // On-demand "verify": re-check EVERY open posting's URL in scope and close ones that 404/410 (gone).
+  // Streams progress over SSE because it checks ALL open postings (no cap) — for a large scope this is
+  // one request per posting and can take a few minutes, so the UI shows a live checked/total count.
+  const VERIFY_CONCURRENCY = Math.max(1, Number(process.env.VERIFY_CONCURRENCY ?? 12));
+  app.get("/api/jobs/verify-stream", async (req, res) => {
     const scope = scopeOf(req.query as Record<string, unknown>);
-    const limit = Math.min(Math.max(1, Number(req.query.limit) || 150), 400);
     let scl = "", sp: string[] = [];
     if (scope.client) { scl = "AND m.client = ?"; sp = [scope.client]; }
     else if (scope.clients) { scl = "AND m.client IN (" + (scope.clients.length ? scope.clients.map(() => "?").join(",") : "?") + ")"; sp = scope.clients.length ? scope.clients : [" "]; }
     const rows = db.prepare(
       `SELECT DISTINCT j.id, j.url FROM matches m JOIN raw_jobs j ON j.id = m.job_id
        WHERE m.dismissed = 0 AND j.status = 'open' AND j.url IS NOT NULL ${scl}
-       ORDER BY j.last_seen_at ASC LIMIT ?`,
-    ).all(...sp, limit) as { id: string; url: string }[];
-    const close = db.prepare("UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE id=?");
+       ORDER BY j.last_seen_at ASC`,
+    ).all(...sp) as { id: string; url: string }[];
 
-    let checked = 0, closed = 0, idx = 0;
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    send("start", { total: rows.length });
+
+    const close = db.prepare("UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE id=?");
+    let checked = 0, closed = 0, idx = 0, aborted = false;
+    req.on("close", () => { aborted = true; }); // user navigated away / closed the stream → stop early
     async function worker() {
-      while (idx < rows.length) {
+      while (idx < rows.length && !aborted) {
         const r = rows[idx++]!;
         checked++;
         try {
@@ -198,10 +225,15 @@ export function startServer(port: number): void {
           if (!resp || resp.status === 405) resp = await fetch(r.url, { method: "GET", redirect: "follow", signal: ctl }).catch(() => null);
           if (resp && (resp.status === 404 || resp.status === 410)) { close.run(r.id); closed++; } // only hard-gone; 403/bot-walls left open
         } catch { /* network error → leave open (unknown) */ }
+        if (checked % 10 === 0) send("progress", { checked, closed, total: rows.length });
       }
     }
-    await Promise.all(Array.from({ length: 8 }, worker)); // small concurrency pool
-    res.json({ ok: true, scope: scope.client ?? String(req.query.kind ?? "all"), checked, closed });
+    await Promise.all(Array.from({ length: VERIFY_CONCURRENCY }, worker));
+    if (!aborted) {
+      send("progress", { checked, closed, total: rows.length });
+      send("done", { checked, closed, total: rows.length, scope: scope.client ?? String(req.query.kind ?? "all") });
+    }
+    res.end();
   });
   // Manual one-off purge of jobs older than ?days (defaults to the configured retentionDays).
   app.post("/api/jobs/purge-old", (req, res) => {
@@ -323,41 +355,40 @@ export function startServer(port: number): void {
     res.json({ ok: true });
   });
 
-  // Manual "Fetch New Jobs": current button state (cooldown / running).
+  // Manual "Fetch New Jobs" button state + the next scheduled-fetch time (drives the countdown).
   app.get("/api/clients/:name/fetch-status", (req, res) => {
     const name = req.params.name;
-    res.json({ inProgress: fetchInProgress.has(name), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS });
+    const client = getClients().find((c) => c.name === name);
+    const nextFetchAt = client?.active ? nextCronRun(client.refreshCron ?? "0 * * * *") : null;
+    res.json({ inProgress: isFetching(name), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS, nextFetchAt });
   });
 
-  // Manual fetch with live progress over Server-Sent Events. ?override=1 skips cooldown.
-  app.get("/api/clients/:name/fetch-stream", async (req, res) => {
+  // Trigger a manual fetch. Runs in the BACKGROUND; progress streams to every open dashboard over
+  // /api/activity (the same feed scheduled fetches use). ?override=1 skips the cooldown.
+  app.post("/api/clients/:name/fetch", (req, res) => {
     const name = req.params.name;
-    const override = req.query.override === "1";
     const client = getClients().find((c) => c.name === name);
+    if (!client) return res.status(404).json({ error: "Client not found" });
+    if (isFetching(name)) return res.json({ started: false, running: true });
+    const rem = cooldownRemaining(name);
+    if (rem > 0 && req.query.override !== "1") return res.json({ started: false, cooldown: true, cooldownMs: rem });
+    lastManualFetch.set(name, Date.now());
+    runClientSources(client, getClients()).catch((e) => console.warn(`[fetch:${name}] ${(e as Error).message}`));
+    res.json({ started: true });
+  });
 
+  // Live feed of ALL fetch activity (manual AND scheduled) → the dashboard's progress UI + the running
+  // "new jobs found" counter + the completion notification. A tab that connects mid-fetch gets a snapshot.
+  app.get("/api/activity", (_req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
     const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-
-    if (!client) { send("error", { message: "Client not found" }); return res.end(); }
-    if (fetchInProgress.has(name)) { send("error", { message: "A fetch is already running for this client." }); return res.end(); }
-    const rem = cooldownRemaining(name);
-    if (rem > 0 && !override) { send("cooldown", { remainingMs: rem }); return res.end(); }
-
-    fetchInProgress.add(name);
-    send("start", { client: name, total: materializeSources(client).length });
-    try {
-      const totals = await runClientSources(client, getClients(), (p) => send("progress", p));
-      lastManualFetch.set(name, Date.now());
-      send("done", { ...totals, cooldownMs: FETCH_COOLDOWN_MS });
-    } catch (e) {
-      send("error", { message: (e as Error).message });
-    } finally {
-      fetchInProgress.delete(name);
-      res.end();
-    }
+    send("snapshot", { active: activeFetches() });
+    const unsub = subscribeFetch((event, data) => send(event, data));
+    const ping = setInterval(() => { try { res.write(": ping\n\n"); } catch { /* connection closed */ } }, 25000);
+    res.req.on("close", () => { clearInterval(ping); unsub(); });
   });
 
   // ---- Location autocomplete: proxy hiring.cafe's /api/searchLocation (plain fetch works, no
@@ -423,7 +454,10 @@ export function startServer(port: number): void {
     const list = all.slice(0, ACCOUNT_CAP);
     if (!list.length) return res.status(400).json({ error: "No domains provided" });
     const search = (req.body?.search ?? { keywords: [] }) as SearchSpec;
-    const maxPages = Math.max(1, Math.min(12, Number(req.body?.maxPages) || 8));
+    // Pages of /org/<domain> to scan per company. Defaults to a deep ceiling (the scraper stops early
+    // once it has the company's whole list), so a company with hundreds of openings isn't truncated at
+    // ~12 pages. Sane upper bound guards against a pathological request value.
+    const maxPages = Math.max(1, Math.min(250, Number(req.body?.maxPages) || 90));
     const scrapeDescriptions = !!req.body?.scrapeDescriptions;
     const name = String(req.body?.name ?? "").trim() || `Check — ${new Date().toLocaleString()}`;
     const id = randomUUID();
@@ -503,6 +537,7 @@ export function startServer(port: number): void {
       const client = req.body?.client ?? "test";
       const r = await fetch(url, {
         method: "POST",
+        signal: AbortSignal.timeout(12000), // don't let the Test button hang on an unresponsive URL
         headers: {
           "Content-Type": "application/json",
           "User-Agent": "HyperSignal-Hiring/1.0",

@@ -11,7 +11,7 @@ export const SOURCE_TYPES = ["hiringcafe", "craigslist", "simplyhired"] as const
 const num = z.number().nullish();
 const strArr = z.array(z.string()).optional();
 const clientSchema = z.object({
-  name: z.string().min(1).regex(/^[a-z0-9][a-z0-9-_]*$/i, "name must be letters, numbers, dash, underscore"),
+  name: z.string().trim().min(1).regex(/^[a-z0-9][a-z0-9 _-]*$/i, "name must start with a letter or number; letters, numbers, spaces, dash, underscore allowed"),
   active: z.boolean().default(true),
   kind: z.enum(["search", "watchlist"]).default("search"), // watchlist = Account Monitoring (domain-scoped)
   search: z.object({

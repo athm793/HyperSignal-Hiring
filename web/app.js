@@ -14,6 +14,8 @@ const ICONS = {
   external: SVG('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
   chevron: SVG('<path d="m6 9 6 6 6-6"/>'),
   file: SVG('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
+  clock: SVG('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  check: SVG('<path d="M20 6 9 17l-5-5"/>'),
 };
 const icon = (n) => ICONS[n] || "";
 const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
@@ -178,7 +180,7 @@ async function loadMatches() {
     <tr style="--i:${i}">
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
       <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
-      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
+      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>${r.description ? `<details class="jd"><summary>Job description</summary><div class="jd-body">${esc(r.description)}</div></details>` : ""}</td>
       <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
       <td>${r.state ? `<span class="chip state">${r.state}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
@@ -220,17 +222,17 @@ $("restoreBtn").onclick = async () => {
   await fetch("/api/jobs/restore" + scopeParam(), { method: "POST" });
   loadConfig(); loadStats(); loadMatches();
 };
-$("verifyBtn").onclick = async () => {
+$("verifyBtn").onclick = () => {
   const scope = state.client ? `"${state.client}"` : `ALL ${kindNoun(2)}`;
-  if (!confirm(`Re-check the OPEN postings in ${scope} by visiting their URLs, and mark any that are gone (404) as Closed?\n\nOne request per job (up to 400 at a time), so it can take a moment. Bot-walled pages are left Open to avoid false closes.`)) return;
-  const btn = $("verifyBtn"), orig = btn.textContent;
-  btn.textContent = "Verifying…"; btn.disabled = true;
-  try {
-    const r = await (await fetch("/api/jobs/verify" + scopeParam(), { method: "POST" })).json();
-    alert(`Checked ${r.checked} open posting(s); closed ${r.closed} that were gone.`);
-    loadStats(); loadMatches();
-  } catch (e) { alert("Verify failed: " + e.message); }
-  finally { btn.textContent = orig; btn.disabled = false; }
+  if (!confirm(`Re-check EVERY open posting in ${scope} by visiting its URL, and close any that are gone (404/410)?\n\nOne request per open posting — for a large scope this can take a few minutes. Bot-walled pages are left Open to avoid false closes.`)) return;
+  const btn = $("verifyBtn"), orig = "Verify open";
+  btn.disabled = true; btn.textContent = "Verifying…";
+  const es = new EventSource("/api/jobs/verify-stream" + scopeParam());
+  const stop = () => { es.close(); btn.disabled = false; btn.textContent = orig; };
+  es.addEventListener("start", (e) => { const d = JSON.parse(e.data); btn.textContent = d.total ? `Verifying 0/${fmtNum(d.total)}…` : "Verifying…"; if (!d.total) { stop(); alert("No open postings to verify in this view."); } });
+  es.addEventListener("progress", (e) => { const d = JSON.parse(e.data); btn.textContent = `Verifying ${fmtNum(d.checked)}/${fmtNum(d.total)}…`; });
+  es.addEventListener("done", (e) => { const d = JSON.parse(e.data); stop(); alert(`Checked ${fmtNum(d.checked)} open posting(s); closed ${fmtNum(d.closed)} that were gone.`); loadStats(); loadMatches(); });
+  es.addEventListener("error", () => { stop(); alert("Verify failed (connection lost)."); });
 };
 $("dedupeBtn").onclick = async () => {
   if (!confirm("Merge duplicate postings into one?\n\nThis finds rows that are the same real job (the same role listed more than once) and keeps a single row per posting. Your matches are preserved — they're moved onto the kept row. Applies across every search & watchlist.")) return;
@@ -437,14 +439,30 @@ function fillHcFilters(p, s) {
 renderHcFilters("f");
 renderHcFilters("ac", { coverage: false }); // account check is domain-only — no corporate/local toggle
 
-// ---- Fetch New Jobs (live SSE progress + cooldown) ----
-let cooldownTimer = null;
+// ---- Fetch New Jobs (background trigger) + next-fetch countdown + global activity feed ----
+let cooldownTimer = null, nextFetchTimer = null;
 async function refreshFetchStatus() {
-  if (!state.client) return;
+  if (!state.client) { paintNextFetch(null); return; }
   try {
     const s = await (await fetch(`/api/clients/${encodeURIComponent(state.client)}/fetch-status`)).json();
     paintFetchBtn(s.inProgress, s.cooldownMs);
+    paintNextFetch(s.nextFetchAt || null);
   } catch {}
+}
+// Live "next auto-fetch in …" countdown for the selected client (server returns the next cron fire time).
+function paintNextFetch(at) {
+  clearInterval(nextFetchTimer);
+  const el = $("nextFetch"); if (!el) return;
+  if (!at || !state.client) { el.textContent = ""; el.style.display = "none"; return; }
+  el.style.display = "";
+  const tick = () => {
+    const ms = at - Date.now();
+    if (ms <= 0) { el.innerHTML = `${icon('clock')} auto-fetch due…`; return; }
+    const totalMin = Math.floor(ms / 60000), h = Math.floor(totalMin / 60), m = totalMin % 60, s = Math.floor((ms % 60000) / 1000);
+    const txt = h > 0 ? `${h}h ${m}m` : totalMin > 0 ? `${m}m ${s}s` : `${s}s`;
+    el.innerHTML = `${icon('clock')} next auto-fetch in <b>${txt}</b>`;
+  };
+  tick(); nextFetchTimer = setInterval(tick, 1000);
 }
 function paintFetchBtn(running, cooldownMs) {
   const btn = $("fetchBtn");
@@ -462,50 +480,63 @@ function paintFetchBtn(running, cooldownMs) {
     tick(); cooldownTimer = setInterval(tick, 1000);
   } else btn.textContent = "Fetch New Jobs";
 }
-function startFetch(override) {
-  const client = state.client;
-  if (!client) return;
-  $("fetchwrap").classList.add("show");
-  $("fpStatus").textContent = "Starting…"; $("fpNums").textContent = ""; $("fpBar").style.width = "0%"; $("fpLog").innerHTML = "";
-  $("fetchBtn").disabled = true; $("fetchBtn").textContent = "Fetching…";
-  let total = 0, done = 0;
-  const es = new EventSource(`/api/clients/${encodeURIComponent(client)}/fetch-stream${override ? "?override=1" : ""}`);
-  const log = (msg, cls) => { const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = msg; $("fpLog").prepend(d); };
-  es.addEventListener("start", (e) => { total = JSON.parse(e.data).total; $("fpNums").textContent = `0 / ${total}`; $("fpStatus").textContent = total > 1 ? `Fetching ${total} sources in parallel…` : "Fetching…"; });
-  es.addEventListener("progress", (e) => {
-    const p = JSON.parse(e.data);
-    if (p.phase === "start") return; // sources run concurrently — they all start ~together; the bar tracks completions
-    done = p.completed ?? (done + 1);
-    $("fpBar").style.width = `${Math.round((done / total) * 100)}%`;
-    $("fpNums").textContent = `${done} / ${total}`;
-    if (done < total) $("fpStatus").textContent = `Fetching… ${total - done} source${total - done === 1 ? "" : "s"} left`;
-    if (p.error && p.error !== "disabled") log(`${p.source}: ${p.error}`, "err");
-    else log(`${p.source}: ${p.fetched} fetched, ${p.fresh} new, ${p.matched} matched`, "ok");
-  });
-  es.addEventListener("cooldown", (e) => {
-    es.close();
-    const sec = Math.ceil(JSON.parse(e.data).remainingMs / 1000);
-    $("fetchwrap").classList.remove("show");
-    if (confirm(`This client was fetched recently (cooldown ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} left).\n\nFetching again now uses browser sessions and may trip rate limits. Fetch anyway?`)) startFetch(true);
-    else refreshFetchStatus();
-  });
-  es.addEventListener("done", (e) => {
-    es.close();
-    const d = JSON.parse(e.data);
-    $("fpBar").style.width = "100%";
-    $("fpStatus").textContent = `Done — ${d.fresh} new jobs, ${d.matched} matched`;
-    loadConfig(); loadStats(); loadMatches();
-    paintFetchBtn(false, d.cooldownMs);
-    setTimeout(() => $("fetchwrap").classList.remove("show"), 4000);
-  });
-  es.addEventListener("error", (e) => {
-    es.close();
-    const msg = e.data ? (JSON.parse(e.data).message || "fetch failed") : "connection lost";
-    $("fpStatus").textContent = "Error: " + msg;
-    paintFetchBtn(false, 0);
-  });
+// Manual trigger — the run happens server-side; progress shows via the activity feed (below).
+async function startFetch(override) {
+  if (!state.client) return;
+  const btn = $("fetchBtn"); btn.disabled = true; btn.textContent = "Starting…";
+  try {
+    const r = await (await fetch(`/api/clients/${encodeURIComponent(state.client)}/fetch?override=${override ? 1 : 0}`, { method: "POST" })).json();
+    if (r.cooldown) {
+      const sec = Math.ceil(r.cooldownMs / 1000);
+      if (confirm(`This client was fetched recently (cooldown ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} left).\n\nFetching again now uses browser sessions and may trip rate limits. Fetch anyway?`)) return startFetch(true);
+      return refreshFetchStatus();
+    }
+    if (r.running) { toast("A fetch is already running for this client."); return refreshFetchStatus(); }
+    btn.textContent = "Fetching…"; // the activity feed renders progress from here
+  } catch (e) { toast("Couldn't start fetch: " + e.message, true); refreshFetchStatus(); }
 }
 $("fetchBtn").onclick = () => startFetch(false);
+
+// ---- Toast notifications ----
+function toast(msg, isErr) {
+  let c = $("toasts");
+  if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; document.body.appendChild(c); }
+  const t = document.createElement("div");
+  t.className = "toast" + (isErr ? " err" : "");
+  t.innerHTML = `<span class="ti">${icon(isErr ? "x" : "check")}</span><span>${esc(msg)}</span>`;
+  c.appendChild(t);
+  requestAnimationFrame(() => t.classList.add("in"));
+  setTimeout(() => { t.classList.remove("in"); setTimeout(() => t.remove(), 300); }, 6000);
+}
+
+// ---- Global fetch activity feed: progress for EVERY fetch (manual + scheduled), a running new-jobs
+//      counter, and a completion notification. One feed, connected once on load. ----
+let fetchHideTimer = null;
+function showFetchProgress(a) {
+  $("fetchwrap").classList.add("show");
+  clearTimeout(fetchHideTimer);
+  const pct = a.total ? Math.round((a.completed / a.total) * 100) : (a.phase === "done" ? 100 : 8);
+  $("fpBar").style.width = Math.max(pct, a.phase === "done" ? 100 : 6) + "%";
+  $("fpStatus").textContent = a.phase === "done" ? `Done — ${a.client}` : a.phase === "error" ? `Error — ${a.client}` : `Fetching ${a.client}…`;
+  $("fpNums").textContent = a.total ? `${a.completed}/${a.total} sources` : "";
+  $("fpCount").innerHTML = `<b>${fmtNum(a.fresh || 0)}</b> new job${(a.fresh || 0) === 1 ? "" : "s"} found · ${fmtNum(a.matched || 0)} matched`;
+  if (a.phase === "done" || a.phase === "error") fetchHideTimer = setTimeout(() => $("fetchwrap").classList.remove("show"), 6000);
+}
+function connectActivity() {
+  const es = new EventSource("/api/activity");
+  es.addEventListener("snapshot", (e) => { (JSON.parse(e.data).active || []).forEach(showFetchProgress); });
+  es.addEventListener("start", (e) => showFetchProgress(JSON.parse(e.data)));
+  es.addEventListener("progress", (e) => showFetchProgress(JSON.parse(e.data)));
+  es.addEventListener("done", (e) => {
+    const a = JSON.parse(e.data);
+    showFetchProgress(a);
+    if (a.phase === "error") toast(`Fetch failed for "${a.client}": ${a.error || "error"}`, true);
+    else toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} new job${(a.fresh || 0) === 1 ? "" : "s"} found, ${fmtNum(a.matched || 0)} matched`);
+    loadConfig(); loadStats();
+    if (state.client === "" || a.client === state.client) loadMatches();
+    if (a.client === state.client) refreshFetchStatus();
+  });
+}
 
 // ---- Client editor (slide-over) ----
 let editingName = null, editingConfig = null;
@@ -526,6 +557,8 @@ function fillForm(c) {
   $("fExclude").value = (s.exclude || []).join("\n");
   $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
   $("fOrgDomains").value = (s.orgDomains || []).join("\n");
+  $("fSearchDepth").value = s.searchDepth || "deep";
+  $("fCadence").value = c.refreshCron || "0 * * * *";
   $("fIncludeOrg").checked = !!s.includeOrgJobs;
   $("fWebhook").value = c.delivery?.webhook_url || "";
   fillHcFilters("f", s);
@@ -539,9 +572,10 @@ function collectForm() {
       excludeCompanies: lines("fExcludeCompanies"),
       orgDomains: lines("fOrgDomains"),
       includeOrgJobs: $("fIncludeOrg").checked,
-      searchDepth: "deep",
+      searchDepth: $("fSearchDepth").value || "deep",
       ...collectHcFilters("f"),
     },
+    refreshCron: $("fCadence").value || "0 * * * *",
     delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
   };
 }
@@ -1158,7 +1192,7 @@ function admRowHtml(r, i) {
   return `<tr style="--i:${i}">
     <td><input type="checkbox" class="adm-cb" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
     <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
-    <td class="role">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
+    <td class="role">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}${r.description ? `<details class="jd"><summary>Job description</summary><div class="jd-body">${esc(r.description)}</div></details>` : ""}</td>
     <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
@@ -1256,5 +1290,6 @@ $("sideCollapse").onclick = () => {
 };
 (async () => {
   showView("clients"); // default tab; loads config + stats + matches scoped to kind=search
+  connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   setInterval(() => { if (state.view !== "checking") { loadConfig(); loadStats(); } }, 60000);
 })();

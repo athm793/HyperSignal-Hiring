@@ -554,6 +554,17 @@ export function countMatches(opts: MatchFilter = {}): number {
   return row.c;
 }
 
+/** Pull a display description out of a stored raw blob: the full scraped JD when present
+ *  (org/watchlist/account-check jobs), else the free requirements summary hiring.cafe ships for every
+ *  keyword-search job — so a job description is visible in the row wherever any exists. */
+function rawDescription(raw: unknown): string | null {
+  let o: Record<string, unknown> = {};
+  try { o = raw ? JSON.parse(String(raw)) : {}; } catch { return null; }
+  if (typeof o.description === "string" && o.description.trim()) return o.description;
+  if (typeof o.requirements_summary === "string" && o.requirements_summary.trim()) return o.requirements_summary;
+  return null;
+}
+
 /** Dashboard query: recent matches joined to job data, filterable + paginated. In grouped mode
  *  (the "All" view) it collapses to ONE row per job and returns `clients` = a comma-joined list of
  *  every client that matched it, so a job shared by N clients shows once with N client tags. */
@@ -565,7 +576,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     ? `
     SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt
+           j.domain, j.status, j.last_seen_at as lastSeenAt, j.raw
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     GROUP BY j.id
@@ -574,12 +585,14 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     : `
     SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt
+           j.domain, j.status, j.last_seen_at as lastSeenAt, j.raw
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     ORDER BY m.created_at DESC
     LIMIT ${limit} OFFSET ${offset}`;
-  return db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  for (const r of rows) { r.description = rawDescription(r.raw); delete r.raw; } // surface the JD, drop the bulky blob
+  return rows;
 }
 
 // ───────────────────────── Admin: direct raw_jobs management ─────────────────────────
@@ -607,13 +620,15 @@ export function dbAdminJobsCount(f: AdminJobFilter): number {
 export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
   const { clause, params } = adminWhere(f);
   const limit = Math.min(f.limit ?? 50, 200); const offset = Math.max(f.offset ?? 0, 0);
-  return db.prepare(
+  const rows = db.prepare(
     `SELECT j.id, j.source, j.external_id AS externalId, j.title, j.company, j.location, j.state, j.remote,
-            j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt,
+            j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.raw,
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
      FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC LIMIT ${limit} OFFSET ${offset}`,
   ).all(...params) as Array<Record<string, unknown>>;
+  for (const r of rows) { r.description = rawDescription(r.raw); delete r.raw; }
+  return rows;
 }
 /** All jobs matching a filter (no pagination), incl. raw — for CSV export. */
 export function dbAdminJobsForExport(f: AdminJobFilter): Array<Record<string, unknown>> {

@@ -86,6 +86,7 @@ export async function deliver(client: ClientConfig): Promise<number> {
     try {
       const res = await fetch(webhook, {
         method: "POST",
+        signal: AbortSignal.timeout(20000), // bound each POST so a hung/slow receiver can't stall the delivery loop
         headers: {
           "Content-Type": "application/json",
           "User-Agent": "HyperSignal-Hiring/1.0",

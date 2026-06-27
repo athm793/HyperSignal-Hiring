@@ -56,6 +56,7 @@
     <div class="vbrow2">
       <div class="setup" id="setup"></div>
       <div class="vbtns">
+        <span class="nextfetch" id="nextFetch" style="display:none"></span>
         <button class="pill fetch" id="fetchBtn" disabled>Fetch New Jobs</button>
         <button class="pill" id="editBtn">Edit</button>
         <button class="pill primary" id="newBtn">+ New search</button>
@@ -83,7 +84,7 @@
     <div class="progress">
       <div class="top"><span class="status" id="fpStatus">Starting…</span><span class="nums" id="fpNums"></span></div>
       <div class="bar"><div id="fpBar"></div></div>
-      <div class="log" id="fpLog"></div>
+      <div class="fpcount" id="fpCount"></div>
     </div>
   </div>
 
@@ -161,6 +162,20 @@
     <div class="field">
       <label>Job titles or keywords <span class="hint">one per line — all of them are searched</span></label>
       <textarea id="fKeywords" rows="3" placeholder="customer service&#10;data entry&#10;virtual assistant"></textarea>
+    </div>
+    <div class="field">
+      <label>Search depth <span class="hint">how many result pages to scan</span> <span class="tip" data-tip="All pages (default) scans every result page until a query runs out — most thorough. Balanced and Fast stop sooner for a quicker fetch. Applies to keyword searches and org-domain scans alike.">i</span></label>
+      <select id="fSearchDepth"><option value="deep">All pages (most thorough)</option><option value="standard">Balanced</option><option value="quick">Fast</option></select>
+    </div>
+    <div class="field">
+      <label>Check for new jobs <span class="hint">how often this search auto-fetches in the background</span></label>
+      <select id="fCadence">
+        <option value="0 * * * *">Every hour</option>
+        <option value="0 */3 * * *">Every 3 hours</option>
+        <option value="0 */6 * * *">Every 6 hours</option>
+        <option value="0 */12 * * *">Every 12 hours</option>
+        <option value="0 9 * * *">Once a day (9am)</option>
+      </select>
     </div>
     <!-- shared hiring.cafe filter panel (rendered by renderHcFilters) -->
     <div id="fFilters"></div>

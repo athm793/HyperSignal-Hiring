@@ -62,10 +62,20 @@ export class Semaphore {
   private waiters: Array<() => void> = [];
   constructor(private max: number) {}
   async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.active >= this.max) await new Promise<void>((r) => this.waiters.push(r));
-    this.active++;
+    await this.acquire();
     try { return await fn(); }
-    finally { this.active--; this.waiters.shift()?.(); }
+    finally { this.release(); }
+  }
+  // Count the permit at the admission point (not after the waiter resumes), so a freed slot can't be
+  // taken by both a queued waiter AND a fresh caller — which would transiently exceed `max`.
+  private acquire(): Promise<void> {
+    if (this.active < this.max) { this.active++; return Promise.resolve(); }
+    return new Promise<void>((r) => this.waiters.push(r));
+  }
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next) next();        // hand the held permit straight to the next waiter (active unchanged)
+    else this.active--;      // no one waiting → release the permit
   }
 }
 

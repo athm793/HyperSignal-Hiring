@@ -16,7 +16,10 @@ import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
 
 const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 8));  // parallel browser sessions
 const MAX_RETRIES = Math.max(0, Number(process.env.ACCOUNT_RETRIES ?? 3));      // retries for a blocked fetch
-const DESC_MAX = Math.max(0, Number(process.env.ACCOUNT_DESC_MAX ?? 200));      // per-run ceiling on description fetches
+// Description fetches per run. DEFAULT UNLIMITED — scrape every matched role's JD (the gate bounds
+// load). Set ACCOUNT_DESC_MAX=<n> to cap.
+const _adm = process.env.ACCOUNT_DESC_MAX;
+const DESC_MAX = (_adm == null || _adm === "") ? Infinity : Math.max(0, Number(_adm));
 const DESC_CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_DESC_CONCURRENCY ?? 4)); // parallel description fetches
 const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
 

@@ -6,9 +6,14 @@ import { deliver, isRealtime } from "./delivery.ts";
 import { scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { runPage, Semaphore } from "./sources/browser.ts";
 import { hcRun } from "./sources/hcGate.ts";
+import { fetchStarted, fetchProgress, fetchDone, isFetching } from "./fetchBus.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 
-const FETCH_DESC_MAX = Math.max(0, Number(process.env.FETCH_DESC_MAX ?? 250));         // per source-run cap on JD scrapes
+// JD scrapes per source-run. DEFAULT UNLIMITED — scrape a full description for EVERY newly-matched
+// job that carries a detail URL (the adaptive hiring.cafe gate bounds real load). Set FETCH_DESC_MAX=<n>
+// to cap, or FETCH_DESC_MAX=0 to disable JD scraping entirely.
+const _fdm = process.env.FETCH_DESC_MAX;
+const FETCH_DESC_MAX = (_fdm == null || _fdm === "") ? Infinity : Math.max(0, Number(_fdm));
 const FETCH_DESC_CONCURRENCY = Math.max(1, Number(process.env.FETCH_DESC_CONCURRENCY ?? 4));
 
 /** Scrape the full hiring.cafe job description for newly-matched jobs that carry a detail URL
@@ -63,30 +68,37 @@ export function backfillMatches(clients: ClientConfig[]): number {
   let added = 0, removed = 0;
   const touched = new Set<string>();
 
-  // ADD: any (job, client) that matches now but isn't recorded yet.
-  for (const job of jobById.values()) {
-    for (const client of active) {
-      const m = evaluate(job, client);
-      if (m && upsertMatch(m)) {
-        added++; touched.add(client.name);
-        markMatchDeliveredByJobClient(job.id, client.name); // historical → don't fire webhooks
-      }
-    }
-  }
-
-  // PRUNE: recorded matches that no longer satisfy the client's current config. Inactive/deleted
-  // clients are skipped here (left to dbPurgeOrphans / their own delete path).
   const byName = new Map(active.map((c) => [c.name, c]));
   const existing = db.prepare("SELECT id, job_id, client FROM matches").all() as { id: number; job_id: string; client: string }[];
   const delMatch = db.prepare("DELETE FROM matches WHERE id = ?");
-  for (const e of existing) {
-    const client = byName.get(e.client);
-    if (!client) continue;
-    const job = jobById.get(e.job_id);
-    if (!job || !evaluate(job, client)) { delMatch.run(e.id); removed++; touched.add(e.client); }
-  }
 
-  for (const name of touched) refreshCompanyRollup(name);
+  // ALL the match writes below go in ONE transaction. Without it, node:sqlite autocommits every
+  // INSERT/UPDATE/DELETE individually (an fsync each) — so a first backfill of tens of thousands of
+  // matches takes MINUTES of disk syncs before the server can even start listening. One commit →
+  // seconds. (dbBackfillDomains / dbDedupeJobs / bulk admin ops already batch the same way.)
+  db.exec("BEGIN");
+  try {
+    // ADD: any (job, client) that matches now but isn't recorded yet.
+    for (const job of jobById.values()) {
+      for (const client of active) {
+        const m = evaluate(job, client);
+        if (m && upsertMatch(m)) {
+          added++; touched.add(client.name);
+          markMatchDeliveredByJobClient(job.id, client.name); // historical → don't fire webhooks
+        }
+      }
+    }
+    // PRUNE: recorded matches that no longer satisfy the client's current config. Inactive/deleted
+    // clients are skipped here (left to dbPurgeOrphans / their own delete path).
+    for (const e of existing) {
+      const client = byName.get(e.client);
+      if (!client) continue;
+      const job = jobById.get(e.job_id);
+      if (!job || !evaluate(job, client)) { delMatch.run(e.id); removed++; touched.add(e.client); }
+    }
+    for (const name of touched) refreshCompanyRollup(name);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
   if (added || removed) console.log(`[backfill] +${added} matched, -${removed} pruned across ${touched.size} client(s)`);
   return added;
 }
@@ -147,20 +159,30 @@ export interface FetchProgress {
  */
 export async function runClientSources(
   client: ClientConfig, allClients: ClientConfig[], onProgress?: (p: FetchProgress) => void,
-): Promise<{ fetched: number; fresh: number; matched: number; sources: SourceStats[] }> {
+): Promise<{ fetched: number; fresh: number; matched: number; sources: SourceStats[]; skipped?: boolean }> {
+  // Never overlap two runs of the SAME client (e.g. a manual fetch while its scheduled one is mid-flight).
+  if (isFetching(client.name)) return { fetched: 0, fresh: 0, matched: 0, sources: [], skipped: true };
   const enabled = materializeSources(client); // standardized search → concrete adapter configs
   const total = enabled.length;
   const sources: SourceStats[] = new Array(total);
   let fetched = 0, fresh = 0, matched = 0, completed = 0;
-  await Promise.all(enabled.map((source, i) => (async () => {
-    onProgress?.({ index: i, total, source: source.type, phase: "start" });
-    const st = await runSource(client.name, source, allClients);
-    sources[i] = st; // keep input order; completion order is nondeterministic
-    fetched += st.fetched; fresh += st.fresh; matched += st.matched; completed++;
-    onProgress?.({ index: i, total, completed, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
-  })()));
-  if (isRealtime(client)) await deliver(client);
-  return { fetched, fresh, matched, sources };
+  fetchStarted(client.name, total); // → /api/activity feed (manual AND scheduled fetches both broadcast)
+  try {
+    await Promise.all(enabled.map((source, i) => (async () => {
+      onProgress?.({ index: i, total, source: source.type, phase: "start" });
+      const st = await runSource(client.name, source, allClients);
+      sources[i] = st; // keep input order; completion order is nondeterministic
+      fetched += st.fetched; fresh += st.fresh; matched += st.matched; completed++;
+      onProgress?.({ index: i, total, completed, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
+      fetchProgress(client.name, { completed, fetched, fresh, matched });
+    })()));
+    if (isRealtime(client)) await deliver(client);
+    fetchDone(client.name, { fetched, fresh, matched });
+    return { fetched, fresh, matched, sources };
+  } catch (e) {
+    fetchDone(client.name, { fetched, fresh, matched }, (e as Error).message);
+    throw e;
+  }
 }
 
 /** Run every active client's materialized sources once. */

@@ -169,17 +169,25 @@ from — sources are an implementation detail, not shown in the dashboard.
 Each posting shows an **Open / Closed** status and (when the employer hosts its own careers
 page) the **company domain** under the company name. Status is set by explicit expiry,
 disappearance (not re-seen in 14 days), or the on-demand **Verify open** action (re-checks
-URLs and closes 404s). "Hide old" reversibly removes a search's old jobs (restorable).
+**every** open posting's URL in scope with a live progress count and closes those that 404/410).
+"Hide old" reversibly removes a search's old jobs (restorable). Each matched row also expands to
+the **full scraped job description** inline (or the free requirements summary for keyword-search jobs).
 
-### Fetch New Jobs (on-demand)
+### Fetch New Jobs + live activity feed
 
-Each search view has a **Fetch New Jobs** button that runs all of that search's sources
-immediately with a **live progress bar** (Server-Sent Events — per-source counts stream in
-without a refresh). It scrapes every keyword across all pages (per the search's depth), so it
-can take a few minutes. A **5-minute cooldown** per search guards against hammering sites;
-clicking during cooldown shows a warning and lets you override. New postings are matched and
-delivered (realtime searches) right away; historical dupes are skipped. Scheduled crons and
-the manual Fetch use the **exact same adapters**, so the same pagination + filters apply to both.
+Each search view has a **Fetch New Jobs** button that runs all of that search's sources in the
+background. **Every** fetch — manual or scheduled — streams to one live activity feed shared by all
+open dashboards: a progress bar, a running **"new jobs found" counter** that climbs as sources finish,
+and a **toast notification** with the totals on completion. A tab opened mid-fetch catches up via a
+snapshot. It scrapes every keyword across all pages (per the search's depth), so it can take a while.
+A **5-minute cooldown** per search guards against hammering sites; clicking during cooldown lets you
+override. New postings are matched and delivered (realtime searches) right away; historical dupes are
+skipped. Scheduled crons and the manual Fetch use the **exact same path** and broadcast to the same
+feed, so identical pagination + filters apply to both.
+
+**Auto-fetch schedule:** each search's cadence (hourly → daily) is set per-search in the editor and
+saved as `refreshCron`; the view shows a live **"next auto-fetch in …" countdown**. Client/search
+names may contain spaces.
 
 ## Account Check (CSV of company domains → are they hiring?)
 

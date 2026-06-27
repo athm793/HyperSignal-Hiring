@@ -19,9 +19,12 @@ const DEFAULT_CL_CITIES = ["newyork", "losangeles", "chicago", "houston", "miami
 // Per-keyword page ceilings. "deep" (default) = scrape everything; adapters stop early when a query
 // is exhausted. hc = hiring.cafe, cl = Craigslist, sh = SimplyHired.
 const DEPTH_PAGES: Record<string, { hc: number; cl: number; sh: number }> = {
-  quick:    { hc: 8,  cl: 6,  sh: 5 },
-  standard: { hc: 25, cl: 12, sh: 15 },
-  deep:     { hc: 90, cl: 25, sh: 40 },
+  quick:    { hc: 8,   cl: 6,  sh: 5 },
+  standard: { hc: 25,  cl: 12, sh: 15 },
+  // "deep" = the "All pages (most thorough)" setting: a ceiling high enough that it never cuts a query
+  // off (adapters stop early when a query is exhausted). hc 250 ≈ 24.5k postings/keyword — beyond any
+  // realistic single-keyword result set. Pick Fast/Balanced if you want to bound fetch time instead.
+  deep:     { hc: 250, cl: 60, sh: 90 },
 };
 
 function deriveCities(label?: string): string[] {
