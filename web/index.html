@@ -131,7 +131,12 @@
       <option value="14">Posted: 14 days</option>
       <option value="30">Posted: 30 days</option>
     </select>
+    <div class="ms" id="msSeniority">
+      <button class="pill ms-btn" id="msSeniorityBtn">Seniority: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+      <div class="ms-panel" id="msSeniorityPanel"></div>
+    </div>
     <input type="search" id="q" placeholder="Search role or company…" />
+    <button class="pill adv-btn" id="advBtn" data-scope="matches" title="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="advBadge" hidden>0</span></button>
   </div>
 
   <div class="layout">
@@ -312,7 +317,10 @@
         </div>
       </div>
 
-      <div class="sec">Results <span class="hint" id="acSummary"></span></div>
+      <div class="sec" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <span>Results <span class="hint" id="acSummary"></span></span>
+        <button class="pill adv-btn" id="acAdvBtn" data-scope="checking" title="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="acAdvBadge" hidden>0</span></button>
+      </div>
       <div class="ac-results" id="acResults">
         <table class="ac"><thead><tr><th>Your account</th><th>Matched company</th><th>Role</th><th>Location</th><th>Status</th><th>Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
       </div>
@@ -330,6 +338,13 @@
       <select id="admStatus"><option value="">Open &amp; closed</option><option value="open">Open only</option><option value="closed">Closed only</option></select>
       <select id="admMatches"><option value="">Matched &amp; unmatched</option><option value="yes">Matched only</option><option value="no">Unmatched only</option></select>
       <select id="admSince"><option value="">Posted: any time</option><option value="7">Posted: 7 days</option><option value="30">Posted: 30 days</option><option value="90">Posted: 90 days</option></select>
+      <select id="admMonitor" title="Show only jobs produced by a specific search or watchlist — to isolate a bad run"><option value="">Matched by: any monitor</option></select>
+      <select id="admHasDesc" title="Filter by whether the job has a description"><option value="">Description: any</option><option value="yes">Has description</option><option value="no">No description</option></select>
+      <div class="ms" id="msAdmSeniority">
+        <button class="pill ms-btn" id="msAdmSeniorityBtn">Seniority: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+        <div class="ms-panel" id="msAdmSeniorityPanel"></div>
+      </div>
+      <button class="pill adv-btn" id="admAdvBtn" data-scope="admin" title="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="admAdvBadge" hidden>0</span></button>
     </div>
     <div class="adm-bulkbar">
       <label class="check"><input type="checkbox" id="admSelAll" /> Select page</label>
@@ -516,6 +531,24 @@
     <button class="btn ghost" id="admCancel" type="button">Cancel</button>
     <button class="btn primary" id="admSave" type="button">Save</button>
     <span class="msg" id="admMsg"></span>
+  </footer>
+</aside>
+
+<!-- Advanced filter builder (shared by Client/Account Monitoring, Account Checking, Jobs database) -->
+<div class="drawer-bg" id="qbBg"></div>
+<aside class="drawer" id="qbDrawer" aria-hidden="true">
+  <header>
+    <h2 id="qbTitle">Advanced filter</h2>
+    <button class="x" id="qbCloseX" title="Close">&times;</button>
+  </header>
+  <div class="body">
+    <div class="guide">Build a precise filter across any field — stack conditions, group them with <b>ALL</b> (AND) / <b>ANY</b> (OR), and nest groups. Combines with the quick filters above.</div>
+    <div id="qbRoot"></div>
+  </div>
+  <footer>
+    <label class="check" style="margin-right:auto"><input type="checkbox" id="qbCase" /> Case-sensitive</label>
+    <button class="btn ghost" id="qbClear" type="button">Clear</button>
+    <button class="btn primary" id="qbApply" type="button">Apply filter</button>
   </footer>
 </aside>
 

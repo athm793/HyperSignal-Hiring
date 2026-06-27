@@ -126,6 +126,17 @@ db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('
   db.exec("UPDATE raw_jobs SET last_seen_at = COALESCE(last_seen_at, seen_at, datetime('now')) WHERE last_seen_at IS NULL");
   // strip the legacy "· src:<source>" suffix from stored match reasons (we no longer surface sources)
   db.exec("UPDATE matches SET match_reason = rtrim(substr(match_reason, 1, instr(match_reason, ' · src:') - 1)) WHERE match_reason LIKE '% · src:%'");
+  // Denormalized `description` column — composed at write time by rawDescription() so the dashboard/admin
+  // can search + filter on job-description text (and read it without re-composing per row). Added here
+  // (never in the main CREATE) so it runs on pre-existing DBs; one-time backfill when the column is new.
+  if (!has("description")) {
+    db.exec("ALTER TABLE raw_jobs ADD COLUMN description TEXT");
+    const rows = db.prepare("SELECT id, raw FROM raw_jobs").all() as { id: string; raw: string | null }[];
+    const upd = db.prepare("UPDATE raw_jobs SET description = ? WHERE id = ?");
+    db.exec("BEGIN");
+    try { for (const r of rows) upd.run(rawDescription(r.raw), r.id); db.exec("COMMIT"); } // rawDescription is hoisted
+    catch (e) { db.exec("ROLLBACK"); throw e; }
+  }
 }
 
 // ---- Client config store (UI-editable; YAML seeds it once) ----
@@ -376,8 +387,8 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
 
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO raw_jobs
-    (id, source, external_id, title, company, location, state, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
+    (id, source, external_id, title, company, location, state, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
 `);
 // Is the same posting already stored under a DIFFERENT row (another source/board with the same
 // canonical key)? If so we refresh that row instead of inserting a duplicate.
@@ -400,18 +411,20 @@ export function upsertJob(j: RawJob): boolean {
   const dk = (j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase();
   const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
   if (canon) { (j.status === "closed" ? touchClosed : touchJob).run(canon.id); return false; } // dupe of an existing posting
+  const rawStr = JSON.stringify(j.raw ?? null);
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", JSON.stringify(j.raw ?? null), dk,
+    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, rawDescription(rawStr),
   );
   if (res.changes === 0) (j.status === "closed" ? touchClosed : touchJob).run(j.id); // same (source,external_id) → refresh
   return res.changes > 0;
 }
 
-const updJobRaw = db.prepare("UPDATE raw_jobs SET raw = ? WHERE id = ?");
-/** Replace a job's stored raw JSON — used to persist a scraped full description into raw.description. */
+const updJobRaw = db.prepare("UPDATE raw_jobs SET raw = ?, description = ? WHERE id = ?");
+/** Replace a job's stored raw JSON — used to persist a scraped full description into raw.description.
+ *  Keeps the denormalized `description` column in sync (recomposed from the new raw). */
 export function dbUpdateJobRaw(id: string, rawJson: string): void {
-  updJobRaw.run(rawJson, id);
+  updJobRaw.run(rawJson, rawDescription(rawJson), id);
 }
 
 const insertMatch = db.prepare(`
@@ -516,11 +529,90 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
   return { groups: groupCount, removed };
 }
 
+// ───────────────────── Advanced filter: visual condition tree → SQL (injection-safe) ─────────────────────
+// The client sends a tree of groups/conditions. We ONLY ever emit SQL from this fixed field registry + op
+// set, and EVERY value is a bound parameter — the client never supplies SQL text. Unknown field/op or an
+// over-sized/over-nested tree throws (callers return 400). Used by the matches view AND the Jobs database.
+export type QueryOp =
+  | "contains" | "ncontains" | "eq" | "neq" | "empty" | "nempty"
+  | "is" | "isnot" | "anyof" | "noneof" | "istrue" | "isfalse" | "withindays" | "olderdays";
+export interface QueryCond { field: string; op: QueryOp; value?: string | number | string[]; }
+export interface QueryGroup { combinator: "AND" | "OR"; children: Array<QueryCond | QueryGroup>; caseSensitive?: boolean; }
+
+type FieldType = "text" | "enum" | "bool" | "date" | "monitor";
+const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
+  title: { expr: "j.title", type: "text" }, company: { expr: "j.company", type: "text" },
+  description: { expr: "j.description", type: "text" }, location: { expr: "j.location", type: "text" },
+  status: { expr: "j.status", type: "enum" }, state: { expr: "j.state", type: "enum" },
+  source: { expr: "j.source", type: "enum" }, seniority: { expr: "json_extract(j.raw,'$.seniority')", type: "enum" },
+  remote: { expr: "j.remote", type: "bool" }, posted: { expr: "j.posted_at", type: "date" },
+  monitor: { expr: "", type: "monitor" }, // special: compiles to an EXISTS over matches.client
+};
+const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
+  text: new Set(["contains", "ncontains", "eq", "neq", "empty", "nempty"]),
+  enum: new Set(["is", "isnot", "anyof", "noneof", "empty", "nempty"]),
+  bool: new Set(["istrue", "isfalse"]),
+  date: new Set(["withindays", "olderdays"]),
+  monitor: new Set(["is", "isnot", "anyof", "noneof"]),
+};
+const isGroup = (n: QueryCond | QueryGroup): n is QueryGroup => Array.isArray((n as QueryGroup).children);
+type P = (string | number | bigint | null)[];
+
+function compileCond(c: QueryCond, cs: boolean, out: P): string {
+  const def = FIELD_SQL[c.field];
+  if (!def) throw new Error(`bad filter field: ${c.field}`);
+  if (!OPS_BY_TYPE[def.type].has(c.op)) throw new Error(`bad op '${c.op}' for field '${c.field}'`);
+  const arr = (v: unknown): string[] => Array.isArray(v) ? v.map(String) : (v == null || v === "" ? [] : [String(v)]);
+  if (def.type === "monitor") { // EXISTS over the matches table (which run/feature produced the job)
+    const vs = arr(c.value); if (!vs.length) return "1=1";
+    for (const v of vs) out.push(v);
+    const ex = `EXISTS (SELECT 1 FROM matches m2 WHERE m2.job_id = j.id AND m2.client IN (${vs.map(() => "?").join(",")}))`;
+    return (c.op === "isnot" || c.op === "noneof") ? `NOT ${ex}` : ex;
+  }
+  const E = def.expr;
+  switch (c.op) {
+    case "contains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `instr(${E}, ?) > 0` : `instr(lower(${E}), ?) > 0`; }
+    case "ncontains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR instr(${E}, ?) = 0)` : `(${E} IS NULL OR instr(lower(${E}), ?) = 0)`; }
+    case "eq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `${E} = ?` : `lower(${E}) = ?`; }
+    case "neq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR ${E} <> ?)` : `(${E} IS NULL OR lower(${E}) <> ?)`; }
+    case "empty": return `(${E} IS NULL OR TRIM(${E}) = '')`;
+    case "nempty": return `(${E} IS NOT NULL AND TRIM(${E}) <> '')`;
+    case "is": case "anyof": { const vs = arr(c.value); if (!vs.length) return "1=1"; for (const v of vs) out.push(v); return `${E} IN (${vs.map(() => "?").join(",")})`; }
+    case "isnot": case "noneof": { const vs = arr(c.value); if (!vs.length) return "1=1"; for (const v of vs) out.push(v); return `(${E} IS NULL OR ${E} NOT IN (${vs.map(() => "?").join(",")}))`; }
+    case "istrue": return `${E} = 1`;
+    case "isfalse": return `${E} = 0`;
+    case "withindays": { out.push(`-${Math.max(0, Number(c.value) || 0)} days`); return `(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))`; }
+    case "olderdays": { out.push(`-${Math.max(0, Number(c.value) || 0)} days`); return `(j.posted_at IS NOT NULL AND j.posted_at < datetime('now', ?))`; }
+  }
+  throw new Error(`unhandled op '${c.op}'`);
+}
+function compileGroup(g: QueryGroup, cs: boolean, out: P, ctx: { n: number; depth: number }): string {
+  if (++ctx.depth > 6) throw new Error("filter nested too deeply");
+  const parts: string[] = [];
+  for (const child of g.children ?? []) {
+    if (++ctx.n > 100) throw new Error("filter has too many conditions");
+    parts.push(isGroup(child) ? `(${compileGroup(child, cs, out, ctx)})` : compileCond(child, cs, out));
+  }
+  ctx.depth--;
+  if (!parts.length) return "1=1";
+  return parts.join(g.combinator === "OR" ? " OR " : " AND ");
+}
+/** Compile an advanced-filter tree to a parameterized SQL fragment, or null when empty. Throws on a bad
+ *  field/op or an over-sized tree (caller → 400). The root's caseSensitive applies to all text ops. */
+export function compileQueryTree(root: QueryGroup | undefined | null): { sql: string; params: P } | null {
+  if (!root || !Array.isArray(root.children) || !root.children.length) return null;
+  const out: P = [];
+  const sql = compileGroup(root, !!root.caseSensitive, out, { n: 0, depth: 0 });
+  return sql && sql !== "1=1" ? { sql: `(${sql})`, params: out } : null;
+}
+
 export interface MatchFilter {
   client?: string; clients?: string[]; source?: string; state?: string; remote?: boolean;
   sinceHours?: number; postedWithinDays?: number; q?: string; limit?: number; offset?: number;
   hideOlderThanDays?: number; // retention "hide" mode: drop jobs older than this (posted_at, else seen_at)
   status?: "open" | "closed"; // filter by job lifecycle
+  seniority?: string[];       // quick filter: job seniority level(s) (raw.seniority)
+  query?: QueryGroup;         // advanced visual filter tree (compiled to SQL via compileQueryTree)
   grouped?: boolean;          // collapse to one row per job, aggregating clients (the "All" view)
 }
 
@@ -547,6 +639,9 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   if (opts.hideOlderThanDays) { where.push("COALESCE(j.posted_at, j.seen_at) >= datetime('now', ?)"); params.push(`-${opts.hideOlderThanDays} days`); }
   if (opts.status) { where.push("j.status = ?"); params.push(opts.status); }
   if (opts.q) { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
+  if (opts.seniority?.length) { where.push("json_extract(j.raw,'$.seniority') IN (" + opts.seniority.map(() => "?").join(",") + ")"); for (const s of opts.seniority) params.push(s); }
+  const adv = compileQueryTree(opts.query);
+  if (adv) { where.push(adv.sql); for (const p of adv.params) params.push(p); }
   return { clause: where.length ? "WHERE " + where.join(" AND ") : "", params };
 }
 
@@ -607,7 +702,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     ? `
     SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt, j.raw
+           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     GROUP BY j.id
@@ -616,24 +711,26 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     : `
     SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt, j.raw
+           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     ORDER BY m.created_at DESC
     LIMIT ${limit} OFFSET ${offset}`;
-  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
-  for (const r of rows) { r.description = rawDescription(r.raw); delete r.raw; } // surface the JD, drop the bulky blob
-  return rows;
+  return db.prepare(sql).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
 }
 
 // ───────────────────────── Admin: direct raw_jobs management ─────────────────────────
 export interface AdminJobFilter {
   q?: string; source?: string; status?: "open" | "closed"; state?: string;
   remote?: boolean; postedWithinDays?: number; hasMatches?: "yes" | "no";
+  seniority?: string[];              // quick filter: seniority level(s)
+  monitor?: string[];               // quick filter: jobs matched by these searches/watchlists (the run that produced them)
+  hasDescription?: "yes" | "no";    // quick filter: has a job description or not
+  query?: QueryGroup;               // advanced visual filter tree
   limit?: number; offset?: number;
 }
-function adminWhere(f: AdminJobFilter): { clause: string; params: (string | number)[] } {
-  const w: string[] = []; const p: (string | number)[] = [];
+function adminWhere(f: AdminJobFilter): { clause: string; params: (string | number | bigint | null)[] } {
+  const w: string[] = []; const p: (string | number | bigint | null)[] = [];
   if (f.q) { w.push("(j.title LIKE ? OR j.company LIKE ? OR j.domain LIKE ? OR j.url LIKE ?)"); const t = `%${f.q}%`; p.push(t, t, t, t); }
   if (f.source) { w.push("j.source LIKE ?"); p.push(f.source + "%"); }
   if (f.status) { w.push("j.status = ?"); p.push(f.status); }
@@ -642,6 +739,12 @@ function adminWhere(f: AdminJobFilter): { clause: string; params: (string | numb
   if (f.postedWithinDays) { w.push("(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))"); p.push(`-${f.postedWithinDays} days`); }
   if (f.hasMatches === "yes") w.push("EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
   else if (f.hasMatches === "no") w.push("NOT EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
+  if (f.seniority?.length) { w.push("json_extract(j.raw,'$.seniority') IN (" + f.seniority.map(() => "?").join(",") + ")"); for (const s of f.seniority) p.push(s); }
+  if (f.monitor?.length) { w.push("EXISTS (SELECT 1 FROM matches m2 WHERE m2.job_id = j.id AND m2.client IN (" + f.monitor.map(() => "?").join(",") + "))"); for (const c of f.monitor) p.push(c); }
+  if (f.hasDescription === "yes") w.push("(j.description IS NOT NULL AND TRIM(j.description) <> '')");
+  else if (f.hasDescription === "no") w.push("(j.description IS NULL OR TRIM(j.description) = '')");
+  const adv = compileQueryTree(f.query);
+  if (adv) { w.push(adv.sql); for (const x of adv.params) p.push(x); }
   return { clause: w.length ? "WHERE " + w.join(" AND ") : "", params: p };
 }
 export function dbAdminJobsCount(f: AdminJobFilter): number {
@@ -653,12 +756,11 @@ export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
   const limit = Math.min(f.limit ?? 50, 200); const offset = Math.max(f.offset ?? 0, 0);
   const rows = db.prepare(
     `SELECT j.id, j.source, j.external_id AS externalId, j.title, j.company, j.location, j.state, j.remote,
-            j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.raw,
+            j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.description AS description,
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
      FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC LIMIT ${limit} OFFSET ${offset}`,
-  ).all(...params) as Array<Record<string, unknown>>;
-  for (const r of rows) { r.description = rawDescription(r.raw); delete r.raw; }
+  ).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
   return rows;
 }
 /** All jobs matching a filter (no pagination), incl. raw — for CSV export. */
@@ -692,7 +794,9 @@ export function dbUpdateJob(id: string, fields: Record<string, unknown>): boolea
     const row = db.prepare("SELECT raw FROM raw_jobs WHERE id = ?").get(id) as { raw: string } | undefined;
     let raw: Record<string, unknown> = {}; try { raw = row?.raw ? JSON.parse(row.raw) : {}; } catch { /* reset */ }
     raw.description = (fields.description as string) || null;
-    sets.push("raw = ?"); vals.push(JSON.stringify(raw));
+    const rawStr = JSON.stringify(raw);
+    sets.push("raw = ?"); vals.push(rawStr);
+    sets.push("description = ?"); vals.push(rawDescription(rawStr)); // keep the column in sync with the edit
   }
   if (!sets.length) return false;
   vals.push(id);

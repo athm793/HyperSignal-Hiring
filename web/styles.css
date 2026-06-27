@@ -236,6 +236,29 @@
   .fd-kind.k-account-check { background: #fff7ed; color: #c2410c; }
   @media (max-width: 1080px) { .fetch-dock { top: auto; bottom: 14px; right: 14px; } .fd-panel { bottom: calc(100% + 8px); top: auto; } }
 
+  /* Advanced-filter button + active-condition badge */
+  .adv-btn { display: inline-flex; align-items: center; gap: 6px; }
+  .adv-badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px;
+    background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 700; }
+  /* Advanced-filter visual builder (inside the qb drawer) */
+  .qb-group { border: 1px solid var(--line2); border-radius: 12px; padding: 10px; background: #fcfcfd; }
+  .qb-group .qb-group { background: #fff; margin-top: 8px; }
+  .qb-ghead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .qb-comb { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .qb-comb button { border: none; background: var(--card); color: var(--muted); font-size: 11.5px; font-weight: 700; padding: 5px 11px; cursor: pointer; }
+  .qb-comb button.active { background: var(--accent); color: #fff; }
+  .qb-ghint { font-size: 11.5px; color: var(--faint); }
+  .qb-kids { display: flex; flex-direction: column; gap: 8px; }
+  .qb-cond { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .qb-cond select, .qb-cond .qb-val { font-size: 12.5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+  .qb-cond .qb-field { min-width: 130px; } .qb-cond .qb-op { min-width: 120px; } .qb-cond .qb-val { flex: 1; min-width: 120px; }
+  .qb-msval { flex: 1; min-width: 140px; } .qb-msval .ms-btn { width: 100%; justify-content: space-between; }
+  .qb-rm { margin-left: auto; background: none; border: none; color: var(--faint); cursor: pointer; font-size: 14px; font-weight: 700; padding: 2px 6px; border-radius: 6px; }
+  .qb-rm:hover { color: #b91c1c; background: #fef2f2; }
+  .qb-add { display: flex; gap: 8px; margin-top: 10px; }
+  .qb-add button { background: none; border: 1px dashed var(--line); color: var(--accent); font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+  .qb-add button:hover { background: var(--bg); border-style: solid; }
+
   /* full-screen startup / shutdown loading overlays */
   .app-overlay { position: fixed; inset: 0; z-index: 500; background: var(--bg); display: grid; place-items: center; transition: opacity .4s ease; }
   .app-overlay.hidden { opacity: 0; pointer-events: none; }

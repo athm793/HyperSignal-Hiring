@@ -19,7 +19,10 @@ const ICONS = {
 };
 const icon = (n) => ICONS[n] || "";
 const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
-  kind: "search", view: "clients" };
+  kind: "search", view: "clients", seniSel: [],
+  // advanced-filter trees per scope ("m:search" | "m:watchlist" | "admin" | "checking"), persisted
+  adv: (() => { try { return JSON.parse(localStorage.getItem("se_adv") || "{}"); } catch { return {}; } })() };
+const saveAdv = () => localStorage.setItem("se_adv", JSON.stringify(state.adv));
 // Per-tab kind: Client Monitoring = "search", Account Monitoring = "watchlist".
 const KIND_OF_VIEW = { clients: "search", accounts: "watchlist" };
 // Active-tab noun + scope query param for maintenance actions (hide / restore / verify), so they
@@ -57,6 +60,14 @@ async function loadConfig() {
   $("clientTabs").innerHTML = tabs.join("");
   $("clientTabs").querySelectorAll("button").forEach(b => b.onclick = () => selectClient(b.dataset.c));
   renderSetup();
+  // Jobs database "Matched by" dropdown — every monitor, labelled by kind (isolate a feature's run)
+  const mon = $("admMonitor");
+  if (mon) {
+    const cur = mon.value;
+    mon.innerHTML = '<option value="">Matched by: any monitor</option>'
+      + CONFIGS.map(c => `<option value="${esc(c.name)}">${(c.kind === "watchlist" ? "[Account] " : "[Client] ") + esc(c.name)}</option>`).join("");
+    mon.value = cur;
+  }
 }
 
 function renderSetup() {
@@ -122,6 +133,7 @@ function applyKindChrome() {
 function showView(view) {
   const changing = state.view !== view;
   state.view = view;
+  localStorage.setItem("se_view", view); // persist the active tab across reload/restart
   document.querySelectorAll(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   $("viewMonitor").hidden = (view !== "clients" && view !== "accounts");
   $("viewChecking").hidden = (view !== "checking");
@@ -140,7 +152,7 @@ async function loadStats() {
   const p = state.client ? "?client=" + encodeURIComponent(state.client) : "?kind=" + state.kind;
   const s = await (await fetch("/api/stats" + p)).json();
   $("stats").innerHTML = [
-    ["Jobs scanned", fmtNum(s.totalJobs)],
+    ["Jobs found", fmtNum(s.totalFound)],
     [state.client ? "Matches (this client)" : "Total matches", fmtNum(s.totalMatches)],
     ["Open now", fmtNum(s.statusCounts?.open ?? 0)],
     ["Companies hiring", fmtNum(s.companiesHiring ?? s.topCompanies.length)],
@@ -149,6 +161,8 @@ async function loadStats() {
   const stSel = $("state"), cur = stSel.value;
   stSel.innerHTML = '<option value="">All states</option>' + s.byState.map(r => `<option value="${r.state}">${r.state} (${r.c})</option>`).join("");
   stSel.value = cur;
+  qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean); // feed the builder's State field
+  refreshAdvBadges();
 
   $("companies").innerHTML = s.topCompanies.length
     ? s.topCompanies.map(c => {
@@ -169,6 +183,9 @@ function filterParams() {
   if ($("q").value) p.set("q", $("q").value);
   if ($("since").value) p.set("postedWithinDays", $("since").value);
   if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
+  if (state.seniSel.length) p.set("seniority", state.seniSel.join(","));
+  const tree = state.adv["m:" + state.kind];
+  if (advHasConds(tree)) p.set("adv", JSON.stringify(tree));
   return p;
 }
 
@@ -1111,9 +1128,11 @@ function acHitRow(h) {
 }
 function acRenderResults() {
   const body = $("acResultsBody");
-  body.innerHTML = acDetail.hits.length
-    ? acDetail.hits.map(acHitRow).join("")
-    : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : "No matching openings for these companies + filters."}</td></tr>`;
+  const tree = state.adv.checking;
+  const hits = advHasConds(tree) ? acDetail.hits.filter(h => evalQueryTree(tree, h, !!tree.caseSensitive)) : acDetail.hits;
+  body.innerHTML = hits.length
+    ? hits.map(acHitRow).join("")
+    : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : advHasConds(tree) ? "No openings match the advanced filter." : "No matching openings for these companies + filters."}</td></tr>`;
 }
 function acAppendHits(newHits) {
   if (!newHits || !newHits.length) return;
@@ -1262,16 +1281,21 @@ $("acRun").onclick = async () => {
 };
 
 // ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
-const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null };
+const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [] };
 const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hcorg" ? "Account/domain" : s === "hiringcafe" ? "Companies" : s; };
 function admFilterObj() {
-  return {
+  const f = {
     q: $("admQ").value.trim() || undefined,
     source: $("admSource").value || undefined,
     status: $("admStatus").value || undefined,
     hasMatches: $("admMatches").value || undefined,
     postedWithinDays: $("admSince").value || undefined,
+    monitor: $("admMonitor").value || undefined,                 // jobs produced by a specific search/watchlist
+    hasDescription: $("admHasDesc").value || undefined,
+    seniority: adm.seniSel.length ? adm.seniSel.join(",") : undefined,
   };
+  if (advHasConds(state.adv.admin)) f.adv = JSON.stringify(state.adv.admin);
+  return f;
 }
 function admFilterParams() {
   const p = new URLSearchParams(), f = admFilterObj();
@@ -1427,12 +1451,168 @@ async function waitForReady() {
     await new Promise((res) => setTimeout(res, 350));
   }
 }
+
+// ===================== Advanced filter: visual condition builder (over any field) =====================
+// Mirrors src/db.ts FIELD_SQL + compileQueryTree. The SAME tree is sent to the server for the matches +
+// Jobs-database views (compiled to SQL) and evaluated client-side for Account Check results (evalQueryTree).
+const QB_FIELDS = [
+  { key: "title", label: "Title", type: "text" },
+  { key: "company", label: "Company", type: "text" },
+  { key: "description", label: "Description", type: "text" },
+  { key: "location", label: "Location", type: "text" },
+  { key: "seniority", label: "Seniority", type: "enum", options: () => HCO.seniorityLevels },
+  { key: "status", label: "Status", type: "enum", options: () => ["open", "closed"] },
+  { key: "source", label: "Source", type: "enum", options: () => ["hiringcafe", "hcorg", "craigslist", "simplyhired"] },
+  { key: "state", label: "State", type: "enum", options: () => qbStateOpts },
+  { key: "remote", label: "Remote", type: "bool" },
+  { key: "posted", label: "Posted", type: "date" },
+  { key: "monitor", label: "Matched by (monitor)", type: "monitor", options: () => CONFIGS.map((c) => c.name) },
+];
+const QB_FIELD = (k) => QB_FIELDS.find((f) => f.key === k) || QB_FIELDS[0];
+const QB_OPS = {
+  text: [["contains", "contains"], ["ncontains", "does not contain"], ["eq", "equals"], ["neq", "does not equal"], ["empty", "is empty"], ["nempty", "is not empty"]],
+  enum: [["anyof", "is any of"], ["noneof", "is none of"], ["empty", "is empty"], ["nempty", "is not empty"]],
+  bool: [["istrue", "is yes"], ["isfalse", "is no"]],
+  date: [["withindays", "within last N days"], ["olderdays", "older than N days"]],
+  monitor: [["anyof", "is any of"], ["noneof", "is none of"]],
+};
+let qbStateOpts = []; // states present in scope (filled from /api/stats.byState)
+function countConds(node) { return (!node || !Array.isArray(node.children)) ? 0 : node.children.reduce((n, c) => n + (Array.isArray(c.children) ? countConds(c) : 1), 0); }
+const advHasConds = (t) => countConds(t) > 0;
+const newGroup = () => ({ combinator: "AND", children: [] });
+const defaultOp = (type) => QB_OPS[type][0][0];
+const valKind = (op) => (op === "empty" || op === "nempty" || op === "istrue" || op === "isfalse") ? "none" : (op === "withindays" || op === "olderdays") ? "days" : "scalar";
+
+let qbScope = null, qbTree = newGroup();
+function openBuilder(scope) {
+  qbScope = scope === "matches" ? "m:" + state.kind : scope; // matches → a per-kind tree
+  qbTree = state.adv[qbScope] ? structuredClone(state.adv[qbScope]) : newGroup();
+  $("qbCase").checked = !!qbTree.caseSensitive;
+  $("qbTitle").textContent = "Advanced filter — " + (qbScope === "admin" ? "Jobs database" : qbScope === "checking" ? "Account Checking" : state.kind === "watchlist" ? "Account Monitoring" : "Client Monitoring");
+  renderBuilder();
+  $("qbBg").classList.add("open"); $("qbDrawer").classList.add("open");
+}
+const closeBuilder = () => { $("qbBg").classList.remove("open"); $("qbDrawer").classList.remove("open"); };
+function renderBuilder() { const r = $("qbRoot"); r.innerHTML = ""; r.appendChild(renderGroup(qbTree, null)); }
+
+function renderGroup(group, parent) {
+  const box = document.createElement("div"); box.className = "qb-group";
+  const head = document.createElement("div"); head.className = "qb-ghead";
+  const seg = document.createElement("div"); seg.className = "qb-comb";
+  for (const [v, lbl] of [["AND", "ALL"], ["OR", "ANY"]]) {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = lbl; b.className = group.combinator === v ? "active" : "";
+    b.onclick = () => { group.combinator = v; renderBuilder(); }; seg.appendChild(b);
+  }
+  head.appendChild(seg);
+  const hint = document.createElement("span"); hint.className = "qb-ghint"; hint.textContent = group.combinator === "OR" ? "match ANY of" : "match ALL of"; head.appendChild(hint);
+  if (parent) { const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "× group"; rm.onclick = () => { parent.children.splice(parent.children.indexOf(group), 1); renderBuilder(); }; head.appendChild(rm); }
+  box.appendChild(head);
+  const kids = document.createElement("div"); kids.className = "qb-kids";
+  for (const child of group.children) kids.appendChild(Array.isArray(child.children) ? renderGroup(child, group) : renderCond(child, group));
+  box.appendChild(kids);
+  const add = document.createElement("div"); add.className = "qb-add";
+  const ac = document.createElement("button"); ac.type = "button"; ac.textContent = "+ condition"; ac.onclick = () => { group.children.push({ field: "title", op: "contains", value: "" }); renderBuilder(); };
+  const ag = document.createElement("button"); ag.type = "button"; ag.textContent = "+ group"; ag.onclick = () => { group.children.push(newGroup()); renderBuilder(); };
+  add.appendChild(ac); add.appendChild(ag); box.appendChild(add);
+  return box;
+}
+function renderCond(cond, group) {
+  const row = document.createElement("div"); row.className = "qb-cond";
+  const fd = QB_FIELD(cond.field);
+  const fsel = document.createElement("select"); fsel.className = "qb-field";
+  for (const f of QB_FIELDS) { const o = document.createElement("option"); o.value = f.key; o.textContent = f.label; if (f.key === cond.field) o.selected = true; fsel.appendChild(o); }
+  fsel.onchange = () => { cond.field = fsel.value; const t = QB_FIELD(cond.field).type; cond.op = defaultOp(t); cond.value = (t === "enum" || t === "monitor") ? [] : ""; renderBuilder(); };
+  row.appendChild(fsel);
+  const osel = document.createElement("select"); osel.className = "qb-op";
+  for (const [v, lbl] of QB_OPS[fd.type]) { const o = document.createElement("option"); o.value = v; o.textContent = lbl; if (v === cond.op) o.selected = true; osel.appendChild(o); }
+  osel.onchange = () => { const prev = valKind(cond.op); cond.op = osel.value; const now = valKind(cond.op); if (prev !== now) cond.value = now === "scalar" ? ((fd.type === "enum" || fd.type === "monitor") ? [] : "") : now === "days" ? 7 : undefined; renderBuilder(); };
+  row.appendChild(osel);
+  const vk = valKind(cond.op);
+  if (vk === "days") { const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.value = cond.value ?? 7; inp.className = "qb-val"; inp.oninput = () => cond.value = Number(inp.value) || 0; row.appendChild(inp); }
+  else if (vk === "scalar") {
+    if (fd.type === "enum" || fd.type === "monitor") row.appendChild(qbEnumValue(cond, fd));
+    else { const inp = document.createElement("input"); inp.type = "text"; inp.value = cond.value ?? ""; inp.placeholder = "value…"; inp.className = "qb-val"; inp.oninput = () => cond.value = inp.value; row.appendChild(inp); }
+  }
+  const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "×"; rm.title = "Remove condition"; rm.onclick = () => { group.children.splice(group.children.indexOf(cond), 1); renderBuilder(); };
+  row.appendChild(rm);
+  return row;
+}
+function qbEnumValue(cond, fd) {
+  if (!Array.isArray(cond.value)) cond.value = cond.value ? [String(cond.value)] : [];
+  const opts = (fd.options ? fd.options() : []).map(String);
+  const wrap = document.createElement("div"); wrap.className = "ms qb-msval";
+  const btn = document.createElement("button"); btn.type = "button"; btn.className = "pill ms-btn";
+  const paint = () => btn.innerHTML = `${cond.value.length ? cond.value.length + " selected" : "any…"} <span class="caret">${icon('chevron')}</span>`; paint();
+  const panel = document.createElement("div"); panel.className = "ms-panel"; panel.onclick = (e) => e.stopPropagation();
+  if (!opts.length) panel.innerHTML = '<div class="ms-opt" style="color:var(--faint)">no options</div>';
+  for (const o of opts) { const lab = document.createElement("label"); lab.className = "ms-opt"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = cond.value.includes(o); cb.onchange = () => { if (cb.checked) { if (!cond.value.includes(o)) cond.value.push(o); } else cond.value = cond.value.filter((x) => x !== o); paint(); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(" " + o)); panel.appendChild(lab); }
+  btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
+  wrap.appendChild(btn); wrap.appendChild(panel); return wrap;
+}
+function refreshAdvBadges() {
+  const set = (id, scope) => { const b = $(id); if (b) { const n = countConds(state.adv[scope]); b.hidden = !n; b.textContent = n; } };
+  set("advBadge", "m:" + state.kind); set("admAdvBadge", "admin"); set("acAdvBadge", "checking");
+}
+$("qbApply").onclick = () => {
+  qbTree.caseSensitive = $("qbCase").checked;
+  if (countConds(qbTree)) state.adv[qbScope] = qbTree; else delete state.adv[qbScope];
+  saveAdv(); refreshAdvBadges(); closeBuilder();
+  if (qbScope === "admin") admReset(); else if (qbScope === "checking") acRenderResults(); else resetAndLoad();
+};
+$("qbClear").onclick = () => { qbTree = newGroup(); $("qbCase").checked = false; renderBuilder(); };
+$("qbCloseX").onclick = closeBuilder; $("qbBg").onclick = closeBuilder;
+$("advBtn").onclick = () => openBuilder("matches");
+$("admAdvBtn").onclick = () => openBuilder("admin");
+$("acAdvBtn").onclick = () => openBuilder("checking");
+
+// Quick seniority multiselects (matches + Jobs database) + admin Matched-by / Has-description selects.
+const SENIORITY_OPTS = HCO.seniorityLevels.map((s) => [s, s]);
+buildMultiselect("msSeniorityPanel", "msSeniorityBtn", SENIORITY_OPTS, state.seniSel, "Seniority", resetAndLoad);
+buildMultiselect("msAdmSeniorityPanel", "msAdmSeniorityBtn", SENIORITY_OPTS, adm.seniSel, "Seniority", admReset);
+$("admMonitor").onchange = admReset; $("admHasDesc").onchange = admReset;
+
+// Client-side evaluator for Account Check results (mirrors the SQL compiler semantics).
+function evalQueryTree(node, hit, cs) {
+  if (!node) return true;
+  if (Array.isArray(node.children)) {
+    if (!node.children.length) return true;
+    const r = node.children.map((c) => evalQueryTree(c, hit, cs));
+    return node.combinator === "OR" ? r.some(Boolean) : r.every(Boolean);
+  }
+  return evalCond(node, hit, cs);
+}
+function hitField(hit, key) {
+  const m = { title: hit.title, company: hit.matched_company, description: hit.description, location: hit.location, state: hit.state, status: hit.status, source: hit.source, seniority: hit.seniority, remote: hit.remote, posted: hit.posted_at };
+  return key in m ? m[key] : null;
+}
+function evalCond(c, hit, cs) {
+  if (QB_FIELD(c.field).type === "monitor") return true; // account-check hits have no monitor; server-only field
+  const v = hitField(hit, c.field);
+  const S = (x) => x == null ? "" : String(x);
+  const norm = (x) => cs ? S(x) : S(x).toLowerCase();
+  const arr = Array.isArray(c.value) ? c.value.map(String) : (c.value == null || c.value === "" ? [] : [String(c.value)]);
+  switch (c.op) {
+    case "contains": return norm(v).includes(norm(c.value));
+    case "ncontains": return !norm(v).includes(norm(c.value));
+    case "eq": return norm(v) === norm(c.value);
+    case "neq": return norm(v) !== norm(c.value);
+    case "empty": return S(v).trim() === "";
+    case "nempty": return S(v).trim() !== "";
+    case "anyof": return !arr.length || arr.includes(S(v));
+    case "noneof": return !arr.length || !arr.includes(S(v));
+    case "istrue": return !!v;
+    case "isfalse": return !v;
+    case "withindays": case "olderdays": { const t = Date.parse(S(v)); if (isNaN(t)) return c.op === "withindays"; const days = (Date.now() - t) / 864e5; return c.op === "withindays" ? days <= Number(c.value) : days > Number(c.value); }
+  }
+  return true;
+}
+
 (async () => {
   const ok = await waitForReady();
   if (!ok) return;                         // shutting down — leave the overlay up
   const boot = $("bootScreen");
   if (boot) { boot.classList.add("hidden"); setTimeout(() => { boot.style.display = "none"; }, 400); }
-  showView("clients"); // default tab; loads config + stats + matches scoped to kind=search
+  showView(localStorage.getItem("se_view") || "clients"); // restore last tab; loads its config + stats + matches
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   setInterval(() => { if (state.view !== "checking") { loadConfig(); loadStats(); } }, 60000);
 })();

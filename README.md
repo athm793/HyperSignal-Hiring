@@ -162,25 +162,30 @@ confirm the endpoint works.
 
 ## Dashboard views
 
-The segmented tabs at the top switch views:
-- **All clients** — every match in one place, filterable, with a Client column.
-- **Per client** — scopes the entire dashboard (stats, velocity, table) to that client,
-  shows their config summary, and hides the Client column. Selection persists.
+The left sidebar switches between **Client Monitoring** (keyword searches), **Account Monitoring**
+(domain watchlists), **Account Checking**, and the **Jobs database**. Within a monitoring feature, the
+segmented tabs pick **All** (every match for that feature, with a Client column) or a **single monitor**
+(scopes the whole dashboard to it). The active tab + selection **persist across reload/restart**.
 
-Within any view: filter by **remote**, **state**, **status** (open/closed), recency, and
-full-text search. The UI intentionally does **not** surface which back-end boards a job came
-from — sources are an implementation detail, not shown in the dashboard.
+The stat cards are scoped to the active tab — **Jobs found** counts the distinct jobs *that feature*
+matched (not the global scan total), alongside total matches, open now, and companies hiring.
 
-Each posting shows an **Open / Closed** status and (when the employer hosts its own careers
-page) the **company domain** under the company name. Status is set by explicit expiry,
-disappearance (not re-seen in 14 days), or the on-demand **Verify open** action (re-checks
-**every** open posting's URL in scope with a live progress count and closes those that 404/410).
-"Hide old" reversibly removes a search's old jobs (restorable). Each matched row **expands to a job
-description** inline: org-domain / watchlist / account-check jobs get the **full scraped prose JD**;
-keyword-search jobs get a **composed description** rebuilt from hiring.cafe's structured facets
-(summary → responsibilities → requirements: experience, degree, certs, tools → compensation → benefits).
-The raw prose isn't reachable for the keyword path — its detail-page token isn't in the search feed and
-the results list is virtualized — so we reconstruct one from the rich structured data instead.
+**Filtering.** Quick filters: **remote**, **state**, **status**, **seniority**, recency, and search.
+Plus an **Advanced filter** builder in every view — stack conditions over ANY field (title, company,
+**description**, location, seniority, status, source, state, remote, posted, and — in the Jobs database —
+the **monitor** that produced the job), combine them with **ALL / ANY** groups and **nesting**, with a
+**case-sensitive** toggle. It compiles to parameterized SQL for the monitoring + Jobs-database views and
+runs client-side over Account-Check results — the same tree, evaluated identically (injection-safe: only
+a fixed field/op registry is ever emitted). The active filter persists per view. The UI intentionally
+does **not** surface which back-end boards a job came from.
+
+Each posting shows an **Open / Closed** status, the **company domain** (when self-hosted), and a **Job
+description** column: org-domain / watchlist / account-check jobs carry the **full scraped prose JD**;
+keyword-search jobs get a **composed description** rebuilt from hiring.cafe's structured facets (summary
+→ responsibilities → requirements → compensation → benefits), since the raw prose isn't reachable for the
+keyword path. Status is set by explicit expiry, disappearance (not re-seen in 14 days), or the on-demand
+**Verify open** action (re-checks every open posting's URL in scope and closes those that 404/410). "Hide
+old" reversibly removes a feature's old jobs (restorable).
 
 ### Fetch New Jobs + live activity feed
 
@@ -259,7 +264,10 @@ and exportable in the **Jobs database** admin view.
 ## Admin (jobs database)
 
 The **Jobs database** view manages `raw_jobs` directly. Filter by free-text (role / company / domain /
-URL), source, open/closed, matched-or-not, and posted-within, then:
+URL), source, open/closed, matched-or-not, posted-within, **seniority**, **has-description / no-description**,
+and **Matched by** (the search / watchlist that produced the jobs) — plus the full **Advanced filter**
+builder. This makes it the cleanup surface: isolate a bad run from a specific feature, then bulk-fix or
+delete exactly those rows. Then:
 - **Edit** any record in a drawer — title, company, domain, location, state, status, remote, posted-at,
   apply URL, and the scraped **description** (`PATCH /api/admin/jobs/:id`).
 - **Delete** one record (cascades its matches) or **bulk delete** by selection or the current filter.

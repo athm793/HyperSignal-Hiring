@@ -6,7 +6,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter } from "./db.ts";
+  DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -84,6 +84,18 @@ export function startServer(port: number): void {
   const scopeOf = (q: Record<string, unknown>) =>
     q.client ? { client: String(q.client) } : { clients: namesOfKind(q.kind) };
 
+  // Parse the advanced visual-filter tree from the `adv` query param (URL-encoded JSON). Size-capped;
+  // bad JSON → undefined. compileQueryTree also validates fields/ops + caps depth and throws → 400 below.
+  const parseAdv = (raw: unknown): QueryGroup | undefined => {
+    if (typeof raw !== "string" || !raw || raw.length > 8000) return undefined;
+    try { const o = JSON.parse(raw); return o && Array.isArray(o.children) ? o as QueryGroup : undefined; } catch { return undefined; }
+  };
+  const parseList = (raw: unknown): string[] | undefined => {
+    if (raw == null || raw === "") return undefined;
+    const a = String(raw).split(",").map((s) => s.trim()).filter(Boolean);
+    return a.length ? a : undefined;
+  };
+
   app.get("/api/matches", (req, res) => {
     const q = req.query;
     const limit = q.limit ? Math.min(Number(q.limit), 200) : 25;
@@ -103,8 +115,12 @@ export function startServer(port: number): void {
       hideOlderThanDays: settings.retentionMode === "hide" ? settings.retentionDays : undefined,
       status: q.status === "open" || q.status === "closed" ? q.status : undefined,
       q: q.q ? String(q.q) : undefined,
+      seniority: parseList(q.seniority),
+      query: parseAdv(q.adv),
     };
-    res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
+    try {
+      res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
+    } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
   });
 
   app.get("/api/stats", (req, res) => {
@@ -116,7 +132,9 @@ export function startServer(port: number): void {
     if (client) { scope = "AND m.client = ?"; cp = [client]; }
     else if (kindNames) { scope = "AND m.client IN (" + (kindNames.length ? kindNames.map(() => "?").join(",") : "?") + ")"; cp = kindNames.length ? kindNames : [" "]; }
     const mWhere = `WHERE m.dismissed = 0 ${scope}`;
-    const totalJobs = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as any).c;
+    // "Jobs found" — distinct jobs matched within the active scope (a client, or the tab's kind), NOT the
+    // global raw_jobs count. So Account Monitoring's "All" tab shows what account monitoring found, etc.
+    const totalFound = (db.prepare(`SELECT COUNT(DISTINCT m.job_id) c FROM matches m ${mWhere}`).get(...cp) as any).c;
     const totalMatches = (db.prepare(`SELECT COUNT(*) c FROM matches m ${mWhere}`).get(...cp) as any).c;
     const bySource = db.prepare(
       `SELECT substr(j.source,1,instr(j.source||':',':')-1) src, COUNT(*) c
@@ -144,7 +162,7 @@ export function startServer(port: number): void {
       `SELECT COUNT(DISTINCT LOWER(j.company)) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
        ${mWhere} AND j.company IS NOT NULL AND j.company <> ''`).get(...cp) as any).c;
     const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
-    res.json({ client, totalJobs, totalMatches, bySource, byClient, byState, topCompanies, companiesHiring, statusCounts });
+    res.json({ client, totalFound, totalMatches, bySource, byClient, byState, topCompanies, companiesHiring, statusCounts });
   });
 
   // Configured clients + setup summary + live match counts (drives the view tabs).
@@ -286,12 +304,18 @@ export function startServer(port: number): void {
     remote: q.remote === "1" || q.remote === true ? true : q.remote === "0" || q.remote === false ? false : undefined,
     postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
     hasMatches: q.hasMatches === "yes" || q.hasMatches === "no" ? q.hasMatches : undefined,
+    seniority: parseList(q.seniority),
+    monitor: parseList(q.monitor),                        // filter by the search/watchlist that produced the jobs
+    hasDescription: q.hasDescription === "yes" || q.hasDescription === "no" ? q.hasDescription : undefined,
+    query: parseAdv(q.adv),
   });
   app.get("/api/admin/jobs", (req, res) => {
     const f = adminFilter(req.query as Record<string, unknown>);
     const limit = req.query.limit ? Math.min(Number(req.query.limit), 200) : 50;
     const offset = req.query.offset ? Math.max(Number(req.query.offset), 0) : 0;
-    res.json({ total: dbAdminJobsCount(f), limit, offset, items: dbAdminJobs({ ...f, limit, offset }) });
+    try {
+      res.json({ total: dbAdminJobsCount(f), limit, offset, items: dbAdminJobs({ ...f, limit, offset }) });
+    } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
   });
   // CSV export of ALL jobs matching the current filters (full set, not just the page). Registered
   // before the :id route so "/export" isn't captured as an id.
