@@ -7,6 +7,24 @@
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+<!-- Startup loading screen — covers the page until the backend reports ready (/api/ready) -->
+<div class="app-overlay" id="bootScreen">
+  <div class="ov-card">
+    <div class="ov-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
+    <div class="ov-spin"></div>
+    <h2>Starting HyperSignal…</h2>
+    <p id="bootMsg">Loading your monitors, matches, and any paused tasks</p>
+  </div>
+</div>
+<!-- Shutdown loading screen -->
+<div class="app-overlay hidden" id="shutScreen" style="display:none">
+  <div class="ov-card">
+    <div class="ov-spin" id="shutSpin"></div>
+    <div class="ov-check" id="shutCheck" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+    <h2 id="shutTitle">Shutting down…</h2>
+    <p id="shutMsg">Saving task progress and closing background processes</p>
+  </div>
+</div>
 <nav class="sidebar" id="sidebar">
   <div class="side-top">
     <div class="side-brand">
@@ -43,6 +61,10 @@
     <button class="side-mini" id="helpBtn" title="How it works">
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.7v.3"/><path d="M12 17h.01"/></svg></span>
       <span class="si-label">How it works</span>
+    </button>
+    <button class="side-mini quit" id="quitBtn" title="Save progress &amp; shut down">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg></span>
+      <span class="si-label">Shut down</span>
     </button>
   </div>
 </nav>

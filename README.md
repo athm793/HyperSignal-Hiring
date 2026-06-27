@@ -170,8 +170,12 @@ Each posting shows an **Open / Closed** status and (when the employer hosts its 
 page) the **company domain** under the company name. Status is set by explicit expiry,
 disappearance (not re-seen in 14 days), or the on-demand **Verify open** action (re-checks
 **every** open posting's URL in scope with a live progress count and closes those that 404/410).
-"Hide old" reversibly removes a search's old jobs (restorable). Each matched row also expands to
-the **full scraped job description** inline (or the free requirements summary for keyword-search jobs).
+"Hide old" reversibly removes a search's old jobs (restorable). Each matched row **expands to a job
+description** inline: org-domain / watchlist / account-check jobs get the **full scraped prose JD**;
+keyword-search jobs get a **composed description** rebuilt from hiring.cafe's structured facets
+(summary → responsibilities → requirements: experience, degree, certs, tools → compensation → benefits).
+The raw prose isn't reachable for the keyword path — its detail-page token isn't in the search feed and
+the results list is virtualized — so we reconstruct one from the rich structured data instead.
 
 ### Fetch New Jobs + live activity feed
 
@@ -188,6 +192,17 @@ feed, so identical pagination + filters apply to both.
 **Auto-fetch schedule:** each search's cadence (hourly → daily) is set per-search in the editor and
 saved as `refreshCron`; the view shows a live **"next auto-fetch in …" countdown**. Client/search
 names may contain spaces.
+
+### Graceful start & shutdown
+
+The HTTP server starts listening **immediately**; the heavy init (load config, schedule, backfill,
+resume) runs after and flips a `ready` flag, so the dashboard shows a **startup loading screen**
+(`/api/ready`) instead of a frozen window while a large DB backfills. A **"Shut down"** button in the
+sidebar (and **Ctrl+C** / SIGTERM) triggers a graceful shutdown: in-flight account checks are marked
+**paused** (their progress is already persisted), cron schedules stop, the Playwright browsers and
+server close, and the process exits — behind a **shutdown loading screen**. On the next start, any
+**paused account check auto-resumes** (cached domains return instantly, so it picks up where it left
+off). Match writes are committed per-fetch, so nothing in flight is lost.
 
 ## Account Check (CSV of company domains → are they hiring?)
 

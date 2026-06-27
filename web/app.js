@@ -1288,7 +1288,45 @@ $("sideCollapse").onclick = () => {
   localStorage.setItem(SB_KEY, collapsed ? "1" : "0");
   $("sideCollapse").title = collapsed ? "Expand sidebar" : "Collapse sidebar";
 };
+// ---- Startup / shutdown loading screens ----
+function showShutdown(title, msg, done) {
+  const s = $("shutScreen"); if (!s) return;
+  s.style.display = "";
+  void s.offsetWidth;             // force reflow so removing .hidden animates the fade-in (rAF is unreliable headless)
+  s.classList.remove("hidden");
+  $("shutTitle").textContent = title; $("shutMsg").textContent = msg;
+  $("shutSpin").style.display = done ? "none" : ""; $("shutCheck").style.display = done ? "" : "none";
+}
+async function quitApp() {
+  if (!confirm("Shut down HyperSignal?\n\nIn-flight account checks are saved and resume automatically next time you start the app. Scheduled monitors pause until you reopen it.")) return;
+  showShutdown("Shutting down…", "Saving task progress and closing background processes", false);
+  try { await fetch("/api/shutdown", { method: "POST" }); } catch {}
+  let tries = 0;
+  const t = setInterval(async () => {
+    tries++;
+    try { await fetch("/api/ready", { cache: "no-store" }); }   // still responding → keep waiting
+    catch { clearInterval(t); showShutdown("Closed safely", "All progress saved. You can close this window.", true); return; }
+    if (tries > 60) { clearInterval(t); showShutdown("Closed safely", "You can close this window.", true); }
+  }, 500);
+}
+$("quitBtn")?.addEventListener("click", quitApp);
+
+// Wait for the backend to finish booting (heavy init runs after the server starts listening).
+async function waitForReady() {
+  for (;;) {
+    try {
+      const r = await (await fetch("/api/ready", { cache: "no-store" })).json();
+      if (r.shuttingDown) { showShutdown("Closing…", "The app is shutting down.", false); return false; }
+      if (r.ready) return true;
+    } catch { /* server still coming up — keep polling */ }
+    await new Promise((res) => setTimeout(res, 350));
+  }
+}
 (async () => {
+  const ok = await waitForReady();
+  if (!ok) return;                         // shutting down — leave the overlay up
+  const boot = $("bootScreen");
+  if (boot) { boot.classList.add("hidden"); setTimeout(() => { boot.style.display = "none"; }, 400); }
   showView("clients"); // default tab; loads config + stats + matches scoped to kind=search
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   setInterval(() => { if (state.view !== "checking") { loadConfig(); loadStats(); } }, 60000);

@@ -11,6 +11,8 @@ import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.t
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching } from "./fetchBus.ts";
+import { stopSchedules } from "./scheduler.ts";
+import { closeBrowsers } from "./sources/browser.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
@@ -37,6 +39,31 @@ function nextCronRun(cron: string, from = new Date()): number | null {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(__dirname, "..", "web");
+
+// ── Graceful lifecycle: a ready flag (gates the dashboard's startup loading screen) + a clean
+// shutdown that pauses in-flight tasks, closes browsers + schedules, and exits. The hooks are wired
+// by startServer (which owns the http.Server + the account-run registry). ──
+let _ready = false;
+let _shuttingDown = false;
+let _srv: import("node:http").Server | null = null;
+let _pauseRuns: () => void = () => {};     // mark in-flight account checks "paused" (resumable)
+let _resumeChecks: () => void = () => {};  // re-launch account checks paused by a prior graceful shutdown
+
+export function markReady(): void { _ready = true; console.log("[boot] ready — dashboard live."); }
+export function resumeAccountChecks(): void { try { _resumeChecks(); } catch (e) { console.error("[resume]", (e as Error).message); } }
+
+/** Save in-flight task state, close background processes, then exit. Idempotent (safe on repeat signals). */
+export async function gracefulShutdown(reason: string): Promise<void> {
+  if (_shuttingDown) return;
+  _shuttingDown = true;
+  console.log(`[shutdown] ${reason}: pausing tasks + closing background processes…`);
+  try { _pauseRuns(); } catch (e) { console.error("[shutdown] pause:", (e as Error).message); }   // account-check progress is already persisted; just mark them resumable
+  try { stopSchedules(); } catch { /* best-effort */ }                                              // stop crons
+  try { _srv?.close(); } catch { /* best-effort */ }                                                // stop accepting new connections
+  try { await closeBrowsers(); } catch (e) { console.error("[shutdown] browsers:", (e as Error).message); } // close Playwright (the one that leaks processes)
+  console.log("[shutdown] state saved, background processes closed. Bye.");
+  process.exit(0);
+}
 
 export function startServer(port: number): void {
   const app = express();
@@ -413,12 +440,12 @@ export function startServer(port: number): void {
   // fan out live updates to subscribed SSE clients. A run survives a tab close; reconnecting
   // re-syncs from the DB snapshot then tails live events.
   const ACCOUNT_CAP = Number(process.env.ACCOUNT_MAX ?? 10000); // batched+cached, so a high ceiling is fine
-  interface AcRun { control: { stopped: boolean }; hits: AccountHit[]; listeners: Set<(e: string, d: unknown) => void> }
+  interface AcRun { control: { stopped: boolean; paused?: boolean }; hits: AccountHit[]; listeners: Set<(e: string, d: unknown) => void> }
   const acRuns = new Map<string, AcRun>();
 
-  function startAccountRun(id: string, name: string, domains: string[], search: SearchSpec, maxPages: number, scrapeDescriptions = false) {
+  function startAccountRun(id: string, name: string, domains: string[], search: SearchSpec, maxPages: number, scrapeDescriptions = false, resume = false) {
     const params = { mode: "domain", domains, search, maxPages, scrapeDescriptions };
-    dbCreateAccountSearch(id, name, params, domains.length);
+    if (resume) dbFinishAccountSearch(id, "running"); else dbCreateAccountSearch(id, name, params, domains.length); // resume reuses the existing row (keeps its hits)
     const run: AcRun = { control: { stopped: false }, hits: [], listeners: new Set() };
     acRuns.set(id, run);
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
@@ -433,17 +460,38 @@ export function startServer(port: number): void {
             broadcast("progress", p); // newHits delta + cumulative counters
           },
         });
-        const status = run.control.stopped ? "stopped" : "done";
+        const status = run.control.paused ? "paused" : run.control.stopped ? "stopped" : "done";
         dbFinishAccountSearch(id, status);
         broadcast("done", { status });
       } catch (e) {
-        dbFinishAccountSearch(id, "error", (e as Error).message);
-        broadcast("error", { message: (e as Error).message });
+        // a shutdown that aborts in-flight scrapes lands here too — keep it resumable when pausing
+        const status = run.control.paused ? "paused" : "error";
+        dbFinishAccountSearch(id, status, status === "error" ? (e as Error).message : null);
+        broadcast(status === "paused" ? "done" : "error", status === "paused" ? { status } : { message: (e as Error).message });
       } finally {
         acRuns.delete(id);
       }
     })();
   }
+
+  // Shutdown hook: mark every in-flight check "paused" (its progress is already persisted) so it resumes next boot.
+  _pauseRuns = () => {
+    for (const run of acRuns.values()) { run.control.paused = true; run.control.stopped = true; }
+    try { db.exec("UPDATE account_searches SET status='paused', updated_at=datetime('now') WHERE status='running'"); } catch { /* best-effort */ }
+  };
+  // Boot hook: re-launch any check left "paused" by a graceful shutdown (cached domains return instantly,
+  // so it picks up where it left off; the persisted hits are rebuilt without duplicates).
+  _resumeChecks = () => {
+    for (const s of dbListAccountSearches()) {
+      if (s.status !== "paused") continue;
+      const full = dbGetAccountSearch(s.id);
+      const p = (full?.params ?? {}) as { domains?: string[]; companies?: string[]; search?: SearchSpec; maxPages?: number; scrapeDescriptions?: boolean };
+      const domains = (p.domains ?? p.companies ?? []).map(String).filter(Boolean);
+      if (!domains.length) { dbFinishAccountSearch(s.id, "done"); continue; }
+      console.log(`[resume] account check "${s.name}" — ${domains.length} domain(s)`);
+      startAccountRun(s.id, s.name, domains, (p.search ?? { keywords: [] }) as SearchSpec, p.maxPages ?? 8, !!p.scrapeDescriptions, true);
+    }
+  };
 
   // Create + start a saved search. Returns the new id; the run continues in the background.
   // Domain-only: each row is a company domain, scanned deterministically via hiring.cafe's
@@ -570,7 +618,16 @@ export function startServer(port: number): void {
     }
   });
 
+  // ---- Lifecycle: readiness (gates the dashboard's startup loading screen) + graceful shutdown ----
+  app.get("/api/ready", (_req, res) => res.json({ ready: _ready, shuttingDown: _shuttingDown }));
+  app.post("/api/shutdown", (_req, res) => {
+    if (_shuttingDown) return res.json({ ok: true, already: true });
+    res.json({ ok: true });                                    // flush the response first…
+    setTimeout(() => gracefulShutdown("dashboard request"), 250); // …then tear down cleanly
+  });
+
   const srv = app.listen(port, () => console.log(`[server] dashboard on http://localhost:${port}`));
+  _srv = srv;
   srv.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") console.error(`[server] port ${port} is already in use — another copy of the app is running. Close it (or set PORT) and retry.`);
     else console.error("[server] listen error:", e.message);

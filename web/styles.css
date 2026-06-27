@@ -203,6 +203,22 @@
   .toast .ti .ic { width: 14px; height: 14px; }
   .toast.err .ti { background: #fef2f2; color: #b91c1c; }
 
+  /* full-screen startup / shutdown loading overlays */
+  .app-overlay { position: fixed; inset: 0; z-index: 500; background: var(--bg); display: grid; place-items: center; transition: opacity .4s ease; }
+  .app-overlay.hidden { opacity: 0; pointer-events: none; }
+  .ov-card { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 30px; }
+  .ov-logo { width: 46px; height: 46px; color: var(--accent); }
+  .ov-logo svg { width: 100%; height: 100%; }
+  .ov-spin { width: 34px; height: 34px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: ov-spin .8s linear infinite; }
+  @keyframes ov-spin { to { transform: rotate(360deg); } }
+  .ov-check { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50%; background: var(--good-soft); color: var(--good); }
+  .ov-check svg { width: 22px; height: 22px; }
+  .ov-card h2 { margin: 4px 0 0; font-size: 18px; letter-spacing: -.01em; }
+  .ov-card p { margin: 0; font-size: 13px; color: var(--muted); max-width: 320px; line-height: 1.5; }
+  /* shut-down sidebar button */
+  .side-mini.quit { color: #b91c1c; }
+  .side-mini.quit:hover { background: #fef2f2; color: #b91c1c; }
+
   /* multi-select dropdown */
   .ms { position: relative; }
   .ms-btn { display: inline-flex; align-items: center; gap: 8px; }

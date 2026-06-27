@@ -161,6 +161,36 @@ interface Hit {
   enriched_company_data?: Record<string, any>;
 }
 
+/** Highest degree hiring.cafe flagged as actually required/preferred (skips "Not Mentioned"), with
+ *  fields of study if given — for the composed description of keyword-search jobs (no full JD prose). */
+function composeDegrees(v5: Record<string, any>): string | null {
+  const levels: Array<[string, string, string]> = [
+    ["doctorate_degree_requirement", "doctorate_degree_fields_of_study", "Doctorate"],
+    ["masters_degree_requirement", "masters_degree_fields_of_study", "Master's degree"],
+    ["bachelors_degree_requirement", "bachelors_degree_fields_of_study", "Bachelor's degree"],
+    ["associates_degree_requirement", "associates_degree_fields_of_study", "Associate's degree"],
+  ];
+  for (const [reqK, fieldK, label] of levels) {
+    const req = v5[reqK];
+    if (typeof req === "string" && req.trim() && !/not mentioned|not required|none/i.test(req)) {
+      const fields = Array.isArray(v5[fieldK]) ? v5[fieldK].filter((x: unknown) => typeof x === "string") : [];
+      return label + (fields.length ? ` in ${fields.join(", ")}` : "") + (/preferred/i.test(req) ? " (preferred)" : "");
+    }
+  }
+  return null;
+}
+/** The perks hiring.cafe flagged true → labels, for the composed description. */
+function composeBenefits(v5: Record<string, any>): string[] | null {
+  const map: Array<[string, string]> = [
+    ["401k_matching", "401(k) matching"], ["retirement_plan", "Retirement plan"],
+    ["generous_paid_time_off", "Generous PTO"], ["generous_parental_leave", "Parental leave"],
+    ["tuition_reimbursement", "Tuition reimbursement"], ["relocation_assistance", "Relocation assistance"],
+    ["four_day_work_week", "4-day work week"],
+  ];
+  const out = map.filter(([k]) => v5[k] === true).map(([, label]) => label);
+  return out.length ? out : null;
+}
+
 /** Map one ssrHit/initialJobs entry → normalized RawJob, keeping a curated facet blob in `raw`.
  *  opts.source tags the job (default "hiringcafe"; "hcorg" for /org/ results so the matcher refines
  *  them locally). opts.domain overrides the derived company domain (deterministic for /org/ scans).
@@ -204,6 +234,8 @@ function mapHit(h: Hit, opts: { source?: string; domain?: string | null; hcUrl?:
       ats: h.source && h.board_token ? `${h.source}:${h.board_token}` : null,
       apply_url: h.apply_url, homepage, hc_url: opts.hcUrl ?? null,
       requirements_summary: v5.requirements_summary ?? null, role_activities: v5.role_activities ?? null,
+      tools: v5.technical_tools ?? null, certifications: v5.licenses_or_certifications ?? null,
+      languages: v5.language_requirements ?? null, degrees: composeDegrees(v5), benefits: composeBenefits(v5),
       industry: ec.industries ?? v5.company_sector_and_industry ?? null,
       activities: ec.activities ?? v5.company_activities ?? null,
       tagline: ec.tagline ?? v5.company_tagline ?? null,

@@ -561,10 +561,34 @@ function rawDescription(raw: unknown): string | null {
   let o: unknown;
   try { o = raw ? JSON.parse(String(raw)) : null; } catch { return null; }
   if (!o || typeof o !== "object") return null; // raw stored as "null" / a primitive / unparseable → no description
-  const r = o as Record<string, unknown>;
+  const r = o as Record<string, any>;
+  // Full scraped JD (org / watchlist / account-check jobs) wins outright.
   if (typeof r.description === "string" && r.description.trim()) return r.description;
-  if (typeof r.requirements_summary === "string" && r.requirements_summary.trim()) return r.requirements_summary;
-  return null;
+  // Else compose a readable description from hiring.cafe's STRUCTURED fields — keyword-search results
+  // ship a rich facet set but no raw prose (the detail-page token isn't reachable; see README), so we
+  // reconstruct one. Only sections with data are included.
+  const arr = (x: unknown): string[] => Array.isArray(x) ? x.filter((y): y is string => typeof y === "string" && !!y.trim())
+    : (typeof x === "string" && x.trim() ? [x.trim()] : []);
+  const out: string[] = [];
+  if (typeof r.requirements_summary === "string" && r.requirements_summary.trim()) out.push(r.requirements_summary.trim());
+  const acts = arr(r.role_activities);
+  if (acts.length) out.push("Responsibilities:\n" + acts.map((a) => "• " + a).join("\n"));
+  const req: string[] = [];
+  if (typeof r.yoe === "number" && r.yoe > 0) req.push(`${r.yoe}+ years experience`);
+  if (typeof r.seniority === "string" && r.seniority.trim()) req.push(r.seniority);
+  if (typeof r.degrees === "string" && r.degrees.trim()) req.push(r.degrees);
+  const certs = arr(r.certifications); if (certs.length) req.push("Certifications: " + certs.join(", "));
+  const tools = arr(r.tools); if (tools.length) req.push("Tools: " + tools.join(", "));
+  const langs = arr(r.languages).filter((l) => !/^english$/i.test(l)); if (langs.length) req.push("Languages: " + langs.join(", "));
+  if (req.length) out.push("Requirements:\n" + req.map((x) => "• " + x).join("\n"));
+  if (typeof r.comp_min === "number" || typeof r.comp_max === "number") {
+    const cur = typeof r.currency === "string" ? r.currency : "USD";
+    const n = (v: any) => typeof v === "number" ? v.toLocaleString("en-US") : null; // server locale may be non-US → pin grouping
+    const range = (n(r.comp_min) && n(r.comp_max)) ? `${n(r.comp_min)}–${n(r.comp_max)}` : (n(r.comp_min) || n(r.comp_max));
+    if (range) out.push(`Compensation: ${cur} ${range}/year`);
+  }
+  const benefits = arr(r.benefits); if (benefits.length) out.push("Benefits: " + benefits.join(", "));
+  return out.length ? out.join("\n\n") : null;
 }
 
 /** Dashboard query: recent matches joined to job data, filterable + paginated. In grouped mode
