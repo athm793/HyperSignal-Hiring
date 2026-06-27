@@ -13,7 +13,7 @@ export function isRealtime(client: ClientConfig): boolean {
  *  `first_seen_at` is always present (reliable) since `posted_at` can be null for some sources. */
 function toSignal(r: Record<string, unknown>) {
   let raw: Record<string, unknown> = {};
-  try { raw = r.raw ? JSON.parse(String(r.raw)) : {}; } catch { /* non-JSON */ }
+  try { const p = r.raw ? JSON.parse(String(r.raw)) : null; if (p && typeof p === "object") raw = p as Record<string, unknown>; } catch { /* non-JSON / "null" → keep {} */ }
   const num = (v: unknown) => (typeof v === "number" ? v : null);
   const compensation = (raw.comp_min != null || raw.comp_max != null)
     ? { min: num(raw.comp_min), max: num(raw.comp_max), currency: (raw.currency as string) ?? "USD", period: "yearly" }

@@ -558,10 +558,12 @@ export function countMatches(opts: MatchFilter = {}): number {
  *  (org/watchlist/account-check jobs), else the free requirements summary hiring.cafe ships for every
  *  keyword-search job — so a job description is visible in the row wherever any exists. */
 function rawDescription(raw: unknown): string | null {
-  let o: Record<string, unknown> = {};
-  try { o = raw ? JSON.parse(String(raw)) : {}; } catch { return null; }
-  if (typeof o.description === "string" && o.description.trim()) return o.description;
-  if (typeof o.requirements_summary === "string" && o.requirements_summary.trim()) return o.requirements_summary;
+  let o: unknown;
+  try { o = raw ? JSON.parse(String(raw)) : null; } catch { return null; }
+  if (!o || typeof o !== "object") return null; // raw stored as "null" / a primitive / unparseable → no description
+  const r = o as Record<string, unknown>;
+  if (typeof r.description === "string" && r.description.trim()) return r.description;
+  if (typeof r.requirements_summary === "string" && r.requirements_summary.trim()) return r.requirements_summary;
   return null;
 }
 
