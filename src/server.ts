@@ -491,13 +491,18 @@ export function startServer(port: number): void {
       query: parseAdv(q.adv),
     };
   };
-  // True when a parsed filter narrows nothing — a destructive bulk op with one of these must carry
-  // an explicit { all: true } acknowledgment, so a filter that failed to round-trip can never be
-  // mistaken for "everything".
-  const filterIsEmpty = (f: AdminJobFilter): boolean =>
-    Object.values(f).every((v) => v === undefined) || (!f.q && !f.source && !f.status && !f.state && f.remote === undefined
-      && !f.postedWithinDays && !f.hasMatches && !f.seniority?.length && !f.tech?.length && !f.monitor?.length && !f.hasDescription
-      && !(f.query && Array.isArray(f.query.children) && f.query.children.length));
+  // True when a filter effectively targets the WHOLE table — a destructive bulk op with one of these
+  // must carry an explicit { all: true } acknowledgment. This is answered SEMANTICALLY (by counting),
+  // not structurally: an advanced-filter tree can have children that still compile to a tautology
+  // (conditions with empty value arrays → "1=1", nested empty groups → "((1=1))"), which a
+  // `children.length > 0` check wrongly reads as "narrowing" — letting a no-op tree wipe every row
+  // without the { all: true } guard. Comparing the filter's row count to the full-table count closes
+  // that hole for any tree, however it compiles. Runs only on the rare destructive bulk path.
+  const filterMatchesEverything = (f: AdminJobFilter): boolean => {
+    const matched = dbAdminJobsCount(f);
+    if (matched === 0) return false;            // an empty result set is not "everything" — nothing to guard
+    return matched >= dbAdminJobsCount({});     // narrows to no fewer rows than the whole table
+  };
   app.get("/api/admin/jobs", (req, res) => {
     const limit = numParam(req.query.limit, 50, 1, 200);
     const offset = numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
@@ -552,7 +557,7 @@ export function startServer(port: number): void {
     if (ids) return { ids };
     if (!body?.filter || typeof body.filter !== "object") throw new Error("provide ids or filter");
     const filter = adminFilter(body.filter as Record<string, unknown>, true); // strict: unknown keys throw
-    if (filterIsEmpty(filter) && body.all !== true) {
+    if (body.all !== true && filterMatchesEverything(filter)) {
       throw new Error("filter matches every record — pass { all: true } to confirm acting on the whole database");
     }
     return { filter };
