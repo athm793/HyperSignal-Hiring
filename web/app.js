@@ -22,7 +22,7 @@ const ICONS = {
 };
 const icon = (n) => ICONS[n] || "";
 const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
-  kind: "search", view: "clients", seniSel: [],
+  kind: "search", view: "clients", seniSel: [], postTab: "postings", starredOnly: false,
   // advanced-filter trees per scope ("m:search" | "m:watchlist" | "admin" | "checking"), persisted
   adv: (() => { try { return JSON.parse(localStorage.getItem("se_adv") || "{}"); } catch { return {}; } })() };
 const saveAdv = () => localStorage.setItem("se_adv", JSON.stringify(state.adv));
@@ -133,7 +133,8 @@ function selectClient(name) {
   localStorage.setItem("se_client", name);
   $("clientTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.c === name));
   $("tablePanel").classList.toggle("hide-client", name !== ""); // show Client column only in All view
-  renderSetup(); loadStats(); loadMatches();
+  renderSetup(); loadStats();
+  if (state.postTab === "companies") { coState.offset = 0; loadCompanies(); } else loadMatches();
   renderProminentFetch(); renderFetchDock(); // re-scope the in-view bar + the "elsewhere" dock to this tab
 }
 
@@ -162,6 +163,7 @@ function showView(view) {
   if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
   state.kind = newKind;
   applyKindChrome();
+  state.postTab = "postings"; postTabHtml("postings"); // each monitor view opens on Postings
   loadConfig(); loadStats(); loadMatches();
   renderProminentFetch(); renderFetchDock(); // re-scope the in-view bar + "elsewhere" dock to the new view/kind
 }
@@ -258,6 +260,83 @@ async function loadMatches() {
   refreshOldSummary();
   markSeen(); // this scope has now been viewed → its unseen count clears
 }
+
+// ---- Companies view (hiring-signal rollup + score + GTM export) ----
+let coState = { sort: "score", dir: "desc", offset: 0, limit: 15, total: 0 };
+function postTabHtml(tab) {
+  const showCo = tab === "companies";
+  $("tblScroll").style.display = showCo ? "none" : "";
+  $("coScroll").style.display = showCo ? "" : "none";
+  $("coExport").style.display = showCo ? "" : "none";
+  $("coCopy").style.display = showCo ? "" : "none";
+  // postings-only actions hide in companies mode
+  for (const id of ["verifyBtn", "dedupeBtn"]) $(id).style.display = showCo ? "none" : "";
+  $("postSeg").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+}
+$("postSeg").querySelectorAll("button").forEach(b => b.onclick = () => {
+  state.postTab = b.dataset.tab; postTabHtml(state.postTab);
+  if (state.postTab === "companies") { coState.offset = 0; loadCompanies(); } else loadMatches();
+});
+function coScopeParams() {
+  const p = new URLSearchParams();
+  if (state.client) p.set("client", state.client); else p.set("kind", state.kind);
+  p.set("sort", coState.sort); p.set("dir", coState.dir);
+  return p;
+}
+async function loadCompanies() {
+  const p = coScopeParams(); p.set("limit", coState.limit); p.set("offset", coState.offset);
+  let d; try { d = await (await fetch("/api/companies?" + p)).json(); }
+  catch { $("coRows").innerHTML = `<tr><td colspan="7" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
+  coState.total = d.total;
+  $("coEmpty").style.display = d.items.length ? "none" : "block";
+  $("coRows").innerHTML = d.items.map((c, i) => {
+    const domain = String(c.domains || "").split(",").filter(Boolean)[0] || "";
+    const monitors = String(c.monitors || "").split(",").filter(Boolean);
+    const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
+    return `<tr class="co-row" data-company="${esc(c.company)}" style="--i:${i}">
+      <td class="company">${esc(c.company)}</td>
+      <td>${domain ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>` : '<span style="color:var(--faint)">—</span>'}</td>
+      <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
+      <td><span class="heat heat-${heat}">${c.score}</span></td>
+      <td>${monitors.slice(0, 3).map(m => `<span class="chip client">${esc(m)}</span>`).join(" ")}${monitors.length > 3 ? ` +${monitors.length - 3}` : ""}</td>
+      <td style="font-variant-numeric:tabular-nums">${c.maxSalary ? "$" + (Number(c.maxSalary) / 1000).toFixed(0) + "k" : '<span style="color:var(--faint)">—</span>'}</td>
+      <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
+    </tr>`;
+  }).join("");
+  // whole row → open that company's postings
+  $("coRows").querySelectorAll(".co-row").forEach(tr => tr.onclick = () => {
+    const co = tr.getAttribute("data-company");
+    state.postTab = "postings"; postTabHtml("postings");
+    $("q").value = co; resetAndLoad();
+  });
+  // sortable headers
+  $("coHead").querySelectorAll("[data-sort]").forEach(th => {
+    th.classList.toggle("sorted", th.dataset.sort === coState.sort);
+    th.setAttribute("aria-sort", th.dataset.sort === coState.sort ? (coState.dir === "asc" ? "ascending" : "descending") : "none");
+    th.onclick = () => {
+      if (coState.sort === th.dataset.sort) coState.dir = coState.dir === "asc" ? "desc" : "asc";
+      else { coState.sort = th.dataset.sort; coState.dir = th.dataset.sort === "company" ? "asc" : "desc"; }
+      coState.offset = 0; loadCompanies();
+    };
+  });
+  coPager();
+}
+function coPager() {
+  const start = coState.total ? coState.offset + 1 : 0, end = Math.min(coState.offset + coState.limit, coState.total);
+  $("pageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(coState.total)} companies`;
+  $("pageNum").textContent = `Page ${Math.floor(coState.offset / coState.limit) + 1} of ${Math.max(1, Math.ceil(coState.total / coState.limit))}`;
+  $("prev").disabled = coState.offset === 0; $("next").disabled = end >= coState.total;
+}
+$("coExport").onclick = () => { const a = document.createElement("a"); a.href = "/api/companies/export?" + coScopeParams(); a.download = ""; a.click(); };
+$("coCopy").onclick = async () => {
+  try {
+    const rows = await (await fetch("/api/companies/export?" + coScopeParams())).text();
+    // keep just company,domain columns for a paste-into-Clay/LGM list
+    const lines = rows.split("\n"); const out = lines.map((l, i) => { const c = l.split(","); return i === 0 ? "company,domain" : `${c[0]},${c[1] || ""}`; }).join("\n");
+    await navigator.clipboard.writeText(out);
+    toast(`Copied ${Math.max(0, lines.length - 1)} companies to clipboard`);
+  } catch (e) { toast("Copy failed: " + e.message, true); }
+};
 
 // ---- Triage: star / hide / NEW ----
 // "Seen" watermark per scope (client or kind): matches found after it are NEW; viewing a scope clears it.
@@ -494,10 +573,11 @@ function renderPager() {
 
 function resetAndLoad() { state.offset = 0; loadMatches(); }
 for (const id of ["state", "since", "status"]) $(id).onchange = resetAndLoad;
-$("pageSize").onchange = () => { state.limit = Number($("pageSize").value); resetAndLoad(); };
-const scrollResultsTop = () => $("tblScroll")?.scrollTo({ top: 0, behavior: "smooth" });
-$("prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); loadMatches(); scrollResultsTop(); };
-$("next").onclick = () => { state.offset += state.limit; loadMatches(); scrollResultsTop(); };
+const onCompaniesTab = () => state.postTab === "companies";
+$("pageSize").onchange = () => { if (onCompaniesTab()) { coState.limit = Number($("pageSize").value); coState.offset = 0; loadCompanies(); } else { state.limit = Number($("pageSize").value); resetAndLoad(); } };
+const scrollResultsTop = () => (onCompaniesTab() ? $("coScroll") : $("tblScroll"))?.scrollTo({ top: 0, behavior: "smooth" });
+$("prev").onclick = () => { if (onCompaniesTab()) { coState.offset = Math.max(0, coState.offset - coState.limit); loadCompanies(); } else { state.offset = Math.max(0, state.offset - state.limit); loadMatches(); } scrollResultsTop(); };
+$("next").onclick = () => { if (onCompaniesTab()) { coState.offset += coState.limit; loadCompanies(); } else { state.offset += state.limit; loadMatches(); } scrollResultsTop(); };
 let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(resetAndLoad, 250); };
 
 // ---- multi-select dropdowns (sources + remote) ----

@@ -237,6 +237,21 @@
   .fd-label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
   @media (max-width: 1080px) { .fetch-dock { top: auto; bottom: 14px; right: 14px; } .fd-panel { bottom: calc(100% + 8px); top: auto; } }
 
+  /* Companies view — hot score heat pills + sortable headers */
+  .co-row { cursor: pointer; }
+  .co-row:hover { background: var(--line2); }
+  .heat { display: inline-grid; place-items: center; min-width: 30px; padding: 2px 8px; border-radius: 999px;
+    font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: #fff; }
+  .heat-hot { background: #dc2626; }
+  .heat-warm { background: #f59e0b; }
+  .heat-cool { background: #94a3b8; }
+  th[data-sort] { cursor: pointer; user-select: none; }
+  th[data-sort]:hover { color: var(--ink); }
+  th[data-sort].sorted { color: var(--accent); }
+  th[data-sort].sorted::after { content: ""; }
+  th[data-sort][aria-sort="descending"]::after { content: " ▾"; }
+  th[data-sort][aria-sort="ascending"]::after { content: " ▴"; }
+
   /* Triage: star / hide / NEW */
   .col-triage { width: 52px; white-space: nowrap; }
   .tri-btn { border: none; background: none; cursor: pointer; padding: 3px; border-radius: 6px; color: var(--faint);

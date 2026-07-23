@@ -887,6 +887,57 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   return db.prepare(sql).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
 }
 
+// ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
+export interface CompanyFilter { client?: string; clients?: string[]; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
+const COMPANY_SORTS: Record<string, string> = {
+  score: "score", company: "LOWER(company)", openRoles: "openRoles", roles: "roles",
+  lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
+};
+/** One row per hiring company in scope: open roles, monitors that flagged it, salary ceiling, a repeat
+ *  flag, first/last seen, and a hiring-signal SCORE (more open roles + repeats + recent posting velocity
+ *  rank hotter). Server-side sorted + paginated. `count`=true returns just the group count. */
+function companyBase(f: CompanyFilter): { clause: string; params: P } {
+  const w: string[] = ["m.dismissed = 0", "j.company IS NOT NULL", "j.company <> ''"];
+  const p: P = [];
+  if (f.client) { w.push("m.client = ?"); p.push(f.client); }
+  else if (f.clients) { if (!f.clients.length) w.push("1=0"); else { w.push("m.client IN (" + f.clients.map(() => "?").join(",") + ")"); for (const c of f.clients) p.push(c); } }
+  return { clause: "WHERE " + w.join(" AND "), params: p };
+}
+export function dbCompaniesCount(f: CompanyFilter): number {
+  const { clause, params } = companyBase(f);
+  return (db.prepare(`SELECT COUNT(*) c FROM (SELECT 1 FROM matches m JOIN raw_jobs j ON j.id = m.job_id ${clause} GROUP BY LOWER(j.company))`).get(...params) as { c: number }).c;
+}
+export function dbCompanies(f: CompanyFilter): Array<Record<string, unknown>> {
+  const { clause, params } = companyBase(f);
+  const sortKey = COMPANY_SORTS[f.sort ?? "score"] ?? "score";
+  const dir = f.dir === "asc" ? "ASC" : "DESC";
+  const limit = Math.min(f.limit ?? 15, 200); const offset = Math.max(f.offset ?? 0, 0);
+  // score = open-role weight + repeat bonus + recent-posting velocity (roles posted in the last 14d),
+  // all counted server-side over the group. A company hiring many recent roles ranks hottest.
+  const sql = `
+    SELECT j.company AS company,
+           GROUP_CONCAT(DISTINCT j.domain) AS domains,
+           GROUP_CONCAT(DISTINCT m.client) AS monitors,
+           COUNT(DISTINCT j.id) AS roles,
+           SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) AS openRoles,
+           SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) AS recentRoles,
+           MAX(json_extract(j.raw,'$.comp_max')) AS maxSalary,
+           MAX(j.posted_at) AS lastSeen, MIN(j.seen_at) AS firstSeen,
+           (SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) * 3
+            + SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) * 2
+            + (COUNT(DISTINCT j.id) - COUNT(DISTINCT j.title)) * 2) AS score
+    FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+    ${clause}
+    GROUP BY LOWER(j.company)
+    ORDER BY ${sortKey} ${dir}, LOWER(j.company) ASC
+    LIMIT ${limit} OFFSET ${offset}`;
+  return db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+}
+/** All companies in scope (no pagination) for CSV / clipboard export — GTM-ready. */
+export function dbCompaniesForExport(f: CompanyFilter): Array<Record<string, unknown>> {
+  return dbCompanies({ ...f, limit: 100000, offset: 0 });
+}
+
 // ───────────────────────── Admin: direct raw_jobs management ─────────────────────────
 export interface AdminJobFilter {
   q?: string; source?: string; status?: "open" | "closed"; state?: string;

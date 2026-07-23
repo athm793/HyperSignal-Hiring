@@ -6,7 +6,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, dbSetStar, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -138,6 +138,32 @@ export function startServer(port: number): void {
       };
       res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
+  });
+
+  // Companies view: one row per hiring company in scope, with a hiring-signal score. Sorted + paginated.
+  const companyFilterOf = (q: Record<string, unknown>): { client?: string; clients?: string[]; sort?: string; dir?: "asc" | "desc" } => ({
+    client: q.client ? String(q.client) : undefined,
+    clients: q.client ? undefined : namesOfKind(q.kind),
+    sort: q.sort ? String(q.sort) : undefined,
+    dir: q.dir === "asc" ? "asc" : "desc",
+  });
+  app.get("/api/companies", (req, res) => {
+    const f = companyFilterOf(req.query as Record<string, unknown>);
+    const limit = numParam(req.query.limit, 15, 1, 200);
+    const offset = numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    res.json({ total: dbCompaniesCount(f), limit, offset, items: dbCompanies({ ...f, limit, offset }) });
+  });
+  // GTM export: every company in scope as CSV (company,domain,open_roles,roles,score,monitors,max_salary).
+  app.get("/api/companies/export", (req, res) => {
+    const rows = dbCompaniesForExport(companyFilterOf(req.query as Record<string, unknown>));
+    const cols = ["company", "domain", "open_roles", "roles", "score", "monitors", "max_salary", "last_seen"];
+    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const lines = rows.map((r) => cell(r.company) + "," + cell((String(r.domains ?? "").split(",")[0]) || "") + "," +
+      cell(r.openRoles) + "," + cell(r.roles) + "," + cell(r.score) + "," + cell(r.monitors) + "," + cell(r.maxSalary) + "," + cell(r.lastSeen));
+    const csv = [cols.join(","), ...lines].join("\n");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="companies-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(csv);
   });
 
   // Triage: star / unstar a job (per-job flag; starred jobs sort first everywhere).
