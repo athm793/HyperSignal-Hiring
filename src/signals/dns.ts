@@ -58,6 +58,18 @@ export const dnsProducer: SignalProducer = {
     const facts: Record<string, string> = {};
     const state: Record<string, string> = {};
     let resolvedAnything = false;
+    // Prior snapshot fetched up-front so a sub-lookup that fails TRANSIENTLY (timeout/SERVFAIL, not a
+    // genuine "no records" answer) can carry its prior keys forward — otherwise a resolver hiccup on
+    // one record type fabricates false "removed"/"changed" diffs and dbReplaceDomainState wipes the
+    // real state. A definitive no-records answer (ENODATA/ENOTFOUND) is NOT transient: real removal.
+    const prior = dbGetDomainState(domain, "dns");
+    const isNoRecords = (e: unknown): boolean => {
+      const c = (e as NodeJS.ErrnoException)?.code;
+      return c === "ENODATA" || c === "ENOTFOUND";
+    };
+    const carryForward = (pred: (k: string) => boolean): void => {
+      for (const k of prior.keys()) if (pred(k)) { state[k] = prior.get(k) ?? ""; resolvedAnything = true; }
+    };
 
     // MX → provider
     try {
@@ -69,7 +81,7 @@ export const dnsProducer: SignalProducer = {
         facts["Email provider"] = provider;
         state["mx"] = provider;
       }
-    } catch { /* no MX / NXDOMAIN — fall through */ }
+    } catch (e) { if (!isNoRecords(e)) carryForward((k) => k === "mx"); } // transient → keep prior MX
 
     // TXT → SPF includes → tools; also raw include hosts for state (so unknown tools still diff)
     try {
@@ -87,7 +99,7 @@ export const dnsProducer: SignalProducer = {
         if (tools.size) facts["SPF tools"] = [...tools].join(", ");
         facts["SPF includes"] = String(includes.length);
       }
-    } catch { /* no TXT */ }
+    } catch (e) { if (!isNoRecords(e)) carryForward((k) => k.startsWith("spf:")); } // transient → keep prior tools
 
     // DMARC policy
     try {
@@ -105,7 +117,6 @@ export const dnsProducer: SignalProducer = {
       return { facts: Object.keys(facts).length ? facts : { DNS: "no MX/SPF records found" }, signals: [] };
     }
 
-    const prior = dbGetDomainState(domain, "dns");
     const signals: SignalDraft[] = [];
     if (prior.size > 0) { // not the baseline scan → diff
       const day = new Date().toISOString().slice(0, 10);

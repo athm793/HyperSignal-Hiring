@@ -72,6 +72,10 @@ export const techStackProducer: SignalProducer = {
       const res = await fetch(`https://${domain}`, {
         headers: { "User-Agent": UA, Accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(10000),
       });
+      // fetch only rejects on a network error, NOT on a non-2xx. A 403/429/5xx (WAF challenge,
+      // rate-limit, transient outage) serves an error/parking body, not the real homepage — detecting
+      // "nothing" from it would fabricate tech-removed diffs and wipe state. Treat it like unreachable.
+      if (!res.ok) return { facts: { Website: `returned HTTP ${res.status}` }, signals: [] };
       res.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
       html = (await res.text()).slice(0, HTML_CAP);
     } catch {

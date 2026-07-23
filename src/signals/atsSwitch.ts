@@ -19,22 +19,28 @@ export const atsSwitchProducer: SignalProducer = {
       "ATS": boards.length ? boards.map((b) => `${b.vendor} (${b.slug})`).join(", ") : "none detected",
     };
     const prior = dbGetDomainState(domain, "ats");
+    const priorVendors = [...prior.keys()].filter((k) => k !== "none");
+    const haveNow = Object.keys(state).length > 0;
     const signals: SignalDraft[] = [];
     if (prior.size > 0) { // baseline exists → diff the vendor set ("none" sentinel = a probed empty state)
-      const before = [...prior.keys()].filter((k) => k !== "none").sort().join(",");
+      const before = priorVendors.sort().join(",");
       const after = Object.keys(state).sort().join(",");
-      // Only a real vendor-set change signals; probing noise (same vendors, new slug) stays quiet.
-      if (before !== after && (before || after)) {
+      // Only a change TO a detected vendor set signals (real switch or adoption). A drop to "none" is
+      // NOT signalled: an empty board (hiring freeze), a wrong-slug miss, and a transient outage are
+      // indistinguishable, so "vendor → none" would fabricate a switch from a benign state.
+      if (before !== after && after) {
         signals.push({
-          dedupKey: `ats-switched:${domain}:${after || "none"}`, type: "ats-switched",
-          title: `ATS changed: ${before || "none"} → ${after || "none"}`,
-          detail: { from: before || null, to: after || null, boards: state },
+          dedupKey: `ats-switched:${domain}:${after}`, type: "ats-switched",
+          title: `ATS changed: ${before || "none"} → ${after}`,
+          detail: { from: before || null, to: after, boards: state },
         });
       }
     }
-    // "none found" is real state too (so a LATER adoption of an ATS diffs against it) — but only
-    // once a probe actually ran; discoverAndCacheAts caching makes this cheap either way.
-    dbReplaceDomainState(domain, "ats", Object.keys(state).length ? state : { none: "1" });
+    // Persist. Never overwrite a KNOWN vendor set with an empty probe — a freeze/outage would wipe the
+    // baseline and later fabricate a "none → vendor" adoption on recovery. Write "none" only as a real
+    // baseline (first probe, or previously-empty) so a genuine later adoption still diffs.
+    if (haveNow) dbReplaceDomainState(domain, "ats", state);
+    else if (!priorVendors.length) dbReplaceDomainState(domain, "ats", { none: "1" });
     return { facts, signals };
   },
 };
