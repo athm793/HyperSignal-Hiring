@@ -10,6 +10,65 @@ Built for signals like Hiring4Less's: a business posting a fresh listing for an
 **outsourceable role** (customer support, data entry, VA, bookkeeping, receptionist…)
 is a "why pay local rates?" outreach opening.
 
+## What's new in v2 (speed · sources · filters · workflow)
+
+A large batch of capability + quality-of-life work landed after v1, all still **100% free**
+(own IP, public unauthenticated APIs only — no proxies, no keys, no paid services):
+
+- **Faster fetching.** Pages fetch in parallel/waves through the shared AIMD gate, scheduled
+  refreshes **stop early** once a page is all-known jobs, and a **Fetch speed** dial
+  (Gentle / Normal / Aggressive, in Settings) scales concurrency — always still backing off
+  automatically on push-back.
+- **Direct ATS sources + auto-discovery.** Alongside hiring.cafe, a watched domain is probed
+  against **Greenhouse, Lever, and Ashby** public job-board JSON (free, unauthenticated, full
+  descriptions). Discovered boards are cached; the shared `dedup_key` collapses the same posting
+  found via hiring.cafe **and** an ATS onto one row, enriching it with the fuller JD.
+- **Free remote boards.** An opt-in per-search toggle adds **RemoteOK** and **WeWorkRemotely**.
+- **Richer filters + columns.** The advanced-filter builder gained **salary min/max, years of
+  experience, company size, industry, tools**, plus a **Salary** column and a **job detail
+  drawer** (full JD, facts grid, links, star/hide) on a row click.
+- **Fuzzy full-text search (FTS5).** An **"Any text (fuzzy)"** field plus per-field `fuzzy
+  matches` ops, porter-stemmed with prefix support (`manage` hits "managing", `salesf*` hits
+  Salesforce), so `java` no longer matches "javascript". MATCH input is sanitized against injection.
+- **Triage.** Per-job **star**, reversible **hide** ("not interested" + undo), and **NEW** badges
+  with live per-view unseen counts.
+- **Companies view + GTM export.** One row per hiring company with a **hot-signal score**
+  (open roles × recency × repeat), sortable, whole-row drill-in, and CSV / clipboard export of
+  the whole filtered set (Clay/LGM/Prospeo-ready).
+- **Sortable columns, run history & System panel.** Every table sorts server-side both ways; a
+  **System** view shows a live health strip (gate profile, DB/WAL size, uptime, totals), the full
+  **fetch-run history**, and the **Top technologies** leaderboard. Plus optional **desktop
+  notifications** on new matches and **saved filter presets** per view.
+- **Technology detection** — see the dedicated section below.
+
+### Technology detection
+
+HyperSignal scans each job's **title + description** against a dictionary of **~24k
+technologies** (seeded from a TheirStack export, extensible via import) and records which ones
+each posting mentions. Detection is **local, free, and millisecond-fast** per job via a
+word-boundary **n-gram matcher** — correct by construction: `java` never matches inside
+`javascript`, and short names like **R / Go / C** only match as standalone, exact-case tokens.
+Jobs are tagged at ingest and via a one-time backfill; re-importing the list re-scans every job.
+
+- **Filter:** a **"Technology (detected)"** builder field with a live typeahead over the
+  dictionary (`includes` / `does not include` / `has any` / `has none`).
+- **Drawer chips:** the job detail drawer lists the technologies detected on that posting
+  (distinct from the posting's own self-declared tool tags).
+- **Leaderboard:** the **Top technologies** panel on the System view ranks the most-mentioned
+  technologies across matched postings in scope (Client vs Account monitoring) — a read on
+  demand + hiring intent.
+- **Import:** Settings → **Technologies** takes a pasted/typed list (one-per-line, or
+  `name,category,alias1|alias2`, or a TheirStack CSV) with **merge** or **replace**, then
+  re-scans all stored jobs.
+- **Export:** the Jobs-database CSV export includes a **`technologies`** column.
+
+Endpoints: `GET /api/technologies` (typeahead), `GET /api/jobs/:id/technologies`,
+`GET /api/technologies/leaderboard`, `POST /api/technologies/import`. The dictionary CSV is kept
+local (gitignored) — it's not redistributed with the repo.
+
+> The **Sources** and **Known limits (v1)** sections below describe the original v1 source model
+> and predate the v2 ATS + remote-board work above; treat the list above as current where they differ.
+
 ## Sources — a per-search toggle
 
 | Mode | Searches | Filtering |
