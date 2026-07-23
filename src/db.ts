@@ -182,16 +182,19 @@ export interface AppSettings {
   retentionMode: "off" | "hide" | "delete"; // off = keep+show all; hide = filter old from dashboard; delete = purge old
   retentionDays: number;                      // jobs older than this are hidden/deleted (by posted_at, else seen_at)
   webhookBatchSize: number;                   // max signals per webhook POST (0 = unlimited)
+  fetchSpeed: "gentle" | "normal" | "aggressive"; // scraping speed dial (scales the adaptive gate; still AIMD-bounded)
 }
-export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100 };
+export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100, fetchSpeed: "normal" };
 
 export function dbGetSettings(): AppSettings {
   const rows = db.prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
   const map = new Map(rows.map((r) => [r.key, r.value]));
+  const speed = map.get("fetchSpeed");
   return {
     retentionMode: (map.get("retentionMode") as AppSettings["retentionMode"]) || DEFAULT_SETTINGS.retentionMode,
     retentionDays: Number(map.get("retentionDays") ?? DEFAULT_SETTINGS.retentionDays),
     webhookBatchSize: Number(map.get("webhookBatchSize") ?? DEFAULT_SETTINGS.webhookBatchSize),
+    fetchSpeed: (speed === "gentle" || speed === "aggressive") ? speed : "normal",
   };
 }
 const setSetting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
@@ -199,6 +202,7 @@ export function dbSaveSettings(s: AppSettings): void {
   setSetting.run("retentionMode", String(s.retentionMode));
   setSetting.run("retentionDays", String(s.retentionDays));
   setSetting.run("webhookBatchSize", String(s.webhookBatchSize));
+  setSetting.run("fetchSpeed", String(s.fetchSpeed));
 }
 
 // ---- Account-check cache (per company → its hiring.cafe jobs, with a TTL) ----
@@ -421,6 +425,13 @@ const touchJob = db.prepare(`
 const touchClosed = db.prepare(`
   UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'closed', closed_at = COALESCE(closed_at, datetime('now')) WHERE id = ?
 `);
+
+// Fast id-existence probe for the scrapers' incremental early-stop (a page of already-stored jobs
+// on a newest-first listing means everything deeper is stored too — stop paginating).
+const jobKnownStmt = db.prepare("SELECT 1 FROM raw_jobs WHERE id = ?");
+export function dbJobKnown(id: string): boolean {
+  return jobKnownStmt.get(id) !== undefined;
+}
 
 // Re-sight description upgrade: a stored row with NO description learns one from a later sighting
 // that carries richer raw (e.g. first seen via keyword search, later re-seen by an /org/ scan or

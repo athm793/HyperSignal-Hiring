@@ -3,7 +3,8 @@
 import { loadClients, seedFromYaml } from "./config.ts";
 import { startSchedules, stopSchedules } from "./scheduler.ts";
 import { backfillMatches } from "./ingest.ts";
-import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed } from "./db.ts";
+import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed, dbGetSettings } from "./db.ts";
+import { setGateProfile } from "./sources/hcGate.ts";
 import type { ClientConfig } from "./types.ts";
 
 let clients: ClientConfig[] = [];
@@ -30,5 +31,6 @@ export function reload(opts: { backfill?: boolean } = {}): ClientConfig[] {
 /** First boot: seed YAML → DB (for new clients), then reload. */
 export function init(): ClientConfig[] {
   seedFromYaml();
+  setGateProfile(dbGetSettings().fetchSpeed); // apply the saved speed dial before schedules start
   return reload();
 }

@@ -48,6 +48,9 @@ export interface SourceConfig {
   type: "hiringcafe" | "hcorg" | "craigslist" | "simplyhired";
   interval: string;          // cron expression
   enabled?: boolean;         // default true
+  /** Scheduled re-fetch: sort newest-first and stop paginating once a whole page is already stored.
+   *  Set by runSource for scheduled runs only — manual fetches always crawl the full depth. */
+  incremental?: boolean;
   [key: string]: unknown;    // per-adapter params
 }
 

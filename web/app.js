@@ -958,6 +958,20 @@ function paintRetMode(v) {
 }
 $("setRetMode").querySelectorAll("button").forEach(b => b.onclick = () => paintRetMode(b.dataset.v));
 
+// Fetch speed dial
+const SPEED_GUIDE = {
+  gentle: "<b>Gentle</b> — fewest requests at once. Slowest, but the lightest touch on the source. Best if you ever see blocks.",
+  normal: "<b>Normal</b> — balanced. Fetches several pages at a time and adapts up or down automatically. The right default.",
+  aggressive: "<b>Aggressive</b> — highest parallelism for the fastest fetches. Still backs off automatically on any push-back — it just aims higher first.",
+};
+let setSpeedVal = "normal";
+function paintSpeed(v) {
+  setSpeedVal = ["gentle", "normal", "aggressive"].includes(v) ? v : "normal";
+  $("setSpeed").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.v === setSpeedVal));
+  $("speedGuide").innerHTML = SPEED_GUIDE[setSpeedVal] || "";
+}
+$("setSpeed").querySelectorAll("button").forEach(b => b.onclick = () => paintSpeed(b.dataset.v));
+
 async function refreshOldCount() {
   const days = Math.max(1, Number($("setRetDays").value) || 30);
   try {
@@ -975,6 +989,7 @@ async function openSettings() {
   $("setRetDays").value = s.retentionDays;
   $("setBatch").value = s.webhookBatchSize;
   paintRetMode(s.retentionMode);
+  paintSpeed(s.fetchSpeed);
   $("settingsMsg").textContent = "";
   $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
 }
@@ -985,7 +1000,7 @@ $("settingsBtn").onclick = openSettings;
 $("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
 $("settingsSave").onclick = async () => {
   setMsg("Saving…", false);
-  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0) };
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal };
   const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json();
   if (!res.ok) return setMsg(data.error || "Save failed", true);

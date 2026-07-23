@@ -4,6 +4,7 @@ import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
 import { deliver, isRealtime } from "./delivery.ts";
 import { scrapeJobDescription } from "./sources/hiringcafe.ts";
+import { gateDescConcurrency } from "./sources/hcGate.ts";
 import { Semaphore } from "./sources/browser.ts";
 import { fetchStarted, fetchProgress, fetchDone, isFetching, clientKey } from "./fetchBus.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
@@ -13,7 +14,6 @@ import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 // to cap, or FETCH_DESC_MAX=0 to disable JD scraping entirely.
 const _fdm = process.env.FETCH_DESC_MAX;
 const FETCH_DESC_MAX = (_fdm == null || _fdm === "") ? Infinity : Math.max(0, Number(_fdm));
-const FETCH_DESC_CONCURRENCY = Math.max(1, Number(process.env.FETCH_DESC_CONCURRENCY ?? 4));
 
 /** Scrape the full hiring.cafe job description for newly-matched jobs that carry a detail URL
  *  (raw.hc_url), store it in raw.description, and persist it — so the dashboard and webhook carry the
@@ -28,7 +28,7 @@ async function enrichJobDescriptions(jobs: RawJob[]): Promise<number> {
     if (targets.length >= FETCH_DESC_MAX) break;
   }
   if (!targets.length) return 0;
-  const sem = new Semaphore(FETCH_DESC_CONCURRENCY);
+  const sem = new Semaphore(gateDescConcurrency()); // scales with the Settings speed dial
   let done = 0;
   await Promise.all(targets.map((j) => sem.run(async () => {
     const raw = j.raw as Record<string, unknown>;
@@ -115,7 +115,7 @@ export interface SourceStats { type: string; owner: string; fetched: number; fre
  * Run one source once. New jobs are matched against EVERY active client
  * (multi-tenant: a single posting can match several clients).
  */
-export async function runSource(owner: string, source: SourceConfig, clients: ClientConfig[]): Promise<SourceStats> {
+export async function runSource(owner: string, source: SourceConfig, clients: ClientConfig[], scheduled = false): Promise<SourceStats> {
   const label = `${source.type}@${owner}`;
   if (source.enabled === false) return { type: source.type, owner, fetched: 0, fresh: 0, matched: 0, error: "disabled" };
   const adapter = getAdapter(source.type);
@@ -124,7 +124,9 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
   let fetched = 0, fresh = 0, matched = 0;
   const touched = new Set<string>();
   try {
-    const jobs = await adapter(source);
+    // Scheduled runs fetch incrementally (newest-first + stop at the first fully-stored page);
+    // manual fetches keep full depth.
+    const jobs = await adapter(scheduled ? { ...source, incremental: true } : source);
     fetched = jobs.length;
     const matchedNew: RawJob[] = [];
     for (const job of jobs) {
@@ -170,6 +172,7 @@ export interface FetchProgress {
  */
 export async function runClientSources(
   client: ClientConfig, allClients: ClientConfig[], onProgress?: (p: FetchProgress) => void,
+  opts: { scheduled?: boolean } = {},
 ): Promise<{ fetched: number; fresh: number; matched: number; sources: SourceStats[]; skipped?: boolean }> {
   // Never overlap two runs of the SAME client (e.g. a manual fetch while its scheduled one is mid-flight).
   const key = clientKey(client.name);
@@ -196,7 +199,7 @@ export async function runClientSources(
       for (let i = next++; i < total; i = next++) {
         const source = enabled[i]!;
         onProgress?.({ index: i, total, source: source.type, phase: "start" });
-        const st = await runSource(client.name, source, allClients);
+        const st = await runSource(client.name, source, allClients, opts.scheduled === true);
         sources[i] = st; // keep input order; completion order is nondeterministic
         fetched += st.fetched; fresh += st.fresh; matched += st.matched; completed++; doneUnits += unitsOf(source);
         onProgress?.({ index: i, total, completed, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
@@ -226,7 +229,7 @@ export async function runAllOnce(clients: ClientConfig[]): Promise<SourceStats[]
   for (const client of clients) {
     if (!client.active) continue;
     try {
-      const r = await runClientSources(client, clients);
+      const r = await runClientSources(client, clients, undefined, { scheduled: true });
       stats.push(...r.sources);
     } catch (e) { console.error(`[ingest] ${client.name} run failed: ${(e as Error).message}`); }
   }

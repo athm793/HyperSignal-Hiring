@@ -32,7 +32,7 @@ export function startSchedules(clients: ClientConfig[]): number {
     tasks.push(cron.schedule(refresh, async () => {
       // Never let a failed scheduled fetch escape as an unhandled rejection — log and let the next
       // cron fire try again. (The manual route has its own .catch; this is the cron equivalent.)
-      try { await runClientSources(client, clients); }
+      try { await runClientSources(client, clients, undefined, { scheduled: true }); }
       catch (e) { console.error(`[scheduler] ${client.name} fetch failed: ${(e as Error).message}`); }
     }));
     n++;

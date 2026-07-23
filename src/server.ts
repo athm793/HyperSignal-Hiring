@@ -13,6 +13,7 @@ import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
 import { stopSchedules } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
+import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { randomUUID } from "node:crypto";
@@ -215,8 +216,10 @@ export function startServer(port: number): void {
     const mode = ["off", "hide", "delete"].includes(b.retentionMode) ? b.retentionMode : DEFAULT_SETTINGS.retentionMode;
     const days = Math.max(1, Math.min(3650, Number(b.retentionDays) || DEFAULT_SETTINGS.retentionDays));
     const batch = Math.max(0, Math.min(10000, Number(b.webhookBatchSize) ?? DEFAULT_SETTINGS.webhookBatchSize));
-    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch };
+    const speed = ["gentle", "normal", "aggressive"].includes(b.fetchSpeed) ? b.fetchSpeed : DEFAULT_SETTINGS.fetchSpeed;
+    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed };
     dbSaveSettings(next);
+    setGateProfile(next.fetchSpeed); // apply the speed dial to the live gate immediately
     res.json({ ok: true, ...next, oldJobCount: dbCountOldJobs(days) });
   });
   // Live count of jobs older than ?days (for the settings preview, before saving).

@@ -6,7 +6,7 @@
 // description is scraped from its hiring.cafe detail page.
 import { createHash } from "node:crypto";
 import { Semaphore } from "./sources/browser.ts";
-import { hcCooldownWait } from "./sources/hcGate.ts";
+import { hcCooldownWait, gateDescConcurrency } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin } from "./db.ts";
@@ -20,7 +20,9 @@ const MAX_RETRIES = Math.max(0, Number(process.env.ACCOUNT_RETRIES ?? 3));      
 // load). Set ACCOUNT_DESC_MAX=<n> to cap.
 const _adm = process.env.ACCOUNT_DESC_MAX;
 const DESC_MAX = (_adm == null || _adm === "") ? Infinity : Math.max(0, Number(_adm));
-const DESC_CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_DESC_CONCURRENCY ?? 4)); // parallel description fetches
+// Parallel description fetches: env override, else the speed-dial profile (gentle 4 / normal 8 / aggressive 12).
+const descConcurrency = () => process.env.ACCOUNT_DESC_CONCURRENCY
+  ? Math.max(1, Number(process.env.ACCOUNT_DESC_CONCURRENCY)) : gateDescConcurrency();
 const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
 
 /** Fetch ALL of one company's jobs via hiring.cafe's /org/<domain> route, through the adaptive gate
@@ -29,7 +31,7 @@ async function fetchOrgJobs(domain: string, maxPages: number, shouldStop?: () =>
   for (let attempt = 0; ; attempt++) {
     if (shouldStop?.()) return [];
     try {
-      return await scrapeHiringCafeOrg(domain, maxPages, shouldStop);
+      return await scrapeHiringCafeOrg(domain, maxPages, { shouldStop });
     } catch (e) {
       const blocked = String((e as Error)?.message ?? e).includes("blocked");
       if (blocked && attempt < MAX_RETRIES) { await hcCooldownWait(); continue; }
@@ -151,7 +153,7 @@ export async function runAccountCheck(
       targets.push(j);
     }
     if (!targets.length) return;
-    const sem = new Semaphore(DESC_CONCURRENCY);
+    const sem = new Semaphore(descConcurrency());
     await Promise.all(targets.map((j) => sem.run(async () => {
       if (control?.stopped || descBudget <= 0) return;
       descBudget--;

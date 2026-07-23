@@ -15,19 +15,50 @@
 import { fetchViaHttp, fetchViaBrowser } from "./transports.ts";
 import { Semaphore, sleep } from "./browser.ts";
 
-const HTTP_MAX = Math.max(1, Number(process.env.HC_HTTP_CONCURRENCY ?? 24)); // HTTP ceiling when healthy
+const HTTP_MAX = Math.max(1, Number(process.env.HC_HTTP_CONCURRENCY ?? 24)); // HTTP ceiling when healthy (base, scaled by profile)
 const HTTP_MIN = 1;
 const BROWSER_MAX = Math.max(1, Number(process.env.HC_MAX_CONCURRENCY ?? 6)); // conservative fallback pool
-const COOLDOWN_MS = Math.max(0, Number(process.env.HC_COOLDOWN_MS ?? 15000)); // global pause after a block
-const RAMP_AFTER = Math.max(1, Number(process.env.HC_RAMP_AFTER ?? 12));      // +1 HTTP concurrency per N clean
+const COOLDOWN_MS = Math.max(0, Number(process.env.HC_COOLDOWN_MS ?? 15000)); // global pause after a block (base)
+const RAMP_AFTER = Math.max(1, Number(process.env.HC_RAMP_AFTER ?? 12));      // +1 HTTP concurrency per N clean (base)
 const TRANSPORT = (process.env.HC_TRANSPORT ?? "").toLowerCase();             // "", "http", or "browser"
 const HTTP_OFF = TRANSPORT === "browser";
 const BROWSER_OFF = TRANSPORT === "http";
 
+// ── Speed profile ("speed dial" in Settings): one knob scaling the whole free pipeline. The env vars
+// above stay the BASE values; the profile multiplies them. AIMD still governs — aggressive just raises
+// the ceiling and shortens pacing, it never disables backoff.
+export type GateProfile = "gentle" | "normal" | "aggressive";
+interface ProfileCfg { maxMul: number; rampMul: number; coolMul: number; wave: number; jitterMin: number; jitterMax: number; desc: number }
+const PROFILE_CFG: Record<GateProfile, ProfileCfg> = {
+  gentle:     { maxMul: 0.5, rampMul: 2.0, coolMul: 1.5, wave: 2, jitterMin: 500, jitterMax: 1000, desc: 4 },
+  normal:     { maxMul: 1.0, rampMul: 1.0, coolMul: 1.0, wave: 4, jitterMin: 250, jitterMax: 600,  desc: 8 },
+  aggressive: { maxMul: 2.0, rampMul: 0.5, coolMul: 0.75, wave: 6, jitterMin: 100, jitterMax: 300, desc: 12 },
+};
+let profile: GateProfile = "normal";
+const cfg = () => PROFILE_CFG[profile];
+const capMax = () => Math.max(HTTP_MIN, Math.round(HTTP_MAX * cfg().maxMul));
+const rampAfter = () => Math.max(1, Math.round(RAMP_AFTER * cfg().rampMul));
+const cooldownMs = () => Math.round(COOLDOWN_MS * cfg().coolMul);
+export function setGateProfile(p: GateProfile): void {
+  if (!PROFILE_CFG[p] || p === profile) return;
+  profile = p;
+  limit = Math.min(Math.max(limit, HTTP_MIN), capMax()); // clamp into the new ceiling
+  console.log(`[hcgate] speed profile → ${p} (HTTP ceiling ${capMax()}, wave ${cfg().wave}, JD concurrency ${cfg().desc})`);
+  admit(); // a raised ceiling may free queued waiters immediately
+}
+export const gateProfile = (): GateProfile => profile;
+/** Pages fetched concurrently per wave by the scrapers (search pagination without a known total). */
+export const gateWave = (): number => cfg().wave;
+/** Inter-wave jitter range (ms) — the only sleep left in pagination; the gate does the real pacing. */
+export const gateWaveJitter = (): [number, number] => [cfg().jitterMin, cfg().jitterMax];
+/** Concurrency for full-JD detail scrapes (ingest + account checks). Env override wins. */
+export const gateDescConcurrency = (): number =>
+  process.env.FETCH_DESC_CONCURRENCY ? Math.max(1, Number(process.env.FETCH_DESC_CONCURRENCY)) : cfg().desc;
+
 const isBlock = (e: unknown) => /block/i.test(String((e as Error)?.message ?? e));
 
 // ── HTTP lane: adaptive (AIMD), waiter-queue based (no busy-poll) ──
-let limit = HTTP_MAX, inflight = 0, okStreak = 0, cooldownUntil = 0;
+let limit = capMax(), inflight = 0, okStreak = 0, cooldownUntil = 0;
 const waiters: Array<() => void> = [];
 function admit(): void { while (waiters.length && Date.now() >= cooldownUntil && inflight < limit) { inflight++; waiters.shift()!(); } }
 // Three outcomes, three AIMD effects: "ok" ramps, "block" halves + cools down, "fail" (timeout /
@@ -38,13 +69,14 @@ function admit(): void { while (waiters.length && Date.now() >= cooldownUntil &&
 type LaneResult = "ok" | "block" | "fail";
 function onResult(r: LaneResult): void {
   if (r === "block") {
+    const cd = cooldownMs();
     limit = Math.max(HTTP_MIN, Math.floor(limit / 2));
-    cooldownUntil = Date.now() + COOLDOWN_MS;
+    cooldownUntil = Date.now() + cd;
     okStreak = 0;
-    console.warn(`[hcgate] hiring.cafe block → HTTP concurrency=${limit}, cooldown=${COOLDOWN_MS}ms (falling back to browser)`);
-    if (COOLDOWN_MS) setTimeout(admit, COOLDOWN_MS + 10);
+    console.warn(`[hcgate] hiring.cafe block → HTTP concurrency=${limit}, cooldown=${cd}ms (falling back to browser)`);
+    if (cd) setTimeout(admit, cd + 10);
   } else if (r === "fail") { okStreak = 0; }
-  else if (limit < HTTP_MAX && ++okStreak >= RAMP_AFTER) { limit++; okStreak = 0; }
+  else if (limit < capMax() && ++okStreak >= rampAfter()) { limit++; okStreak = 0; }
 }
 function acquireHttp(): Promise<void> {
   if (Date.now() >= cooldownUntil && inflight < limit) { inflight++; return Promise.resolve(); }
@@ -79,7 +111,7 @@ export async function hcCooldownWait(): Promise<void> {
   while (Date.now() < cooldownUntil) await sleep(Math.min(cooldownUntil - Date.now(), 500));
 }
 
-/** Current gate state (for logging/diagnostics). */
-export function hcGateStats(): { httpLimit: number; httpInflight: number; waiting: number; cooldownMs: number; browserMax: number } {
-  return { httpLimit: limit, httpInflight: inflight, waiting: waiters.length, cooldownMs: Math.max(0, cooldownUntil - Date.now()), browserMax: BROWSER_MAX };
+/** Current gate state (for logging/diagnostics + the System health panel). */
+export function hcGateStats(): { profile: GateProfile; httpLimit: number; httpCeiling: number; httpInflight: number; waiting: number; cooldownMs: number; browserMax: number } {
+  return { profile, httpLimit: limit, httpCeiling: capMax(), httpInflight: inflight, waiting: waiters.length, cooldownMs: Math.max(0, cooldownUntil - Date.now()), browserMax: BROWSER_MAX };
 }

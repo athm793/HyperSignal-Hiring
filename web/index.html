@@ -404,6 +404,17 @@
     <button class="x" id="settingsCloseX" title="Close">&times;</button>
   </header>
   <div class="body">
+    <div class="sec">Fetch speed</div>
+    <div class="field">
+      <label>How fast to pull jobs <span class="tip" data-tip="Scales how many pages HyperSignal fetches at once from your own IP. It always adapts down automatically if the source pushes back — 'Aggressive' just aims higher. No proxies, no cost, ever.">i</span></label>
+      <div class="seg2" id="setSpeed">
+        <button type="button" data-v="gentle">Gentle</button>
+        <button type="button" data-v="normal" class="active">Normal</button>
+        <button type="button" data-v="aggressive">Aggressive</button>
+      </div>
+      <div class="guide" id="speedGuide"></div>
+    </div>
+
     <div class="sec">Old jobs</div>
     <div class="field">
       <label>When a job gets old… <span class="tip" data-tip="Applies to every search. 'Old' is measured from the posted date, or when we first saw it if the source gave no date.">i</span></label>
