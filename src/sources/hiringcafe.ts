@@ -7,8 +7,11 @@
 import { jitter } from "./browser.ts";
 import { hcFetchHtml, hcCooldownWait, gateWave, gateWaveJitter } from "./hcGate.ts";
 import { load } from "cheerio";
-import { makeJob, extractDomain, normalizeOrgDomain } from "../normalize.ts";
+import { makeJob, extractDomain, normalizeOrgDomain, jobId } from "../normalize.ts";
 import { dbJobKnown } from "../db.ts";
+// Incremental early-stop probes the STORED id, which is sha1(source:externalId) — NOT the raw hiring.cafe
+// hit id. Hash the raw id with its source before the lookup, or every probe misses and the stop never fires.
+const knownBySource = (source: string) => (rawId: string) => dbJobKnown(jobId(source, rawId));
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://hiring.cafe";
@@ -54,7 +57,7 @@ export async function hiringCafeAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   // first fully-stored page proves everything deeper is stored too.
   const incremental = cfg.incremental === true;
   if (incremental) searchState = { ...searchState, sortBy: "date" };
-  const jobs = await scrapeHiringCafe(searchState, maxPages, incremental ? { isKnown: dbJobKnown } : {});
+  const jobs = await scrapeHiringCafe(searchState, maxPages, incremental ? { isKnown: knownBySource("hiringcafe") } : {});
   console.log(`[hiringcafe] ${JSON.stringify(searchState).slice(0, 60)} → ${jobs.length} jobs (structured${incremental ? ", incremental" : ""})`);
   return jobs;
 }
@@ -128,7 +131,7 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
   const domains = [...new Set(raw.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
   if (!domains.length) return [];
 
-  const scrapeOpts: ScrapeOpts = cfg.incremental === true ? { isKnown: dbJobKnown } : {};
+  const scrapeOpts: ScrapeOpts = cfg.incremental === true ? { isKnown: knownBySource("hcorg") } : {};
 
   if (domains.length === 1) { // single domain (Client Monitoring)
     const jobs = await scrapeHiringCafeOrg(domains[0]!, maxPages, scrapeOpts);
