@@ -1,0 +1,76 @@
+// Signal check (Mode A): "what's the current state of these SIGNALS for this LIST of domains?"
+// Input is an uploaded/pasted domain list + a set of signal-producer keys. Each domain runs every
+// selected producer; the per-domain FACTS build the results grid live (enrichment-style), and any
+// emitted diff signals are recorded in the signals table attributed to this check (check_id).
+// Mirrors runAccountCheck's harness: dedup+normalize → bounded concurrency → incremental progress →
+// cooperative stop. Producers are individually fail-soft — one failing never sinks the run.
+import { Semaphore } from "./sources/browser.ts";
+import { normalizeOrgDomain } from "./normalize.ts";
+import { dbInsertSignal } from "./db.ts";
+import { producerByKey } from "./signals/index.ts";
+import type { SignalProducer } from "./signals/types.ts";
+
+const CONCURRENCY = Math.max(1, Number(process.env.SIGNAL_CHECK_CONCURRENCY ?? 6));
+
+export interface SignalCheckDomainResult {
+  domain: string;
+  facts: Record<string, Record<string, string>>; // producer key → facts
+  signals: number;                                // signals recorded for this domain
+  types: string[];                                // distinct signal types seen
+  errors?: string[];                              // producers that failed (label + message)
+}
+export interface SignalCheckProgress {
+  checked: number; total: number; found: number; totalHits: number;
+  newResults: SignalCheckDomainResult[];
+}
+export interface SignalCheckOptions {
+  checkId: string;
+  control?: { stopped: boolean };
+  onProgress?: (p: SignalCheckProgress) => void;
+}
+
+export async function runSignalCheck(
+  domains: string[], producerKeys: string[], opts: SignalCheckOptions,
+): Promise<SignalCheckDomainResult[]> {
+  const producers = producerKeys.map((k) => producerByKey(k)).filter((p): p is SignalProducer => !!p);
+  const control = opts.control;
+
+  // dedup + normalize the input list (same rules as account checks)
+  const seen = new Set<string>();
+  const items: string[] = [];
+  for (const raw of domains) {
+    const norm = normalizeOrgDomain(raw);
+    if (norm && !seen.has(norm)) { seen.add(norm); items.push(norm); }
+  }
+  const total = items.length;
+  const results: SignalCheckDomainResult[] = [];
+  let checked = 0, found = 0, totalHits = 0;
+
+  const sem = new Semaphore(CONCURRENCY);
+  await Promise.all(items.map((domain) => sem.run(async () => {
+    if (control?.stopped) return;
+    const r: SignalCheckDomainResult = { domain, facts: {}, signals: 0, types: [] };
+    for (const producer of producers) {
+      if (control?.stopped) break;
+      try {
+        const { facts, signals } = await producer.check(domain, { stop: () => !!control?.stopped, company: null });
+        r.facts[producer.key] = facts;
+        for (const s of signals) {
+          if (dbInsertSignal({
+            dedupKey: `${opts.checkId}:${s.dedupKey}`, // scoped per check: each check re-reports its own findings
+            domain, company: s.company ?? null, type: s.type, title: s.title,
+            detail: s.detail, url: s.url ?? null, checkId: opts.checkId, observedAt: s.observedAt ?? null,
+          })) { r.signals++; totalHits++; if (!r.types.includes(s.type)) r.types.push(s.type); }
+        }
+      } catch (e) {
+        (r.errors ??= []).push(`${producer.key}: ${(e as Error).message}`);
+      }
+      await new Promise((res) => setImmediate(res)); // producers can be sync-heavy (SQL) — let the dashboard breathe
+    }
+    if (r.signals > 0) found++;
+    results.push(r);
+    checked++;
+    opts.onProgress?.({ checked, total, found, totalHits, newResults: [r] });
+  })));
+  return results;
+}

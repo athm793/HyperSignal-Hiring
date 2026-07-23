@@ -9,8 +9,11 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
-  dbListSignals, dbDismissSignal, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbListSignals, dbDismissSignal,
+  dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
+  DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals } from "./signals/index.ts";
+import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
 import { deliverSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
@@ -728,10 +731,58 @@ export function startServer(port: number): void {
     })();
   }
 
+  // ---- Signal checks: multi-signal runs over an uploaded domain list (mirrors the account-check harness) ----
+  interface ScRun { control: { stopped: boolean; paused?: boolean }; results: SignalCheckDomainResult[]; listeners: Set<(e: string, d: unknown) => void> }
+  const scRuns = new Map<string, ScRun>();
+
+  function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false) {
+    const uniqueTotal = new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean)).size;
+    if (resume) dbFinishSignalCheck(id, "running"); else dbCreateSignalCheck(id, name, { domains, signals: signalKeys }, uniqueTotal);
+    const run: ScRun = { control: { stopped: false }, results: [], listeners: new Set() };
+    scRuns.set(id, run);
+    const scKey = "sc:" + id;
+    let lastP: SignalCheckProgress | undefined;
+    fetchStarted(scKey, { client: name, kind: "signal-check", total: uniqueTotal }); // top-right dock
+    const runId = dbStartRun(scKey, name, "signal-check");
+    const totals = () => ({ fetched: lastP?.totalHits ?? 0, fresh: lastP?.totalHits ?? 0, matched: lastP?.found ?? 0 });
+    const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
+    (async () => {
+      try {
+        await runSignalCheck(domains, signalKeys, {
+          checkId: id, control: run.control,
+          onProgress: (p) => {
+            run.results.push(...p.newResults);
+            lastP = p;
+            dbSignalCheckProgress(id, { checked: p.checked, found: p.found, totalHits: p.totalHits, results: run.results });
+            broadcast("progress", p);
+            fetchProgress(scKey, { completed: p.checked, fetched: p.totalHits, fresh: p.totalHits, matched: p.found });
+          },
+        });
+        const status = run.control.paused ? "paused" : run.control.stopped ? "stopped" : "done";
+        dbFinishSignalCheck(id, status);
+        broadcast("done", { status });
+        fetchDone(scKey, totals());
+        dbFinishRun(runId, totals());
+      } catch (e) {
+        const status = run.control.paused ? "paused" : "error";
+        dbFinishSignalCheck(id, status, status === "error" ? (e as Error).message : null);
+        broadcast(status === "paused" ? "done" : "error", status === "paused" ? { status } : { message: (e as Error).message });
+        fetchDone(scKey, totals(), status === "error" ? (e as Error).message : undefined);
+        dbFinishRun(runId, { ...totals(), error: status === "error" ? (e as Error).message : null });
+      } finally {
+        scRuns.delete(id);
+      }
+    })();
+  }
+
   // Shutdown hook: mark every in-flight check "paused" (its progress is already persisted) so it resumes next boot.
   _pauseRuns = () => {
     for (const run of acRuns.values()) { run.control.paused = true; run.control.stopped = true; }
-    try { db.exec("UPDATE account_searches SET status='paused', updated_at=datetime('now') WHERE status='running'"); } catch { /* best-effort */ }
+    for (const run of scRuns.values()) { run.control.paused = true; run.control.stopped = true; }
+    try {
+      db.exec("UPDATE account_searches SET status='paused', updated_at=datetime('now') WHERE status='running'");
+      db.exec("UPDATE signal_checks SET status='paused', updated_at=datetime('now') WHERE status='running'");
+    } catch { /* best-effort */ }
   };
   // Boot hook: re-launch any check left "paused" by a graceful shutdown (cached domains return instantly,
   // so it picks up where it left off; the persisted hits are rebuilt without duplicates).
@@ -744,6 +795,15 @@ export function startServer(port: number): void {
       if (!domains.length) { dbFinishAccountSearch(s.id, "done"); continue; }
       console.log(`[resume] account check "${s.name}" — ${domains.length} domain(s)`);
       startAccountRun(s.id, s.name, domains, (p.search ?? { keywords: [] }) as SearchSpec, p.maxPages ?? 8, !!p.scrapeDescriptions, true);
+    }
+    for (const s of dbListSignalChecks()) {
+      if (s.status !== "paused") continue;
+      const full = dbGetSignalCheck(s.id);
+      const p = (full?.params ?? {}) as { domains?: string[]; signals?: string[] };
+      const domains = (p.domains ?? []).map(String).filter(Boolean);
+      if (!domains.length || !(p.signals ?? []).length) { dbFinishSignalCheck(s.id, "done"); continue; }
+      console.log(`[resume] signal check "${s.name}" — ${domains.length} domain(s)`);
+      startSignalCheckRun(s.id, s.name, domains, p.signals!, true);
     }
   };
 
@@ -805,6 +865,76 @@ export function startServer(port: number): void {
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${fname}.csv"`);
     res.send(csv);
+  });
+
+  // ---- Signal-check endpoints (create/list/detail/stream/stop/delete/export) ----
+  app.post("/api/signal-checks", (req, res) => {
+    const all = Array.isArray(req.body?.domains) ? req.body.domains.map((s: unknown) => String(s).trim()).filter(Boolean) : [];
+    const list = all.slice(0, ACCOUNT_CAP);
+    if (!list.length) return res.status(400).json({ error: "No domains provided" });
+    const signalKeys = (Array.isArray(req.body?.signals) ? req.body.signals.map(String) : []).filter((k: string) => SIGNAL_PRODUCERS.some((p) => p.key === k));
+    if (!signalKeys.length) return res.status(400).json({ error: "Pick at least one signal type" });
+    const name = String(req.body?.name ?? "").trim() || `Signal check — ${new Date().toLocaleString()}`;
+    const id = randomUUID();
+    startSignalCheckRun(id, name, list, signalKeys);
+    res.json({ id, name, count: list.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });
+  });
+  app.get("/api/signal-checks", (req, res) => {
+    res.json({ items: dbListSignalChecks(req.query.q ? String(req.query.q) : undefined) });
+  });
+  app.get("/api/signal-checks/:id", (req, res) => {
+    const s = dbGetSignalCheck(req.params.id);
+    if (!s) return res.status(404).json({ error: "not found" });
+    res.json({ ...s, live: scRuns.has(req.params.id) });
+  });
+  app.post("/api/signal-checks/:id/stop", (req, res) => {
+    const run = scRuns.get(req.params.id);
+    if (run) run.control.stopped = true;
+    res.json({ ok: true, stopping: !!run });
+  });
+  app.delete("/api/signal-checks/:id", (req, res) => {
+    const run = scRuns.get(req.params.id);
+    if (run) run.control.stopped = true;
+    dbDeleteSignalCheck(req.params.id); // removes the check AND its recorded signals
+    res.json({ ok: true });
+  });
+  // CSV export: one row per domain; a column per selected producer fact (flattened "producer.fact").
+  app.get("/api/signal-checks/:id/export", (req, res) => {
+    const s = dbGetSignalCheck(req.params.id);
+    if (!s) return res.status(404).send("not found");
+    const results = s.results as SignalCheckDomainResult[];
+    const factCols: string[] = [];
+    for (const r of results) for (const [pk, facts] of Object.entries(r.facts ?? {})) for (const fk of Object.keys(facts)) {
+      const col = `${pk}.${fk}`; if (!factCols.includes(col)) factCols.push(col);
+    }
+    const cols = ["domain", "signals", "signal_types", ...factCols];
+    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const rows = results.map((r) => [
+      r.domain, r.signals, (r.types ?? []).join("; "),
+      ...factCols.map((c) => { const [pk, ...rest] = c.split("."); return r.facts?.[pk!]?.[rest.join(".")] ?? ""; }),
+    ].map(cell).join(","));
+    const fname = (s.name || "signal-check").replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") || "signal-check";
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${fname}.csv"`);
+    res.send([cols.join(","), ...rows].join("\n"));
+  });
+  // Live updates for a running signal check — same snapshot-then-tail SSE contract as account checks.
+  app.get("/api/signal-checks/:id/stream", (req, res) => {
+    const id = req.params.id;
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    const s = dbGetSignalCheck(id);
+    if (!s) { send("error", { message: "not found" }); res.end(); return; }
+    send("snapshot", { ...s, live: scRuns.has(id) });
+    const run = scRuns.get(id);
+    if (!run) { send("done", { status: s.status }); res.end(); return; }
+    const listener = (event: string, data: unknown) => send(event, data);
+    run.listeners.add(listener);
+    const ping = setInterval(() => { try { res.write(": ping\n\n"); } catch { /* closed */ } }, 25000);
+    res.req.on("close", () => { clearInterval(ping); run.listeners.delete(listener); });
   });
 
   // Live updates for a search. Sends a full snapshot first (re-sync), then tails progress events.

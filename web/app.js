@@ -588,6 +588,189 @@ async function loadSignalsView() {
   loadSignals();
 }
 
+// ---- Signals → Checks sub-tab: one-off multi-signal checks on an uploaded domain list ----
+let sigTab = "feed", scScreen = "list", scId = null, scEs = null, scSnapshot = null;
+function sigShowTab(tab) {
+  sigTab = tab;
+  $("sigTabs").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  $("sigTabFeed").style.display = tab === "feed" ? "" : "none";
+  $("sigTabChecks").style.display = tab === "checks" ? "" : "none";
+  if (tab === "checks") { scCloseStream(); scShow("list"); scLoadList(); }
+}
+$("sigTabs").querySelectorAll("button").forEach((b) => b.onclick = () => sigShowTab(b.dataset.tab));
+function scShow(screen) {
+  scScreen = screen;
+  $("scScreenList").style.display = screen === "list" ? "" : "none";
+  $("scScreenNew").style.display = screen === "new" ? "" : "none";
+  $("scScreenDetail").style.display = screen === "detail" ? "" : "none";
+}
+const scCloseStream = () => { if (scEs) { scEs.close(); scEs = null; } };
+
+async function scLoadList() {
+  const q = $("scSearch").value.trim();
+  let items = [];
+  try { items = (await fjson("/api/signal-checks" + (q ? "?q=" + encodeURIComponent(q) : ""))).items || []; }
+  catch { $("scSavedList").innerHTML = `<div class="ac-empty">${BUSY_MSG}</div>`; retrySoon("scList", scLoadList); return; }
+  $("scSavedList").innerHTML = items.length ? items.map((s) => {
+    const pct = s.total ? Math.round((s.checked / s.total) * 100) : 0;
+    const chip = s.status === "running" ? '<span class="ac-chip run" style="background:var(--accent-soft);color:var(--accent)">running</span>'
+      : s.status === "done" ? '<span class="ac-chip" style="background:var(--good-soft);color:var(--good)">done</span>'
+      : s.status === "error" ? '<span class="ac-chip" style="background:var(--danger-soft);color:var(--danger)">error</span>'
+      : `<span class="ac-chip" style="background:var(--line2);color:var(--muted)">${esc(s.status)}</span>`;
+    return `<div class="ac-row" data-id="${esc(s.id)}">
+      <div class="ac-row-main">
+        <div class="ac-row-name">${esc(s.name)}</div>
+        <div class="ac-row-sub">${chip}<span>${fmtNum(s.checked)}/${fmtNum(s.total)} domains</span><span>${fmtNum(s.totalHits)} signal${s.totalHits === 1 ? "" : "s"}</span><span class="ac-ago">${fmtTime(s.createdAt)}</span></div>
+        ${s.status === "running" ? `<div class="ac-mini-bar"><div style="width:${pct}%"></div></div>` : ""}
+      </div>
+      <button class="ac-row-del" data-del="${esc(s.id)}" title="Delete">&times;</button>
+    </div>`;
+  }).join("") : '<div class="ac-empty">No signal checks yet. Run your first with “+ New signal check”.</div>';
+  $("scSavedList").querySelectorAll(".ac-row").forEach((r) => r.onclick = (e) => { if (!e.target.closest("[data-del]")) scOpenDetail(r.dataset.id); });
+  $("scSavedList").querySelectorAll("[data-del]").forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!await uiConfirm("Delete this signal check and its recorded signals?", { title: "Delete signal check", confirmLabel: "Delete", danger: true })) return;
+    await fetch("/api/signal-checks/" + encodeURIComponent(b.dataset.del), { method: "DELETE" });
+    scLoadList();
+  });
+}
+let scSearchT; $("scSearch").oninput = () => { clearTimeout(scSearchT); scSearchT = setTimeout(scLoadList, 250); };
+
+// New-check screen: domains textarea + CSV upload (same auto-pick as the watchlist editor) + producer checkboxes
+function scUpdateCount() {
+  const n = wlSplitDomains($("scDomains").value).length;
+  $("scCount").textContent = n ? `${n} domain${n === 1 ? "" : "s"} to check` : "No domains yet";
+}
+$("scDomains").oninput = scUpdateCount;
+$("scDrop").onclick = () => $("scFile").click();
+$("scFile").onchange = async () => {
+  const f = $("scFile").files[0]; if (!f) return;
+  const rows = acParseCSV(await f.text());
+  if (!rows.length) return;
+  const ncol = Math.max(...rows.map((r) => r.length));
+  const head = rows[0].map((c) => /domain|website|\burl\b|site/i.test(c || ""));
+  let col = head.findIndex(Boolean);
+  const looksHeader = col >= 0;
+  if (col < 0) {
+    let best = 0, bestScore = -1;
+    for (let i = 0; i < ncol; i++) {
+      const score = rows.reduce((a, r) => a + (/^[^@\s]+\.[a-z]{2,}/i.test((r[i] || "").trim()) ? 1 : 0), 0);
+      if (score > bestScore) { bestScore = score; best = i; }
+    }
+    col = best;
+  }
+  const cells = (looksHeader ? rows.slice(1) : rows).map((r) => r[col] || "");
+  const domains = wlSplitDomains(cells.join("\n"));
+  $("scDomains").value = domains.join("\n");
+  $("scDrop").innerHTML = `${icon('file')} <b>${esc(f.name)}</b> — ${domains.length} domain${domains.length === 1 ? "" : "s"} · click to replace`;
+  scUpdateCount();
+};
+async function scOpenNew() {
+  $("scName").value = ""; $("scDomains").value = ""; $("scMsg").textContent = "";
+  $("scDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span>';
+  scUpdateCount();
+  const items = await sigProducers();
+  $("scSignals").innerHTML = items.length
+    ? items.map((p) => `<label title="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" checked/> ${esc(p.label)}</label>`).join("")
+    : '<span class="hint">No signal types available.</span>';
+  scShow("new");
+}
+$("scNewBtn").onclick = scOpenNew;
+$("scNewBack").onclick = () => { scShow("list"); scLoadList(); };
+$("scRun").onclick = async () => {
+  const domains = wlSplitDomains($("scDomains").value);
+  const signals = [...document.querySelectorAll('#scSignals input[data-sig]:checked')].map((i) => i.dataset.sig);
+  const msg = (t, err) => { $("scMsg").textContent = t; $("scMsg").className = "msg " + (err ? "err" : "ok"); };
+  if (!domains.length) return msg("Add at least one domain", true);
+  if (!signals.length) return msg("Pick at least one signal type", true);
+  setBtnLoading("scRun", true, "Starting…");
+  try {
+    const res = await fetch("/api/signal-checks", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: $("scName").value.trim(), domains, signals }) });
+    const d = await res.json();
+    if (!res.ok) return msg(d.error || "Couldn't start", true);
+    toast(`Checking ${fmtNum(d.count)} domain${d.count === 1 ? "" : "s"} for ${signals.length} signal type${signals.length === 1 ? "" : "s"}…`);
+    scOpenDetail(d.id);
+  } catch (e) { msg("Couldn't start: " + e.message, true); }
+  finally { setBtnLoading("scRun", false); }
+};
+
+// Detail screen: snapshot + live SSE tail → the domain × signal facts grid
+function scRenderDetail(s) {
+  scSnapshot = s;
+  $("scDName").textContent = s.name;
+  const st = s.status === "running" ? "Running…" : s.status === "done" ? "Completed" : s.status[0].toUpperCase() + s.status.slice(1);
+  $("scDStatus").innerHTML = `<span class="hint">${esc(st)} · ${fmtNum(s.checked)}/${fmtNum(s.total)} domains · ${fmtNum(s.totalHits)} signal${s.totalHits === 1 ? "" : "s"}</span>`;
+  $("scStop").style.display = s.status === "running" ? "" : "none";
+  $("scDownload").style.display = (s.results || []).length ? "" : "none";
+  const keys = (s.params?.signals) || [];
+  $("scParams").innerHTML = [
+    `<span class="ac-pchip"><b>${fmtNum((s.params?.domains || []).length)}</b> domains submitted</span>`,
+    `<span class="ac-pchip">Signals: <b>${esc(keys.join(", ") || "—")}</b></span>`,
+    `<span class="ac-pchip">Created <b>${fmtTime(s.createdAt)}</b></span>`,
+  ].join("");
+  const running = s.status === "running";
+  $("scProgWrap").style.display = running ? "block" : "none";
+  if (running) {
+    const pct = s.total ? Math.round((s.checked / s.total) * 100) : 0;
+    $("scStatus").textContent = "Checking…"; $("scNums").textContent = `${fmtNum(s.checked)}/${fmtNum(s.total)}`;
+    $("scBar").style.width = pct + "%";
+  }
+  scRenderGrid(s);
+}
+function scRenderGrid(s) {
+  const keys = (s.params?.signals) || [];
+  const prods = SIG_PRODUCERS || [];
+  const label = (k) => (prods.find((p) => p.key === k) || { label: k }).label;
+  $("scHead").innerHTML = `<tr><th>Domain</th>${keys.map((k) => `<th>${esc(label(k))}</th>`).join("")}<th style="width:70px">Signals</th></tr>`;
+  const rows = s.results || [];
+  $("scSummary").textContent = rows.length ? `${fmtNum(rows.length)} domain${rows.length === 1 ? "" : "s"} checked` : "";
+  $("scBody").innerHTML = rows.length ? rows.map((r) => `
+    <tr>
+      <td style="white-space:nowrap"><b>${esc(r.domain)}</b>${r.errors?.length ? ` <span class="tip" data-tip="${esc(r.errors.join("; "))}">!</span>` : ""}</td>
+      ${keys.map((k) => {
+        const f = r.facts?.[k];
+        const entries = f ? Object.entries(f) : [];
+        return `<td>${entries.length ? entries.map(([kk, vv]) => `<div class="sc-fact"><span>${esc(kk)}:</span> <b>${esc(String(vv))}</b></div>`).join("") : '<span style="color:var(--faint)">—</span>'}</td>`;
+      }).join("")}
+      <td>${r.signals ? `<span class="sig-pill" style="background:var(--accent)">${r.signals}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
+    </tr>`).join("") : `<tr class="none"><td colspan="${keys.length + 2}">${s.status === "running" ? "Results build here as domains complete…" : "No results."}</td></tr>`;
+}
+async function scOpenDetail(id) {
+  scCloseStream();
+  scId = id; scShow("detail");
+  await sigProducers(); // grid column labels
+  scEs = new EventSource("/api/signal-checks/" + encodeURIComponent(id) + "/stream");
+  scEs.addEventListener("snapshot", (e) => scRenderDetail(JSON.parse(e.data)));
+  scEs.addEventListener("progress", (e) => {
+    const p = JSON.parse(e.data);
+    if (!scSnapshot) return;
+    scSnapshot.checked = p.checked; scSnapshot.found = p.found; scSnapshot.totalHits = p.totalHits;
+    scSnapshot.results = [...(scSnapshot.results || []), ...(p.newResults || [])];
+    scRenderDetail(scSnapshot);
+  });
+  scEs.addEventListener("done", async (e) => {
+    scCloseStream();
+    const d = JSON.parse(e.data);
+    if (scSnapshot) { scSnapshot.status = d.status || "done"; scRenderDetail(scSnapshot); }
+    if ((d.status || "done") === "done") toast("Signal check complete");
+  });
+  scEs.addEventListener("error", () => { /* stream hiccup — snapshot already rendered */ });
+}
+$("scDetailBack").onclick = () => { scCloseStream(); scShow("list"); scLoadList(); };
+$("scStop").onclick = async () => {
+  if (!scId) return;
+  await fetch("/api/signal-checks/" + encodeURIComponent(scId) + "/stop", { method: "POST" });
+  toast("Stopping — in-flight domains finish first");
+};
+$("scDownload").onclick = () => { if (scId) window.open("/api/signal-checks/" + encodeURIComponent(scId) + "/export", "_blank"); };
+$("scDelete").onclick = async () => {
+  if (!scId) return;
+  if (!await uiConfirm("Delete this signal check and its recorded signals?", { title: "Delete signal check", confirmLabel: "Delete", danger: true })) return;
+  await fetch("/api/signal-checks/" + encodeURIComponent(scId), { method: "DELETE" });
+  scCloseStream(); scShow("list"); scLoadList();
+};
+
 // ---- Companies view (hiring-signal rollup + score + GTM export) ----
 let coState = { sort: "score", dir: "desc", offset: 0, limit: 15, total: 0 };
 function postTabHtml(tab) {

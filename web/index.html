@@ -470,6 +470,13 @@
     <p class="view-sub">Sales signals beyond job posts — hiring velocity, tech changes, and more, per watched company.</p>
   </div>
   <div class="wrap">
+    <div class="viewbar"><div class="seg" id="sigTabs" role="tablist">
+      <button type="button" data-tab="feed" class="active">Feed</button>
+      <button type="button" data-tab="checks">Checks</button>
+    </div></div>
+
+    <!-- SUB-TAB: live signal feed (continuous monitoring) -->
+    <div id="sigTabFeed">
     <div class="ctrlbar">
       <label class="client-sel" title="Scope to one monitor">
         <span class="cs-ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
@@ -494,12 +501,73 @@
           <tbody id="sigRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
         </table>
         <div class="empty" id="sigEmpty" style="display:none">
-          No signals yet. Enable signal types on a watchlist (Account Monitoring → Edit → “Signals to monitor”), then fetch — or run a scan from here with a monitor selected.
+          No signals yet. Enable signal types on a watchlist (Account Monitoring → Edit → “Signals to monitor”), then fetch — or run a one-off check from the Checks tab.
         </div>
       </div>
       <div class="pager">
         <span class="info" id="sigPageInfo"></span>
         <div class="ctrls"><button id="sigPrev">‹ Prev</button><span class="page" id="sigPageNum"></span><button id="sigNext">Next ›</button></div>
+      </div>
+    </div>
+    </div>
+
+    <!-- SUB-TAB: one-off multi-signal checks on an uploaded domain list -->
+    <div id="sigTabChecks" style="display:none">
+      <!-- SCREEN: saved checks -->
+      <div id="scScreenList">
+        <div class="guide">Check <b>multiple signals at once</b> on a list of company domains — upload or paste the list, tick the signal types, run. Results build live per domain, are <b>saved here</b>, and export to CSV.</div>
+        <div class="ac-listbar">
+          <input type="search" id="scSearch" placeholder="Search saved signal checks by name…" />
+          <button class="btn primary" id="scNewBtn" type="button">+ New signal check</button>
+        </div>
+        <div id="scSavedList" class="ac-saved"></div>
+      </div>
+
+      <!-- SCREEN: new check -->
+      <div id="scScreenNew" style="display:none">
+        <a class="ac-back" id="scNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
+        <input type="text" id="scName" class="inline-title" placeholder="Name this signal check…" aria-label="Check name" />
+
+        <div class="sec">1 · Company domains <span class="tip" data-tip="One bare domain per row (e.g. stripe.com). Scheme, www and paths are auto-cleaned; duplicates collapse.">i</span></div>
+        <div class="field">
+          <div class="ac-drop" id="scDrop">Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span></div>
+          <input type="file" id="scFile" accept=".csv,text/csv,text/plain" style="display:none" />
+          <textarea id="scDomains" rows="5" placeholder="stripe.com&#10;notion.so&#10;acme.io" style="margin-top:8px"></textarea>
+          <div class="hint" id="scCount" style="margin-top:6px">No domains yet</div>
+        </div>
+
+        <div class="sec">2 · Signals to check <span class="hint">all selected signals run per domain</span></div>
+        <div class="field"><div class="chkrow" id="scSignals"><span class="hint">Loading signal types…</span></div></div>
+
+        <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
+          <button class="btn primary" id="scRun" type="button">Run check</button>
+          <span class="msg" id="scMsg"></span>
+        </div>
+      </div>
+
+      <!-- SCREEN: detail (params + live-building results grid) -->
+      <div id="scScreenDetail" style="display:none">
+        <a class="ac-back" id="scDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
+        <div class="ac-detail-head">
+          <div><h3 id="scDName"></h3><span id="scDStatus"></span></div>
+          <div class="ac-detail-actions">
+            <button class="btn danger" id="scStop" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
+            <button class="btn" id="scDownload" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
+            <button class="btn danger" id="scDelete" type="button">Delete</button>
+          </div>
+        </div>
+        <div class="sec">Check parameters</div>
+        <div id="scParams" class="ac-params"></div>
+        <div class="fetchwrap" id="scProgWrap" style="display:none;margin-top:14px">
+          <div class="progress">
+            <div class="top"><span class="status" id="scStatus">Starting…</span><span class="nums" id="scNums"></span></div>
+            <div class="bar"><div id="scBar"></div></div>
+          </div>
+        </div>
+        <div class="sec">Results <span class="hint" id="scSummary"></span></div>
+        <div class="ac-results" id="scResults">
+          <table class="ac"><thead id="scHead"></thead><tbody id="scBody"></tbody></table>
+        </div>
       </div>
     </div>
   </div>

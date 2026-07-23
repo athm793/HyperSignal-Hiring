@@ -3,7 +3,7 @@
 // SSE feed renders it live (the in-view progress bar + the top-right "active fetches" dock). A tab that
 // opens mid-fetch gets the current state from the snapshot, so it never misses an in-flight run.
 
-export type FetchKind = "search" | "watchlist" | "account-check";
+export type FetchKind = "search" | "watchlist" | "account-check" | "signal-check";
 
 export interface FetchActivity {
   key: string;          // unique id: clientKey(name) for monitoring, accountKey(id) for account checks

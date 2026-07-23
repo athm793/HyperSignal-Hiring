@@ -156,6 +156,23 @@ db.exec(`
     last_seen TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (domain, producer, key)
   );
+  -- Saved multi-signal checks: upload a domain list, tick signal types, run — results build live
+  -- (per-domain facts grid) and survive a tab close / restart, mirroring account_searches.
+  CREATE TABLE IF NOT EXISTS signal_checks (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    params TEXT NOT NULL,                   -- JSON { domains:[], signals:[] }
+    status TEXT NOT NULL DEFAULT 'running', -- running | done | stopped | error | paused
+    total INTEGER DEFAULT 0,
+    checked INTEGER DEFAULT 0,
+    found INTEGER DEFAULT 0,                -- domains with >=1 signal
+    total_hits INTEGER DEFAULT 0,           -- signals recorded by this check
+    results TEXT DEFAULT '[]',              -- SignalCheckDomainResult[] (grown as the run goes)
+    error TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_signal_checks_created ON signal_checks(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
@@ -166,6 +183,7 @@ db.exec(`
 // A 'running' row can only be live in memory; after a restart there's no run behind it, so any
 // row still marked running at boot is orphaned — mark it stopped (its partial results are kept).
 db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
+db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
 
 // Additive migration: matches.dismissed — soft-hide a match from the dashboard (reversible;
 // the raw job stays in the DB and other searches keep it). Added here, NOT in the CREATE above,
@@ -724,6 +742,36 @@ export function dbReplaceDomainState(domain: string, producer: string, entries: 
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
+// ---- Signal checks: saved multi-signal runs over an uploaded domain list ----
+export function dbCreateSignalCheck(id: string, name: string, params: unknown, total: number): void {
+  db.prepare("INSERT INTO signal_checks (id, name, params, total) VALUES (?, ?, ?, ?)").run(id, name, JSON.stringify(params), total);
+}
+export function dbSignalCheckProgress(id: string, p: { checked: number; found: number; totalHits: number; results: unknown[] }): void {
+  db.prepare("UPDATE signal_checks SET checked = ?, found = ?, total_hits = ?, results = ?, updated_at = datetime('now') WHERE id = ?")
+    .run(p.checked, p.found, p.totalHits, JSON.stringify(p.results), id);
+}
+export function dbFinishSignalCheck(id: string, status: string, error: string | null = null): void {
+  db.prepare("UPDATE signal_checks SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?").run(status, error, id);
+}
+export interface SignalCheckSummary { id: string; name: string; status: string; total: number; checked: number; found: number; totalHits: number; createdAt: string; updatedAt: string }
+export function dbListSignalChecks(q?: string): SignalCheckSummary[] {
+  const base = "SELECT id, name, status, total, checked, found, total_hits AS totalHits, created_at AS createdAt, updated_at AS updatedAt FROM signal_checks";
+  const rows = q ? db.prepare(`${base} WHERE name LIKE ? ORDER BY created_at DESC`).all(`%${q}%`) : db.prepare(`${base} ORDER BY created_at DESC`).all();
+  return rows as unknown as SignalCheckSummary[];
+}
+export function dbGetSignalCheck(id: string): (SignalCheckSummary & { params: unknown; results: unknown[]; error: string | null }) | null {
+  const r = db.prepare(
+    "SELECT id, name, params, status, total, checked, found, total_hits AS totalHits, results, error, created_at AS createdAt, updated_at AS updatedAt FROM signal_checks WHERE id = ?",
+  ).get(id) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  const safe = (s: unknown, fb: unknown) => { try { return JSON.parse(String(s)); } catch { return fb; } };
+  return { ...(r as object), params: safe(r.params, {}), results: safe(r.results, []) } as ReturnType<typeof dbGetSignalCheck> & object;
+}
+export function dbDeleteSignalCheck(id: string): void {
+  db.prepare("DELETE FROM signals WHERE check_id = ?").run(id); // a check's signals go with it
+  db.prepare("DELETE FROM signal_checks WHERE id = ?").run(id);
+}
+
 // Webhook delivery for signals — mirrors the matches path (2xx-gated, batched, stop-on-failure).
 export function getUndeliveredSignals(client: string): Array<Record<string, unknown>> {
   return db.prepare(
