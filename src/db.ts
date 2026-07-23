@@ -298,9 +298,13 @@ export function dbUpsertClientConfig(name: string, configJson: string): void {
   upsertClient.run(name, configJson);
 }
 export function dbDeleteClient(name: string): void {
-  db.prepare("DELETE FROM clients WHERE name = ?").run(name);
-  db.prepare("DELETE FROM matches WHERE client = ?").run(name);
-  db.prepare("DELETE FROM company_rollup WHERE client = ?").run(name);
+  db.exec("BEGIN"); // atomic: never leave matches/rollups orphaned by a partial delete
+  try {
+    db.prepare("DELETE FROM clients WHERE name = ?").run(name);
+    db.prepare("DELETE FROM matches WHERE client = ?").run(name);
+    db.prepare("DELETE FROM company_rollup WHERE client = ?").run(name);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 // ---- App settings (key/value) + job retention ----
 export interface AppSettings {
@@ -547,12 +551,17 @@ export function dbStatusCounts(client?: string, clients?: string[]): { open: num
      FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}`).get(...p) as { o: number; c: number };
   return { open: row.o ?? 0, closed: row.c ?? 0 };
 }
-/** Rename a client across config + matches + rollups (keeps its history). */
+/** Rename a client across config + matches + rollups (keeps its history). Atomic: a crash mid-rename
+ * must not leave both old+new client rows, or matches renamed while rollups aren't (or vice-versa). */
 export function dbRenameClient(oldName: string, newName: string, configJson: string): void {
-  db.prepare("INSERT INTO clients (name, config, updated_at) VALUES (?, ?, datetime('now'))").run(newName, configJson);
-  db.prepare("DELETE FROM clients WHERE name = ?").run(oldName);
-  db.prepare("UPDATE matches SET client = ? WHERE client = ?").run(newName, oldName);
-  db.prepare("UPDATE company_rollup SET client = ? WHERE client = ?").run(newName, oldName);
+  db.exec("BEGIN");
+  try {
+    db.prepare("INSERT INTO clients (name, config, updated_at) VALUES (?, ?, datetime('now'))").run(newName, configJson);
+    db.prepare("DELETE FROM clients WHERE name = ?").run(oldName);
+    db.prepare("UPDATE matches SET client = ? WHERE client = ?").run(newName, oldName);
+    db.prepare("UPDATE company_rollup SET client = ? WHERE client = ?").run(newName, oldName);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 
 const insertJob = db.prepare(`

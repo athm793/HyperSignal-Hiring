@@ -156,7 +156,7 @@ export const warnProducer: SignalProducer = {
     const signals: SignalDraft[] = hits.slice(0, 3).map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
       title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${h.date})`,
-      company,
+      company, observedAt: h.date || null, // preserve the notice date as the event date (was dropped → null)
       detail: {
         listedAs: h.company, summary: summarize(h), jobsAffected: h.jobs, type: h.isClosure ? "closure" : "layoff",
         temporary: h.isTemporary, state: h.state, city: h.city, noticeDate: h.date, effectiveDate: h.effective || null, source: h.source,

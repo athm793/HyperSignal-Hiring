@@ -204,7 +204,9 @@ export function startServer(port: number): void {
     res.json(dbSignalStats({ client: req.query.client ? String(req.query.client) : undefined }));
   });
   app.post("/api/signals/:id/dismiss", (req, res) => {
-    const ok = dbDismissSignal(Number(req.params.id), req.body?.dismissed !== false);
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "invalid id" }); // NaN would throw in the SQL bind → 500
+    const ok = dbDismissSignal(id, req.body?.dismissed !== false);
     if (!ok) return res.status(404).json({ error: "signal not found" });
     res.json({ ok: true });
   });

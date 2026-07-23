@@ -65,7 +65,7 @@ export const edgarProducer: SignalProducer = {
       .sort((a, b) => (a.date < b.date ? 1 : -1));
     const recent = interesting.filter((f) => now - new Date(f.date).getTime() <= RECENT_DAYS * 86400e3);
 
-    const filer = interesting[0]!;
+    const filer = interesting[0] ?? filings[0]!; // filings is non-empty (checked above); interesting may be empty
     const facts: Record<string, string> = {
       "SEC filer": `${filer.name}${filer.cik ? ` (CIK ${filer.cik})` : ""}`,
       "Recent filings": recent.length ? recent.slice(0, 4).map((f) => `${f.form} ${f.date}`).join(", ") : "none of interest in 12mo",
