@@ -170,11 +170,24 @@ export async function discoverAndCacheAts(domain: string): Promise<Array<{ vendo
  *  account checks to pull each company's ATS board directly alongside the hiring.cafe /org/ scan. */
 export async function atsSourcesForDomains(domains: string[], maxPages: number, interval: string): Promise<SourceConfig[]> {
   const uniq = [...new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
-  const perDomain = await Promise.all(uniq.map(async (dom) => {
-    const boards = await discoverAndCacheAts(dom);
-    return boards.map((b) => ({ type: "ats", interval, vendor: b.vendor, slug: b.slug, domain: dom, maxPages } as SourceConfig));
-  }));
-  return perDomain.flat();
+  // Discovery runs BEFORE the ingest source-pool, so a plain Promise.all here would fan out every domain
+  // at once — each doing up to 6 probe fetches on a cold cache. A large watchlist would fire thousands of
+  // concurrent requests at the ATS hosts. Bound it with a small worker pool (each domain's cached result
+  // returns instantly, so only cold-cache domains actually hit the network).
+  const POOL = Math.max(1, Number(process.env.ATS_DISCOVERY_CONCURRENCY) || 6);
+  const out: SourceConfig[] = [];
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < uniq.length; i = next++) {
+      const dom = uniq[i]!;
+      try {
+        const boards = await discoverAndCacheAts(dom);
+        for (const b of boards) out.push({ type: "ats", interval, vendor: b.vendor, slug: b.slug, domain: dom, maxPages } as SourceConfig);
+      } catch { /* one domain's discovery failing never blocks the rest */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(POOL, uniq.length) }, worker));
+  return out;
 }
 
 // ───────────────────────── adapter ─────────────────────────
