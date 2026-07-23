@@ -373,6 +373,9 @@ export function dbPurgeOldJobs(days: number): number {
   db.prepare(
     "DELETE FROM job_origins WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
   ).run(cutoff);
+  db.prepare( // keep parity with the single/bulk delete paths — else purged jobs leak orphan tech rows
+    "DELETE FROM job_technologies WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
+  ).run(cutoff);
   if (ftsReady) db.prepare(
     "DELETE FROM jobs_fts WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
   ).run(cutoff);
@@ -758,6 +761,13 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
   const repoint = db.prepare("UPDATE OR IGNORE matches SET job_id = ? WHERE job_id = ?");
   const delMatches = db.prepare("DELETE FROM matches WHERE job_id = ?");
   const delJob = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
+  // Move the dup's tech + origin attribution onto the survivor (same posting → same detections), then
+  // clear the dup's rows in every side table so no orphan job_technologies / job_origins / jobs_fts remain.
+  const repointTech = db.prepare("INSERT OR IGNORE INTO job_technologies (job_id, tech_id) SELECT ?, tech_id FROM job_technologies WHERE job_id = ?");
+  const delTech = db.prepare("DELETE FROM job_technologies WHERE job_id = ?");
+  const repointOrigins = db.prepare("INSERT OR IGNORE INTO job_origins (job_id, origin) SELECT ?, origin FROM job_origins WHERE job_id = ?");
+  const delOrigins = db.prepare("DELETE FROM job_origins WHERE job_id = ?");
+  const delFtsRow = db.prepare("DELETE FROM jobs_fts WHERE job_id = ?");
 
   let groupCount = 0, removed = 0;
   const touched = new Set<string>();
@@ -772,6 +782,9 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
         for (const c of clientsOf.all(dup.id) as { client: string }[]) touched.add(c.client);
         repoint.run(keepId, dup.id); // move matches we can onto the survivor (UNIQUE collisions ignored)
         delMatches.run(dup.id);       // drop any that collided (survivor already has that client's match)
+        repointTech.run(keepId, dup.id); delTech.run(dup.id);       // tech attribution → survivor, no orphans
+        repointOrigins.run(keepId, dup.id); delOrigins.run(dup.id); // origin attribution → survivor
+        if (ftsReady) delFtsRow.run(dup.id);                        // drop the dup's FTS entry
         delJob.run(dup.id);
         removed++;
       }
@@ -847,7 +860,7 @@ const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
   number: new Set(["gte", "lte", "between", "empty", "nempty"]),
   list: new Set(["has", "nhas", "empty", "nempty"]),
   fts: new Set(["matches", "nmatches"]),
-  tech: new Set(["has", "nhas", "anyof", "noneof"]),
+  tech: new Set(["has", "nhas", "anyof", "noneof", "empty", "nempty"]),
 };
 // FTS column filter for a given text field (which raw_jobs column the fuzzy match scopes to).
 const FTS_COLUMN: Record<string, string> = { title: "title", company: "company", description: "description" };
@@ -884,6 +897,10 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     return (c.op === "isnot" || c.op === "noneof") ? `NOT ${ex}` : ex;
   }
   if (def.type === "tech") { // job mentions one of these detected technologies (matched by name, case-insensitive)
+    if (c.op === "empty" || c.op === "nempty") { // has none / has any detected technology at all
+      const any = `EXISTS (SELECT 1 FROM job_technologies jt WHERE jt.job_id = j.id)`;
+      return c.op === "nempty" ? any : `NOT ${any}`;
+    }
     const vs = arr(c.value); if (!vs.length) return "1=1";
     for (const v of vs) out.push(v.toLowerCase());
     const ex = `EXISTS (SELECT 1 FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id AND LOWER(t.name) IN (${vs.map(() => "?").join(",")}))`;
