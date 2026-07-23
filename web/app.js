@@ -739,7 +739,7 @@ async function openDomainCheck(domain) {
   const badge = (r) => r.error ? `<span class="scp-badge err">error</span>`
     : r.hit === true ? `<span class="scp-badge yes">yes</span>` : r.hit === false ? `<span class="scp-badge no">no</span>` : `<span class="scp-badge na">—</span>`;
   const rows = (d.results || []).map((r) => {
-    const facts = Object.entries(r.facts || {}).map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${esc(String(v))}</span></div>`).join("");
+    const facts = Object.entries(r.facts || {}).filter(([, v]) => typeof v !== "object").map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${esc(String(v))}</span></div>`).join("");
     return `<div class="scp"><div class="scp-head"><span class="scp-label">${esc(r.label)}</span>${badge(r)}</div>
       ${r.summary ? `<div class="scp-sum">${esc(r.summary)}</div>` : ""}
       ${r.error ? `<div class="scp-err">${esc(r.error)}</div>` : facts ? `<div class="jd-facts">${facts}</div>` : ""}</div>`;
@@ -1325,7 +1325,10 @@ function renderPager() {
   $("next").disabled = end >= state.total;
 }
 
-function resetAndLoad() { state.offset = 0; loadMatches(); }
+// Reload the visible table after a filter change — the Companies sub-tab shares this toolbar (the
+// "Company signal" pill lives on it), so a filter change there must reload companies, not the hidden
+// matches table. onCompaniesTab is a const defined just below; resolved at call time (runtime), never init.
+function resetAndLoad() { if (onCompaniesTab()) { coState.offset = 0; loadCompanies(); } else { state.offset = 0; loadMatches(); } }
 for (const id of ["state", "since", "status"]) $(id).onchange = resetAndLoad;
 const onCompaniesTab = () => state.postTab === "companies";
 $("pageSize").onchange = () => { if (onCompaniesTab()) { coState.limit = Number($("pageSize").value); coState.offset = 0; loadCompanies(); } else { state.limit = Number($("pageSize").value); resetAndLoad(); } };
@@ -2579,8 +2582,8 @@ const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, sen
 // Producers that expose a current-state flag → filterable as a "Company signal" (must match src/signals keys).
 const FILTERABLE_SIGNALS = [
   ["velocity", "Heavily hiring"], ["ads", "Running Meta ads"], ["edgar", "Recently raised (SEC)"],
-  ["warn", "Recent layoffs (WARN)"], ["ats", "Uses an ATS"], ["apps", "Has a mobile app"], ["ph", "On Product Hunt"],
-];
+  ["warn", "Recent layoffs (WARN)"], ["ats", "Uses an ATS"], ["apps", "Has a mobile app"],
+]; // ph (Product Hunt) is an event, not a current state → not a filterable flag
 const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hcorg" ? "Account/domain" : s === "hiringcafe" ? "Companies" : s; };
 function admFilterObj() {
   const f = {
