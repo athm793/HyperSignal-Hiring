@@ -50,13 +50,18 @@ word-boundary **n-gram matcher** — correct by construction: `java` never match
 `javascript`, and short names like **R / Go / C** only match as standalone, exact-case tokens.
 Jobs are tagged at ingest and via a one-time backfill; re-importing the list re-scans every job.
 
-- **Filter:** a **"Technology (detected)"** builder field with a live typeahead over the
-  dictionary (`includes` / `does not include` / `has any` / `has none`).
+- **Filter (prominent):** a **"Technology" quick-filter pill** on the main toolbar of Client
+  Monitoring, Account Monitoring, and the Jobs database — type-ahead over the dictionary,
+  multi-select, filters instantly (any-of the picked technologies). Also available as a
+  **"Technology (detected)"** field in the Advanced-filter builder (`includes` / `does not
+  include` / `has any` / `has none`) when you need it combined with AND/OR logic.
+- **Technologies view:** a dedicated sidebar tab to **search the whole 24k dictionary** and see
+  the **in-scope leaderboard**; clicking any technology drills into the Jobs database filtered by it.
 - **Drawer chips:** the job detail drawer lists the technologies detected on that posting
   (distinct from the posting's own self-declared tool tags).
-- **Leaderboard:** the **Top technologies** panel on the System view ranks the most-mentioned
-  technologies across matched postings in scope (Client vs Account monitoring) — a read on
-  demand + hiring intent.
+- **Leaderboard:** a **Top technologies** panel (on both the System view and the Technologies
+  tab) ranks the most-mentioned technologies across matched postings in scope (Client vs Account
+  monitoring) — a read on demand + hiring intent; every row is click-through to the filtered jobs.
 - **Import:** Settings → **Technologies** takes a pasted/typed list (one-per-line, or
   `name,category,alias1|alias2`, or a TheirStack CSV) with **merge** or **replace**, then
   re-scans all stored jobs.
