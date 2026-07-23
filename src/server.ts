@@ -8,7 +8,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
-  dbTechSearch, dbJobTechnologies, dbTechLeaderboard, dbTechCount, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
@@ -151,7 +151,12 @@ export function startServer(port: number): void {
   // Technologies: typeahead for the filter picker, per-job detections, leaderboard, and list import.
   app.get("/api/technologies", (req, res) => {
     const q = req.query.q ? String(req.query.q) : "";
-    res.json({ count: dbTechCount(), items: q ? dbTechSearch(q, 20) : [] });
+    if (q) return res.json({ count: dbTechCount(), total: dbTechCount(), items: dbTechSearch(q, 40) });
+    // No query → browse the dictionary, most-adopted first (the Technologies view's default listing).
+    const limit = Math.min(Number(req.query.limit) || 100, 500);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const { total, items } = dbTechList(limit, offset);
+    res.json({ count: total, total, items });
   });
   app.get("/api/jobs/:id/technologies", (req, res) => {
     res.json({ technologies: dbJobTechnologies(req.params.id) });

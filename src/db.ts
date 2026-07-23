@@ -620,6 +620,15 @@ export function dbTechLeaderboard(scope: { client?: string; clients?: string[] }
 export function dbTechCount(): number {
   return (db.prepare("SELECT COUNT(*) c FROM technologies").get() as { c: number }).c;
 }
+/** Browse the dictionary — most-adopted first (for the Technologies view's default listing, no query). */
+export function dbTechList(limit = 100, offset = 0): { total: number; items: Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> } {
+  const total = dbTechCount();
+  const items = db.prepare(
+    `SELECT id, name, category, companies_count AS companies, jobs_count AS jobs
+     FROM technologies ORDER BY companies_count DESC, jobs_count DESC, name ASC LIMIT ? OFFSET ?`,
+  ).all(Math.min(limit, 500), Math.max(offset, 0)) as Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }>;
+  return { total, items };
+}
 
 // ---- Triage: star a job (per-job flag) ----
 const setStar = db.prepare("UPDATE raw_jobs SET starred = ? WHERE id = ?");

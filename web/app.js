@@ -65,10 +65,12 @@ async function loadConfig() {
   if (state.client && !mine.some(c => c.name === state.client)) state.client = ""; // selected item isn't this kind
   const allLabel = state.kind === "watchlist" ? "All watchlists" : "All searches";
   const allCount = mine.reduce((a, c) => a + c.matches, 0);
-  const tabs = [`<button data-c="" class="${state.client === "" ? "active" : ""}">${allLabel} <span class="cnt">${fmtNum(allCount)}</span></button>`]
-    .concat(mine.map(c => `<button data-c="${esc(c.name)}" class="${state.client === c.name ? "active" : ""}">${esc(c.name)} <span class="cnt">${fmtNum(c.matches)}</span></button>`));
-  $("clientTabs").innerHTML = tabs.join("");
-  $("clientTabs").querySelectorAll("button").forEach(b => b.onclick = () => selectClient(b.dataset.c));
+  // One dropdown for the picker (was a horizontal tab strip that grew unbounded with clients).
+  const sel = $("clientSelect");
+  sel.innerHTML = [`<option value="">${esc(allLabel)} (${fmtNum(allCount)})</option>`]
+    .concat(mine.map(c => `<option value="${esc(c.name)}">${esc(c.name)} (${fmtNum(c.matches)})</option>`)).join("");
+  sel.value = state.client;
+  sel.onchange = () => selectClient(sel.value);
   renderSetup();
   // Jobs database "Matched by" dropdown — every monitor AND every saved Account Check, labelled by
   // feature (isolate any run's rows, incl. what a specific check inserted).
@@ -131,7 +133,7 @@ function renderSetup() {
 function selectClient(name) {
   state.client = name; state.offset = 0;
   localStorage.setItem("se_client", name);
-  $("clientTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.c === name));
+  const sel = $("clientSelect"); if (sel && sel.value !== name) sel.value = name; // keep the dropdown in sync
   $("tablePanel").classList.toggle("hide-client", name !== ""); // show Client column only in All view
   renderSetup(); loadStats();
   if (state.postTab === "companies") { coState.offset = 0; loadCompanies(); } else loadMatches();
@@ -388,25 +390,45 @@ async function loadTechViewLeaderboard() {
   box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
 }
 let techViewSearchWired = false, techViewT;
+// One row renderer + click-wire, shared by the default browse list and the search results.
+function techViewRender(items, emptyMsg) {
+  const res = $("techViewResults");
+  res.innerHTML = items.length
+    ? items.map((it) => `
+      <button type="button" class="tech-res-row" data-tech="${esc(it.name)}" title="Show jobs that mention ${esc(it.name)}">
+        <span class="tech-res-nm">${esc(it.name)}</span>
+        ${it.category ? `<span class="tech-res-cat">${esc(it.category)}</span>` : ""}
+        <span class="tech-res-n">${it.companies ? fmtNum(it.companies) + " cos" : ""}</span>
+      </button>`).join("")
+    : `<div class="tech-ms-empty">${esc(emptyMsg)}</div>`;
+  res.querySelectorAll("[data-tech]").forEach((b) => b.onclick = () => openTechInJobs(b.dataset.tech));
+}
+// Default (no query): browse the dictionary, most-adopted first — so the tab actually SHOWS technologies.
+async function techViewBrowse() {
+  $("techViewResults").innerHTML = '<div class="tech-ms-empty">Loading technologies…</div>';
+  let items = [], total = 0;
+  try { const d = await (await fetch("/api/technologies?limit=200")).json(); items = d.items || []; total = d.total || d.count || items.length; } catch { /* best-effort */ }
+  const cnt = $("techViewCount"); if (cnt) cnt.textContent = total ? `${fmtNum(total)} technologies` : "";
+  const guide = $("techViewGuide");
+  if (guide) guide.textContent = total
+    ? `Showing the ${fmtNum(items.length)} most-adopted of ${fmtNum(total)} technologies. Type to search the whole dictionary; click any to see every job that mentions it.`
+    : "Import a technology list in Settings to populate the dictionary.";
+  techViewRender(items, "No technologies in the dictionary yet.");
+}
 function loadTechnologiesView() {
   loadTechViewLeaderboard();
-  const input = $("techViewSearch"), res = $("techViewResults");
+  techViewBrowse();
+  const input = $("techViewSearch");
   if (input && !techViewSearchWired) {
     techViewSearchWired = true;
     input.oninput = () => {
       const q = input.value.trim(); clearTimeout(techViewT);
-      if (q.length < 2) { res.innerHTML = ""; return; }
+      if (!q) { techViewBrowse(); return; }        // cleared → restore the browse list
+      if (q.length < 2) return;
       techViewT = setTimeout(async () => {
         let items = [];
         try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
-        res.innerHTML = items.length ? items.map(it => `
-          <button type="button" class="tech-res-row" data-tech="${esc(it.name)}" title="Show jobs using ${esc(it.name)}">
-            <span class="tech-res-nm">${esc(it.name)}</span>
-            ${it.category ? `<span class="tech-res-cat">${esc(it.category)}</span>` : ""}
-            <span class="tech-res-n">${it.companies ? fmtNum(it.companies) + " cos" : ""}</span>
-          </button>`).join("")
-          : `<div class="tech-ms-empty">No match in the 20k+ dictionary.</div>`;
-        res.querySelectorAll('[data-tech]').forEach(b => b.onclick = () => openTechInJobs(b.dataset.tech));
+        techViewRender(items, "No match in the dictionary.");
       }, 160);
     };
   }
@@ -433,6 +455,24 @@ $("postSeg").querySelectorAll("button").forEach(b => b.onclick = () => {
   state.postTab = b.dataset.tab; postTabHtml(state.postTab);
   if (state.postTab === "companies") { coState.offset = 0; loadCompanies(); } else loadMatches();
 });
+
+// Optional "Top hiring companies" side panel — OFF by default (it ate horizontal space); preference persists.
+// Data is already fetched by loadStats(), so showing/hiding is pure layout — no extra request.
+const CO_SIDE_KEY = "se_coside";
+function applyCoSidebar() {
+  const on = localStorage.getItem(CO_SIDE_KEY) === "1";
+  $("monLayout")?.classList.toggle("no-side", !on);
+  const btn = $("coSideToggle");
+  if (btn) {
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    const lbl = $("coSideToggleLbl"); if (lbl) lbl.textContent = on ? "Hide companies" : "Companies panel";
+  }
+}
+$("coSideToggle").onclick = () => {
+  localStorage.setItem(CO_SIDE_KEY, localStorage.getItem(CO_SIDE_KEY) === "1" ? "0" : "1");
+  applyCoSidebar();
+};
+applyCoSidebar();
 function coScopeParams() {
   const p = new URLSearchParams();
   if (state.client) p.set("client", state.client); else p.set("kind", state.kind);
