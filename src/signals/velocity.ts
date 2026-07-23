@@ -128,6 +128,9 @@ export const velocityProducer: SignalProducer = {
         ...(fnHits.length ? { "Functions hiring": fnHits.join(", ") } : {}),
       },
       signals,
+      // "Heavily hiring right now": 5+ roles posted in the last 30 days (every tracked company has some
+      // jobs, so a threshold distinguishes the active hirers worth filtering to).
+      flag: { hit: last30.length >= 5, summary: `${last30.length} roles posted in the last 30d` },
     };
   },
 };

@@ -52,8 +52,9 @@ export const adActivityProducer: SignalProducer = {
     const prior = dbGetDomainState(domain, "ads");
     const checkedAt = prior.get("_checked");
     if (checkedAt && Date.now() - new Date(checkedAt).getTime() < TTL_HOURS * 3600e3) {
-      const n = prior.get("active") ?? "?";
-      return { facts: { "Meta ads": `${n} active (checked <${TTL_HOURS}h ago)` }, signals: [] };
+      const n = Number(prior.get("active") ?? 0);
+      return { facts: { "Meta ads": `${n} active (checked <${TTL_HOURS}h ago)` }, signals: [],
+        flag: { hit: n > 0, summary: n > 0 ? `${n} active Meta ads` : "no active Meta ads" } };
     }
 
     let result: { count: number | null; note: string };
@@ -101,6 +102,7 @@ export const adActivityProducer: SignalProducer = {
       }
     }
     dbReplaceDomainState(domain, "ads", state);
-    return { facts, signals };
+    return { facts, signals,
+      flag: { hit: result.count > 0, summary: result.count > 0 ? `${result.count} active Meta ads (US)` : "no active Meta ads" } };
   },
 };

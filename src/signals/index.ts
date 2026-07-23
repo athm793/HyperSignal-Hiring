@@ -1,7 +1,7 @@
 // Signal-producer registry + the continuous-monitoring runner (Mode B).
 // Mode A (one-off checks on an uploaded list) lives in src/signalCheck.ts and uses the same registry.
 import { normalizeOrgDomain } from "../normalize.ts";
-import { dbInsertSignal } from "../db.ts";
+import { dbInsertSignal, dbSetDomainFlag } from "../db.ts";
 import { velocityProducer } from "./velocity.ts";
 import { dnsProducer } from "./dns.ts";
 import { atsSwitchProducer } from "./atsSwitch.ts";
@@ -50,7 +50,8 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
     for (const key of keys) {
       const producer = producerByKey(key)!;
       try {
-        const { signals } = await producer.check(domain, { company });
+        const { signals, flag } = await producer.check(domain, { company });
+        if (flag) dbSetDomainFlag(domain, key, flag.hit, flag.summary); // current-state flag for filtering
         for (const s of signals) {
           if (dbInsertSignal({
             dedupKey: s.dedupKey, domain, company: s.company ?? null, type: s.type, title: s.title,

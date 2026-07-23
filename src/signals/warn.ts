@@ -162,6 +162,7 @@ export const warnProducer: SignalProducer = {
         temporary: h.isTemporary, state: h.state, city: h.city, noticeDate: h.date, effectiveDate: h.effective || null, source: h.source,
       },
     }));
-    return { facts, signals };
+    return { facts, signals,
+      flag: { hit: hits.length > 0, summary: hits.length ? `WARN: ${summarize(hits[0]!)} (${hits[0]!.state}, ${hits[0]!.date})` : "No recent WARN notices" } };
   },
 };

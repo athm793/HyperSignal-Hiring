@@ -41,6 +41,10 @@ export const atsSwitchProducer: SignalProducer = {
     // baseline (first probe, or previously-empty) so a genuine later adoption still diffs.
     if (haveNow) dbReplaceDomainState(domain, "ats", state);
     else if (!priorVendors.length) dbReplaceDomainState(domain, "ats", { none: "1" });
-    return { facts, signals };
+    // Flag mirrors the persist logic: a definite vendor set → hit; a definite empty baseline → no hit;
+    // an ambiguous empty probe over a known vendor (freeze/outage) → no flag (leave the prior flag).
+    const flag = haveNow ? { hit: true, summary: `Uses ${Object.keys(state).join(", ")}` }
+      : !priorVendors.length ? { hit: false, summary: "No ATS detected" } : undefined;
+    return { facts, signals, flag };
   },
 };

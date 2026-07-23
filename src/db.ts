@@ -810,6 +810,33 @@ export function dbReplaceDomainState(domain: string, producer: string, entries: 
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
+// ---- domain_flags: current-state "does this company show signal X right now?" for filtering + lookup.
+// Unlike the diff-based `signals` feed (baseline-suppressed), a flag captures PRESENT state (running
+// ads / raised / uses Ashby). Written whenever a producer definitively determines its state; a producer
+// that couldn't determine (no name, unreachable) passes no flag, leaving the prior one untouched.
+const upsertDomainFlag = db.prepare(`
+  INSERT INTO domain_flags (domain, producer, hit, summary, checked_at)
+  VALUES (?, ?, ?, ?, datetime('now'))
+  ON CONFLICT(domain, producer) DO UPDATE SET hit = excluded.hit, summary = excluded.summary, checked_at = excluded.checked_at
+`);
+export function dbSetDomainFlag(domain: string, producer: string, hit: boolean, summary?: string | null): void {
+  upsertDomainFlag.run(domain, producer, hit ? 1 : 0, summary ?? null);
+}
+export interface DomainFlagRow { producer: string; hit: number; summary: string | null; checkedAt: string }
+/** All current flags for one domain (for the per-company signal panel). */
+export function dbGetDomainFlags(domain: string): DomainFlagRow[] {
+  return db.prepare("SELECT producer, hit, summary, checked_at AS checkedAt FROM domain_flags WHERE domain = ? ORDER BY producer").all(domain) as unknown as DomainFlagRow[];
+}
+/** SQL fragment (+ params) matching jobs whose domain is currently flagged for ANY of `producers`.
+ * Empty list → null (no constraint). Used as an EXISTS clause in the job/match queries. */
+export function domainFlagExists(producers: string[], jobAlias = "j"): { clause: string; params: string[] } | null {
+  const ps = producers.filter(Boolean);
+  if (!ps.length) return null;
+  return {
+    clause: `EXISTS (SELECT 1 FROM domain_flags df WHERE df.domain = ${jobAlias}.domain AND df.hit = 1 AND df.producer IN (${ps.map(() => "?").join(",")}))`,
+    params: ps,
+  };
+}
 // ---- Signal checks: saved multi-signal runs over an uploaded domain list ----
 export function dbCreateSignalCheck(id: string, name: string, params: unknown, total: number): void {
   db.prepare("INSERT INTO signal_checks (id, name, params, total) VALUES (?, ?, ?, ?)").run(id, name, JSON.stringify(params), total);

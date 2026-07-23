@@ -105,6 +105,11 @@ export const appPresenceProducer: SignalProducer = {
     if (measured.ios) state["_ck:ios"] = "1";
     if (measured.android) state["_ck:android"] = "1";
     if (Object.keys(state).length) dbReplaceDomainState(domain, "apps", state);
-    return { facts, signals };
+    // Flag only when we definitively measured at least one platform this scan (else leave the prior).
+    const flag = (measured.ios || measured.android)
+      ? (() => { const p = [state["ios"] ? "iOS" : "", state["android"] ? "Android" : ""].filter(Boolean);
+                 return { hit: p.length > 0, summary: p.length ? `Has ${p.join(" + ")} app` : "No mobile app found" }; })()
+      : undefined;
+    return { facts, signals, flag };
   },
 };

@@ -18,9 +18,16 @@ export interface SignalDraft {
   observedAt?: string | null; // ISO — when the underlying event happened, best-known
 }
 
+/** Current-state flag for the job-finder filters + per-company panel: "does this company show this
+ * producer's signal RIGHT NOW?" (e.g. running ads, raised recently, uses an ATS). Distinct from the
+ * diff `signals`. Omit it (undefined) when the producer couldn't determine state (no name / unreachable)
+ * so a transient failure never clears a known flag. */
+export interface DomainFlag { hit: boolean; summary?: string | null }
+
 export interface ProducerResult {
   facts: Record<string, string>; // current state for the check grid ("Open roles" → "12")
   signals: SignalDraft[];
+  flag?: DomainFlag;             // present-state hit for filtering (undefined = not determined this scan)
 }
 
 export interface ProducerCtx {

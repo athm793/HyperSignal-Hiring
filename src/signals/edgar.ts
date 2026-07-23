@@ -91,6 +91,7 @@ export const edgarProducer: SignalProducer = {
       }
     }
     dbReplaceDomainState(domain, "edgar", state);
-    return { facts, signals };
+    return { facts, signals,
+      flag: { hit: recent.length > 0, summary: recent.length ? `Recent SEC filing: ${recent[0]!.form} ${recent[0]!.date}` : "No recent SEC filings of interest" } };
   },
 };

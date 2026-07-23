@@ -6,7 +6,7 @@
 // cooperative stop. Producers are individually fail-soft — one failing never sinks the run.
 import { Semaphore } from "./sources/browser.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { dbInsertSignal } from "./db.ts";
+import { dbInsertSignal, dbSetDomainFlag } from "./db.ts";
 import { producerByKey } from "./signals/index.ts";
 import { resolveCompanyName } from "./signals/company.ts";
 import type { SignalProducer } from "./signals/types.ts";
@@ -59,8 +59,10 @@ export async function runSignalCheck(
     for (const producer of producers) {
       if (control?.stopped) break;
       try {
-        const { facts, signals } = await producer.check(domain, { stop: () => !!control?.stopped, company });
+        const { facts, signals, flag } = await producer.check(domain, { stop: () => !!control?.stopped, company });
         r.facts[producer.key] = facts;
+        if (flag) dbSetDomainFlag(domain, producer.key, flag.hit, flag.summary); // populate the current-state filter flag
+
         for (const s of signals) {
           if (dbInsertSignal({
             dedupKey: `${opts.checkId}:${s.dedupKey}`, // scoped per check: each check re-reports its own findings
