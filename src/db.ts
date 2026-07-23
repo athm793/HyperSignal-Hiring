@@ -747,8 +747,12 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   if (f.domain) { w.push("domain = ?"); p.push(f.domain); }
   if (f.types?.length) { w.push(`type IN (${f.types.map(() => "?").join(",")})`); p.push(...f.types); }
   if (f.q) { w.push("(company LIKE ? OR domain LIKE ? OR title LIKE ?)"); const like = `%${f.q}%`; p.push(like, like, like); }
-  if (f.since) { w.push(`${SIGNAL_EVENT_DATE} >= ?`); p.push(f.since); }
-  if (f.until) { w.push(`${SIGNAL_EVENT_DATE} <= ?`); p.push(f.until); }
+  // Compare on the DATE (not the raw timestamp): the event date is a mix of date-only strings
+  // (observed_at from filings) and full timestamps (created_at fallback, "YYYY-MM-DD HH:MM:SS"), so a
+  // raw `<= until` wrongly drops same-day-as-until rows that carry a time component. date() normalizes
+  // both sides so an inclusive day range means what a user expects ("through <until>").
+  if (f.since) { w.push(`date(${SIGNAL_EVENT_DATE}) >= date(?)`); p.push(f.since); }
+  if (f.until) { w.push(`date(${SIGNAL_EVENT_DATE}) <= date(?)`); p.push(f.until); }
   const clause = w.length ? `WHERE ${w.join(" AND ")}` : "";
   const order = (f.since || f.until) ? `${SIGNAL_EVENT_DATE} DESC, id DESC` : "created_at DESC, id DESC";
   const total = (db.prepare(`SELECT COUNT(*) c FROM signals ${clause}`).get(...p) as { c: number }).c;
