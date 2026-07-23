@@ -1,0 +1,141 @@
+// DNS / MX / SPF tool detection — the most reliable signal in the set: plain DNS queries, no HTTP,
+// no scraping, nothing to block. What it reveals per domain:
+//   • MX records → who runs their email (Google / Microsoft / Zoho / …). A change = provider switch.
+//   • SPF `include:` entries → which sending/marketing/CRM tools the domain AUTHORIZES to send as
+//     them (Klaviyo, HubSpot, Outreach, Mailgun, …). An added include = they just bought that tool.
+//   • DMARC record → email-security maturity.
+// Facts = current provider + tool list; diffs vs domain_state → dns-mx-changed / dns-tool-added /
+// dns-tool-removed. First scan is baseline-only. A transient DNS failure never touches stored state
+// (so an outage can't fake "tool removed" signals).
+import { resolveMx, resolveTxt } from "node:dns/promises";
+import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
+
+// MX host → provider label (match on the host's tail).
+const MX_PROVIDERS: Array<[string, string]> = [
+  ["google.com", "google"], ["googlemail.com", "google"],
+  ["outlook.com", "microsoft"], ["office365.us", "microsoft"], ["protection.outlook", "microsoft"],
+  ["zoho.com", "zoho"], ["zohomail", "zoho"],
+  ["protonmail", "proton"], ["pphosted.com", "proofpoint"], ["mimecast", "mimecast"],
+  ["barracuda", "barracuda"], ["yahoodns", "yahoo"], ["fastmail", "fastmail"],
+  ["mailgun.org", "mailgun"], ["messagingengine", "fastmail"], ["icloud.com", "apple"],
+  ["secureserver.net", "godaddy"], ["mail.ovh", "ovh"], ["yandex", "yandex"],
+];
+// SPF include host → tool name (substring match). GTM-relevant senders first.
+const SPF_TOOLS: Array<[string, string]> = [
+  ["klaviyo", "Klaviyo"], ["hubspot", "HubSpot"], ["mailgun", "Mailgun"], ["sendgrid", "SendGrid"],
+  ["salesforce", "Salesforce"], ["pardot", "Pardot"], ["exacttarget", "Salesforce Marketing Cloud"],
+  ["outreach.io", "Outreach"], ["salesloft", "Salesloft"], ["apollo.io", "Apollo"],
+  ["mailchimp", "Mailchimp"], ["mcsv.net", "Mailchimp"], ["mandrillapp", "Mailchimp Transactional"],
+  ["zendesk", "Zendesk"], ["intercom", "Intercom"], ["freshdesk", "Freshdesk"], ["freshemail", "Freshworks"],
+  ["amazonses", "Amazon SES"], ["sparkpost", "SparkPost"], ["postmark", "Postmark"], ["mtasv.net", "Postmark"],
+  ["sendinblue", "Brevo"], ["brevo", "Brevo"], ["constantcontact", "Constant Contact"],
+  ["marketo", "Marketo"], ["mktomail", "Marketo"], ["braze", "Braze"], ["customer.io", "Customer.io"],
+  ["mixmax", "Mixmax"], ["lemlist", "lemlist"], ["instantly", "Instantly"], ["smartlead", "Smartlead"],
+  ["hs-send", "HubSpot"], ["dripemail", "Drip"], ["activecampaign", "ActiveCampaign"],
+  ["monday.com", "monday.com"], ["atlassian", "Atlassian"], ["stripe.com", "Stripe"],
+  ["qualtrics", "Qualtrics"], ["surveymonkey", "SurveyMonkey"], ["greenhouse.io", "Greenhouse"],
+  ["lever.co", "Lever"], ["ashbyhq", "Ashby"], ["gusto.com", "Gusto"], ["rippling", "Rippling"],
+  ["docusign", "DocuSign"], ["pandadoc", "PandaDoc"], ["netsuite", "NetSuite"],
+];
+const mxProvider = (host: string): string => {
+  const h = host.toLowerCase();
+  for (const [pat, label] of MX_PROVIDERS) if (h.includes(pat)) return label;
+  const parts = h.replace(/\.$/, "").split(".");
+  return "other:" + parts.slice(-2).join(".");
+};
+const spfTool = (include: string): string | null => {
+  const h = include.toLowerCase();
+  for (const [pat, label] of SPF_TOOLS) if (h.includes(pat)) return label;
+  return null;
+};
+
+export const dnsProducer: SignalProducer = {
+  key: "dns",
+  label: "DNS / email tools",
+  description: "MX + SPF records reveal the email provider and authorized sending tools (Klaviyo, Outreach, HubSpot…). Pure DNS, most reliable.",
+  async check(domain): Promise<ProducerResult> {
+    const facts: Record<string, string> = {};
+    const state: Record<string, string> = {};
+    let resolvedAnything = false;
+
+    // MX → provider
+    try {
+      const mx = await resolveMx(domain);
+      if (mx.length) {
+        resolvedAnything = true;
+        const primary = mx.sort((a, b) => a.priority - b.priority)[0]!.exchange;
+        const provider = mxProvider(primary);
+        facts["Email provider"] = provider;
+        state["mx"] = provider;
+      }
+    } catch { /* no MX / NXDOMAIN — fall through */ }
+
+    // TXT → SPF includes → tools; also raw include hosts for state (so unknown tools still diff)
+    try {
+      const txt = (await resolveTxt(domain)).map((parts) => parts.join(""));
+      const spf = txt.find((t) => t.toLowerCase().startsWith("v=spf1"));
+      if (spf) {
+        resolvedAnything = true;
+        const includes = [...spf.matchAll(/include:([^\s]+)/gi)].map((m) => m[1]!.toLowerCase());
+        const tools = new Set<string>();
+        for (const inc of includes) {
+          const tool = spfTool(inc);
+          state[`spf:${tool ?? inc}`] = "1";
+          if (tool) tools.add(tool);
+        }
+        if (tools.size) facts["SPF tools"] = [...tools].join(", ");
+        facts["SPF includes"] = String(includes.length);
+      }
+    } catch { /* no TXT */ }
+
+    // DMARC policy
+    try {
+      const dmarc = (await resolveTxt(`_dmarc.${domain}`)).map((p) => p.join("")).find((t) => t.toLowerCase().startsWith("v=dmarc1"));
+      if (dmarc) {
+        const p = /p=([a-z]+)/i.exec(dmarc)?.[1] ?? "present";
+        facts["DMARC"] = p;
+        state["dmarc"] = p;
+      }
+    } catch { /* none */ }
+
+    if (!resolvedAnything && !Object.keys(state).length) {
+      // Total DNS failure (or a parked/no-mail domain): report, and DON'T touch stored state —
+      // a transient resolver hiccup must never fabricate "tool removed" diffs.
+      return { facts: Object.keys(facts).length ? facts : { DNS: "no MX/SPF records found" }, signals: [] };
+    }
+
+    const prior = dbGetDomainState(domain, "dns");
+    const signals: SignalDraft[] = [];
+    if (prior.size > 0) { // not the baseline scan → diff
+      const day = new Date().toISOString().slice(0, 10);
+      if (state["mx"] && prior.get("mx") && prior.get("mx") !== state["mx"]) {
+        signals.push({
+          dedupKey: `dns-mx-changed:${domain}:${state["mx"]}:${day}`, type: "dns-mx-changed",
+          title: `Email provider switched: ${prior.get("mx")} → ${state["mx"]}`,
+          detail: { from: prior.get("mx"), to: state["mx"] },
+        });
+      }
+      for (const key of Object.keys(state)) {
+        if (key.startsWith("spf:") && !prior.has(key)) {
+          const tool = key.slice(4);
+          signals.push({
+            dedupKey: `dns-tool-added:${domain}:${tool}`, type: "dns-tool-added",
+            title: `New sending tool authorized: ${tool}`, detail: { tool, source: "SPF include" },
+          });
+        }
+      }
+      for (const key of prior.keys()) {
+        if (key.startsWith("spf:") && !(key in state)) {
+          const tool = key.slice(4);
+          signals.push({
+            dedupKey: `dns-tool-removed:${domain}:${tool}:${new Date().toISOString().slice(0, 7)}`, type: "dns-tool-removed",
+            title: `Sending tool removed: ${tool} — possible churn`, detail: { tool, source: "SPF include" },
+          });
+        }
+      }
+    }
+    dbReplaceDomainState(domain, "dns", state);
+    return { facts, signals };
+  },
+};

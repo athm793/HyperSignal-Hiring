@@ -507,6 +507,10 @@ const SIGNAL_TYPES = [
   ["velocity-spike", "Hiring spike"],
   ["velocity-location", "New hiring location"],
   ["velocity-repost", "Chronic repost"],
+  ["dns-mx-changed", "Email provider switched"],
+  ["dns-tool-added", "Sending tool added"],
+  ["dns-tool-removed", "Sending tool removed"],
+  ["ats-switched", "ATS switched"],
 ];
 const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
 const sigFamily = (type) => String(type).split("-")[0];

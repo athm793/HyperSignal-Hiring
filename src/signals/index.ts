@@ -3,12 +3,16 @@
 import { normalizeOrgDomain } from "../normalize.ts";
 import { dbInsertSignal } from "../db.ts";
 import { velocityProducer } from "./velocity.ts";
+import { dnsProducer } from "./dns.ts";
+import { atsSwitchProducer } from "./atsSwitch.ts";
 import type { SignalProducer } from "./types.ts";
 import type { ClientConfig } from "../types.ts";
 
 /** Every available producer, in UI display order. Keys are stored in client configs — never rename. */
 export const SIGNAL_PRODUCERS: SignalProducer[] = [
   velocityProducer,
+  dnsProducer,
+  atsSwitchProducer,
 ];
 
 export const producerByKey = (key: string): SignalProducer | undefined => SIGNAL_PRODUCERS.find((p) => p.key === key);
