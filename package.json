@@ -14,7 +14,8 @@
     "probe:cl": "node probe-craigslist.mjs",
     "probe:browser": "tsx src/probeBrowser.ts",
     "cycle": "tsx src/cli.ts cycle",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "merge:webappanalyzer": "tsx scripts/merge-webappanalyzer.mts"
   },
   "dependencies": {
     "cheerio": "^1.0.0",

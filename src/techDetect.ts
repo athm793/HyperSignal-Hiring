@@ -100,17 +100,25 @@ export function tagJobTech(jobId: string, text: string): number {
   return ids.size;
 }
 
-/** One-time (or post-import) backfill: detect technologies for every stored job. Transactional. */
+/** One-time (or post-import) backfill: detect technologies for every stored job. Transactional.
+ *  Reads in rowid-ordered BATCHES so memory stays bounded even at hundreds of thousands of jobs with
+ *  long descriptions (loading all rows at once would OOM a large DB). */
 export function backfillTech(): number {
   if (!ready) return 0;
-  const rows = db.prepare("SELECT id, title, description FROM raw_jobs").all() as Array<{ id: string; title: string; description: string | null }>;
-  let tagged = 0;
+  const total = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
+  const page = db.prepare("SELECT rowid AS rid, id, title, description FROM raw_jobs WHERE rowid > ? ORDER BY rowid LIMIT ?");
+  const BATCH = 5000;
+  let tagged = 0, seen = 0, cursor = 0;
   db.exec("BEGIN");
   try {
     db.exec("DELETE FROM job_technologies");
-    for (const r of rows) { const n = tagJobTech(r.id, `${r.title} ${r.description ?? ""}`); if (n) tagged++; }
+    for (;;) {
+      const rows = page.all(cursor, BATCH) as Array<{ rid: number; id: string; title: string; description: string | null }>;
+      if (!rows.length) break;
+      for (const r of rows) { const n = tagJobTech(r.id, `${r.title} ${r.description ?? ""}`); if (n) tagged++; cursor = r.rid; seen++; }
+    }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
-  console.log(`[tech] backfill tagged ${tagged}/${rows.length} job(s)`);
+  console.log(`[tech] backfill tagged ${tagged}/${seen} job(s)${seen !== total ? ` (of ${total})` : ""}`);
   return tagged;
 }
