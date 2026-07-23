@@ -503,8 +503,7 @@ function loadTechnologiesView() {
 
 // ---- Signals view: the non-hiring sales-signal feed (velocity, tech changes, …) ----
 const SIGNAL_TYPES = [
-  ["velocity-first-hire", "First hire in a function"],
-  ["velocity-spike", "Hiring spike"],
+  ["velocity-spike", "Hiring accelerating"],
   ["velocity-location", "New hiring location"],
   ["velocity-repost", "Chronic repost"],
   ["dns-mx-changed", "Email provider switched"],
@@ -530,9 +529,46 @@ const SIGNAL_TYPES = [
   ["ads-started", "Started Meta ads"],
   ["ads-stopped", "Stopped Meta ads"],
 ];
+// Plain-English explanation per signal type — shown in the detail drawer + as the feed pill's tooltip,
+// so nobody has to know what "Form D" or "8-K" means.
+const SIGNAL_EXPLAIN = {
+  "velocity-spike": "They posted far more roles in the last 30 days than the month before — a hiring surge (often growth or new funding). Only fires once we've tracked them 60+ days, against a real non-zero prior month.",
+  "velocity-location": "A job location we hadn't seen for this company appeared recently — a possible new office or market.",
+  "velocity-repost": "The same role has been posted several times — they're likely struggling to fill it (a staffing/recruiting opening).",
+  "dns-mx-changed": "Their email provider (from DNS MX records) changed — an IT/email migration.",
+  "dns-tool-added": "A new sending tool is now authorized to send email as them (from their SPF record) — e.g. they just started using Klaviyo or Outreach.",
+  "dns-tool-removed": "A sending tool they used to authorize is gone from their SPF record — possible churn away from that vendor.",
+  "ats-switched": "Their applicant-tracking system changed (e.g. Lever → Ashby) — they're re-tooling how they hire.",
+  "tech-added": "A technology now appears on their website that wasn't there last scan — a new tool rollout.",
+  "tech-removed": "A technology we detected before is gone from their site — a possible switch or churn.",
+  "subdomain-new": "A new subdomain appeared in public certificate logs (e.g. app./shop./docs.) — a new product or surface.",
+  "funding-form-d": "Form D is the SEC filing companies submit when they raise private capital (a funding round) — even when there's no press release.",
+  "filing-8k": "An 8-K is the SEC filing for a major corporate event (acquisition, executive change, big news) — worth a look.",
+  "filing-s1": "An S-1 is the SEC registration a company files to go public (IPO prep).",
+  "app-published": "They now ship a mobile app we didn't see before — a new channel/investment.",
+  "app-stale": "Their mobile app hasn't been updated in a long time — a possibly deprioritized product.",
+  "news-leadership": "A news headline suggests a leadership change (new exec, departure) — a new decision-maker.",
+  "news-funding": "A news headline suggests they raised money.",
+  "news-layoffs": "A news headline suggests layoffs or restructuring.",
+  "news-expansion": "A news headline suggests expansion (new office, market, facility).",
+  "news-partnership": "A news headline suggests a new partnership or integration.",
+  "news-launch": "A news headline suggests a product launch.",
+  "warn-layoff": "A state government WARN filing — the advance layoff notice large employers must file before cutting jobs.",
+  "ph-launch": "They launched a product on Product Hunt — growth/launch mode.",
+  "ads-started": "They now have active ads in Meta's public Ad Library — a fresh marketing push.",
+  "ads-stopped": "They no longer have active Meta ads — a paused/ended campaign.",
+};
+// Short glossary for jargon that shows up inside EDGAR facts.
+const SIGNAL_GLOSSARY = {
+  CIK: "CIK = Central Index Key, the SEC's unique ID number for a company.",
+  "Form D": "Form D = the filing for a private capital raise (a funding round).",
+  "8-K": "8-K = a filing for a major corporate event (acquisition, exec change, etc.).",
+  "S-1": "S-1 = the registration a company files to go public (IPO).",
+};
 const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
 const sigFamily = (type) => String(type).split("-")[0];
 const sigLabel = (type) => (SIGNAL_TYPES.find(([v]) => v === type) || [null, type])[1];
+const sigExplain = (type) => SIGNAL_EXPLAIN[type] || "";
 let sigWired = false, sigRowsById = {};
 const sigParseDetail = (s) => { try { return s.detail ? (typeof s.detail === "string" ? JSON.parse(s.detail) : s.detail) : null; } catch { return null; } };
 
@@ -573,7 +609,7 @@ async function loadSignals() {
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
       <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<span class="dom">${esc(s.domain)}</span>` : ""}</td>
-      <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" title="${esc(s.type)}">${esc(sigLabel(s.type))}</span></td>
+      <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" title="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${esc(s.title)}</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
       <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : (s.checkId ? '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">check</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" title="Dismiss this signal">${icon('x')}</button></td>
@@ -603,12 +639,18 @@ function openSignalDrawer(s) {
         .map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${esc(String(v))}</span></div>`).join("")
     : "";
   const when = fmtTime(s.observedAt || s.createdAt);
+  const explain = sigExplain(s.type);
+  // Show a jargon glossary only for the terms actually present in this signal (EDGAR codes etc.).
+  const hay = (s.title + " " + JSON.stringify(detail || "")).toLowerCase();
+  const glossary = Object.entries(SIGNAL_GLOSSARY).filter(([term]) => hay.includes(term.toLowerCase())).map(([, def]) => def);
   $("sigDBody").innerHTML = `
     <div class="jd-head">
       <span class="sig-pill sig-${esc(sigFamily(s.type))}">${esc(sigLabel(s.type))}</span>
       <div class="sig-drawer-title">${esc(s.title)}</div>
       <div class="jd-co">${s.company ? esc(s.company) : ""}${s.domain ? ` · <a href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</div>
     </div>
+    ${explain ? `<div class="sig-explain">${esc(explain)}</div>` : ""}
+    ${glossary.length ? `<div class="sig-gloss">${glossary.map((g) => esc(g)).join("<br>")}</div>` : ""}
     ${factRows ? `<div class="jd-sec">Details</div><div class="jd-facts">${factRows}</div>` : ""}
     <div class="jd-sec">Attribution</div>
     <div class="jd-facts">

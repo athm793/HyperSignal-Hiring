@@ -1,33 +1,103 @@
-// WARN layoff notices — US states publish advance layoff filings as public records. There is no
-// free federal aggregate, so this ships with a per-state source framework, starting with the states
-// whose listings are cleanly parseable HTML tables (NY today; add states by appending a source).
-// The listing is fetched ONCE per process-half-day and shared across every domain in a run.
-// A name-match against a watched company → warn-layoff (velocity-style: the listing IS recent
-// events, so no baseline suppression — dedup_key alone prevents refires). The matched listing
-// name is always in the signal so a fuzzy-name false positive is visible, never silent.
+// WARN layoff notices — the advance layoff filings large US employers must file with their state.
+//
+// PRIMARY SOURCE: Big Local News' consolidated `integrated.csv` (free, no key) — a normalized
+// aggregate of ~43 states + DC (~88k notices, refreshed every day or two) with the fields we need:
+// company, # jobs affected, closure-vs-layoff type, temporary flag, notice + effective dates, city,
+// state, and a stable hash_id for dedup. One fetch replaces ~40 brittle per-state parsers.
+// SUPPLEMENT: a live scrape of NY's page, because NY lags ~7 weeks in the aggregate (NY rows carry
+// less detail — company + date only). Both are cached ~12h and shared across every domain in a run.
+//
+// The "what it's about" summary is built from jobs + closure/temporary flags (the aggregate has no
+// free-text reason field). Recent notices only (or future-dated — WARN is advance notice); the
+// matched listing name is always shown so a fuzzy name match is visible, never silent.
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
-const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
+const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)";
 const CACHE_MS = 12 * 3600e3;
+const RECENT_DAYS = 200;                 // ignore notices older than this (WARN effective dates are often future)
+const AGG_URL = "https://raw.githubusercontent.com/biglocalnews/warn-github-flow/transformer/data/warn-transformer/processed/integrated.csv";
+const NY_URL = "https://dol.ny.gov/warn-notices";
 
-export interface WarnRow { company: string; region: string; datePosted: string; state: string }
-interface WarnSource { state: string; url: string; parse(html: string): WarnRow[] }
+export interface WarnRow {
+  id: string; company: string; state: string; city: string;
+  jobs: number | null; isClosure: boolean; isTemporary: boolean;
+  date: string;        // notice date, else effective date
+  effective: string;   // effective date (may be future)
+  source: "aggregate" | "NY";
+}
 
-const SOURCES: WarnSource[] = [
-  {
-    state: "NY",
-    url: "https://dol.ny.gov/warn-notices",
-    // Clean 4-column table: Company Name | Region | Date Posted | Notice Dated
-    parse(html) {
-      const rows: WarnRow[] = [];
-      for (const tr of html.matchAll(/<tr[\s\S]*?<\/tr>/gi)) {
-        const cells = [...tr[0].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]!.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
-        if (cells.length >= 3 && cells[0]) rows.push({ company: cells[0]!, region: cells[1] ?? "", datePosted: cells[2] ?? "", state: "NY" });
-      }
-      return rows;
-    },
-  },
-];
+// ── RFC-4180 CSV parser (fields may be quoted, quotes doubled, commas/newlines inside quotes) ──
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], field = "", inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (inQ) {
+      if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else inQ = false; }
+      else field += c;
+    } else if (c === '"') inQ = true;
+    else if (c === ",") { row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field); field = "";
+      if (row.length > 1 || row[0] !== "") rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  if (field !== "" || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+const truthy = (s: string) => /^(true|1|yes)$/i.test(s.trim());
+const squash = (s: string) => s.toLowerCase().replace(/\b(inc|llc|llp|ltd|corp|co|company|the|dba|d\/b\/a)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+
+async function fetchAggregate(): Promise<WarnRow[]> {
+  const res = await fetch(AGG_URL, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw new Error(`aggregate HTTP ${res.status}`);
+  const rows = parseCsv(await res.text());
+  const header = rows[0] ?? [];
+  const col = (name: string): number => header.indexOf(name);
+  const ci = col("hash_id"), cn = col("notice_date"), ce = col("effective_date"), cp = col("postal_code"),
+    cc = col("company"), cl = col("location"), cj = col("jobs"), ccl = col("is_closure"),
+    ct = col("is_temporary"), cs = col("is_superseded");
+  const at = (row: string[], i: number) => (i >= 0 ? (row[i] ?? "") : "").trim();
+  const now = Date.now();
+  const out: WarnRow[] = [];
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r]!;
+    if (cs >= 0 && truthy(at(row, cs))) continue; // skip superseded/amended duplicates
+    const company = at(row, cc); if (!company) continue;
+    const notice = at(row, cn), effective = at(row, ce);
+    const date = notice || effective; if (!date) continue;
+    const t = new Date(date).getTime();
+    if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue; // too old (future dates pass)
+    const jobs = Number(at(row, cj));
+    out.push({
+      id: at(row, ci).slice(0, 24) || `${squash(company)}:${date}`,
+      company, state: at(row, cp), city: at(row, cl),
+      jobs: isFinite(jobs) && jobs > 0 ? jobs : null,
+      isClosure: truthy(at(row, ccl)), isTemporary: truthy(at(row, ct)),
+      date, effective, source: "aggregate",
+    });
+  }
+  return out;
+}
+
+async function fetchNY(): Promise<WarnRow[]> {
+  const res = await fetch(NY_URL, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(`NY HTTP ${res.status}`);
+  const html = await res.text();
+  const out: WarnRow[] = [];
+  const now = Date.now();
+  for (const tr of html.matchAll(/<tr[\s\S]*?<\/tr>/gi)) {
+    const cells = [...tr[0].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]!.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+    if (cells.length < 3 || !cells[0]) continue;
+    const date = cells[2] ?? "";
+    const t = new Date(date).getTime();
+    if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue;
+    out.push({ id: `ny:${squash(cells[0]!)}:${date}`, company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, effective: "", source: "NY" });
+  }
+  return out;
+}
 
 let cache: { at: number; rows: WarnRow[] } | null = null;
 let inflight: Promise<WarnRow[]> | null = null;
@@ -35,44 +105,57 @@ async function warnRows(): Promise<WarnRow[]> {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.rows;
   if (inflight) return inflight;
   inflight = (async () => {
-    const all: WarnRow[] = [];
-    for (const src of SOURCES) {
-      try {
-        const res = await fetch(src.url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(15000) });
-        if (res.ok) all.push(...src.parse(await res.text()));
-      } catch { /* one state down — keep the rest */ }
+    const [agg, ny] = await Promise.allSettled([fetchAggregate(), fetchNY()]);
+    const rows: WarnRow[] = [];
+    if (agg.status === "fulfilled") rows.push(...agg.value);
+    if (ny.status === "fulfilled") { // NY supplement: only add NY notices the aggregate doesn't already have
+      const seen = new Set(rows.filter((r) => r.state === "NY").map((r) => `${squash(r.company)}|${r.date}`));
+      for (const r of ny.value) if (!seen.has(`${squash(r.company)}|${r.date}`)) rows.push(r);
     }
-    if (all.length) cache = { at: Date.now(), rows: all }; // an all-fail never caches emptiness
+    if (rows.length) cache = { at: Date.now(), rows }; // an all-fail never caches emptiness
     inflight = null;
-    return all;
+    return rows;
   })();
   return inflight;
 }
 
-const squash = (s: string) => s.toLowerCase().replace(/\b(inc|llc|llp|ltd|corp|co|dba|d\/b\/a)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+/** Plain-English "what it's about" from the structured flags. */
+function summarize(r: WarnRow): string {
+  const kind = r.isClosure ? "Facility closure" : "Layoff";
+  const n = r.jobs != null ? `${r.jobs} job${r.jobs === 1 ? "" : "s"}` : "count not disclosed";
+  const temp = r.isTemporary ? " (temporary)" : "";
+  return `${kind} — ${n}${temp}`;
+}
 
 export const warnProducer: SignalProducer = {
   key: "warn",
   label: "WARN layoff notices",
-  description: "State-published advance layoff filings matched by company name (NY today; more states pluggable).",
+  description: "State-filed advance layoff notices (43 states + DC via Big Local News, plus a live NY feed), matched by company name with employee counts + closure/layoff type.",
   needsCompany: true,
   async check(_domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { WARN: "no company name resolved" }, signals: [] };
-    const rows = await warnRows();
-    if (!rows.length) return { facts: { WARN: "state lists unavailable — will retry next scan" }, signals: [] };
+    let rows: WarnRow[];
+    try { rows = await warnRows(); } catch { return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] }; }
+    if (!rows.length) return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] };
     const cq = squash(company);
-    if (cq.length < 3) return { facts: { WARN: "name too short to match safely" }, signals: [] };
-    const hits = rows.filter((r) => { const rn = squash(r.company); return rn.includes(cq) || cq.includes(rn); });
+    if (cq.length < 4) return { facts: { WARN: "name too short to match safely" }, signals: [] };
+    const hits = rows.filter((r) => { const rn = squash(r.company); return rn === cq || rn.includes(cq) || cq.includes(rn); })
+      .sort((a, b) => (a.date < b.date ? 1 : -1));
+
     const facts: Record<string, string> = {
-      [`WARN (${SOURCES.map((s) => s.state).join("/")})`]: hits.length
-        ? hits.slice(0, 2).map((h) => `${h.company} — ${h.datePosted} (${h.state})`).join(" · ")
-        : "no notices on the current lists",
+      WARN: hits.length
+        ? `${hits.length} notice${hits.length === 1 ? "" : "s"} — latest: ${summarize(hits[0]!)} (${hits[0]!.state}, ${hits[0]!.date})`
+        : "no notices on the current lists (43 states + DC)",
     };
     const signals: SignalDraft[] = hits.slice(0, 3).map((h) => ({
-      dedupKey: `warn-layoff:${_domain}:${h.state}:${squash(h.company)}:${h.datePosted}`, type: "warn-layoff",
-      title: `WARN layoff notice: ${h.company} (${h.state}, posted ${h.datePosted})`,
-      company, detail: { listedAs: h.company, region: h.region, state: h.state, datePosted: h.datePosted },
+      dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
+      title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${h.date})`,
+      company,
+      detail: {
+        listedAs: h.company, summary: summarize(h), jobsAffected: h.jobs, type: h.isClosure ? "closure" : "layoff",
+        temporary: h.isTemporary, state: h.state, city: h.city, noticeDate: h.date, effectiveDate: h.effective || null, source: h.source,
+      },
     }));
     return { facts, signals };
   },

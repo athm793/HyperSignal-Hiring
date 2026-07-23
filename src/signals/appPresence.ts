@@ -20,6 +20,7 @@ export const appPresenceProducer: SignalProducer = {
     if (!company) return { facts: { Apps: "no company name resolved" }, signals: [] };
     const facts: Record<string, string> = {};
     const state: Record<string, string> = {};
+    const measured = { ios: false, android: false }; // did we get a DEFINITIVE answer this scan?
     const q = norm(company);
 
     // iOS — iTunes Search API (match seller or app name against the company)
@@ -30,6 +31,7 @@ export const appPresenceProducer: SignalProducer = {
       if (res.ok) {
         const data = await res.json() as { results?: Array<{ trackId: number; trackName: string; sellerName: string; currentVersionReleaseDate?: string; trackViewUrl?: string }> };
         const hit = (data.results ?? []).find((r) => norm(r.sellerName).includes(q) || q.includes(norm(r.sellerName)) || norm(r.trackName).startsWith(q));
+        measured.ios = true; // res.ok + parsed → a definitive iOS answer (hit or genuinely none)
         if (hit) {
           const updated = hit.currentVersionReleaseDate ? hit.currentVersionReleaseDate.slice(0, 10) : null;
           facts["iOS app"] = hit.trackName + (updated ? ` (updated ${updated})` : "");
@@ -53,7 +55,8 @@ export const appPresenceProducer: SignalProducer = {
         // cards with the app/developer name in aria-label even in the no-JS payload. No labels at
         // all → the page shape changed → report nothing rather than guess.
         const labels = [...html.matchAll(/aria-label="([^"]{2,120})"/g)].map((m) => m[1]!.toLowerCase());
-        if (labels.length) {
+        if (labels.length) { // no labels at all = page shape changed → NOT a definitive answer
+          measured.android = true;
           const cq = company.toLowerCase();
           const hit = /\/store\/apps\/details\?id=/.test(html) && labels.some((l) => l.includes(cq));
           if (hit) { facts["Android app"] = "found on Google Play"; state["android"] = "1"; }
@@ -63,6 +66,11 @@ export const appPresenceProducer: SignalProducer = {
     } catch { /* Play is scrape-hostile at times — silence, iOS still stands */ }
 
     const prior = dbGetDomainState(domain, "apps");
+    // Carry a platform's PRIOR state forward when we couldn't measure it this scan — otherwise a failed
+    // lookup wipes the row and the next successful scan false-fires "app-published". Only a definitive
+    // measurement is allowed to change (or clear) a platform's stored state.
+    if (!measured.ios) for (const k of ["ios", "iosUpdated", "iosUrl"]) { const v = prior.get(k); if (v != null) state[k] = v; }
+    if (!measured.android) { const v = prior.get("android"); if (v != null) state["android"] = v; }
     const signals: SignalDraft[] = [];
     if (prior.size > 0) {
       for (const plat of ["ios", "android"] as const) {
@@ -86,6 +94,9 @@ export const appPresenceProducer: SignalProducer = {
         });
       }
     }
+    // Record a baseline marker whenever we got a definitive answer (even "no apps"), so a LATER
+    // publish can diff against a real "they had none" — without it, first-ever app = silent forever.
+    if (measured.ios || measured.android) state["_checked"] = new Date().toISOString().slice(0, 10);
     if (Object.keys(state).length) dbReplaceDomainState(domain, "apps", state);
     return { facts, signals };
   },

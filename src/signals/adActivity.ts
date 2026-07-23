@@ -64,25 +64,39 @@ export const adActivityProducer: SignalProducer = {
       return { facts: { "Meta ads": `unavailable (${result.note})` }, signals: [] };
     }
 
+    // The current active-ad count is a real measurement — that's the reliable value, shown as a fact.
     const facts: Record<string, string> = {
       "Meta ads": result.count > 0 ? `${result.count} active (US)` : "none active (US)",
     };
-    const state: Record<string, string> = { _checked: new Date().toISOString(), active: String(result.count) };
+
+    // Transition signals only fire on a CONFIRMED change of on/off state — never on a single reading.
+    // "off" only counts once we've seen 0 on two consecutive checks, so a flaky/partial "0 results"
+    // render (or the very first scan) can never masquerade as "they had none, now they started". We
+    // track the ESTABLISHED status and emit only when it genuinely flips.
+    const curStatus = result.count > 0 ? "on" : "off";
+    const priorStatus = prior.get("status");
+    const priorConfirm = Number(prior.get("confirm") ?? 0);
+    const priorEstablished = prior.get("established"); // "on" | "off" | undefined (not yet established)
+    const confirm = curStatus === priorStatus ? priorConfirm + 1 : 1;
+    const established = confirm >= 2 ? curStatus : (priorEstablished ?? "");
+    const state: Record<string, string> = {
+      _checked: new Date().toISOString(), active: String(result.count),
+      status: curStatus, confirm: String(confirm), established,
+    };
     const signals: SignalDraft[] = [];
-    const before = prior.has("active") ? Number(prior.get("active")) : null;
-    if (before != null) { // baseline exists → diff the on/off state (count wobble alone isn't a signal)
+    if (priorEstablished && established && established !== priorEstablished) {
       const month = new Date().toISOString().slice(0, 7);
-      if (before === 0 && result.count > 0) {
+      if (established === "on") {
         signals.push({
           dedupKey: `ads-started:${domain}:${month}`, type: "ads-started",
-          title: `Started running Meta ads (${result.count} active)`, company,
-          detail: { active: result.count, was: before },
+          title: `Now running Meta ads (${result.count} active) — none at the previous checks`, company,
+          detail: { active: result.count },
         });
-      } else if (before > 0 && result.count === 0) {
+      } else {
         signals.push({
           dedupKey: `ads-stopped:${domain}:${month}`, type: "ads-stopped",
-          title: `Stopped running Meta ads (was ${before})`, company,
-          detail: { active: 0, was: before },
+          title: `No active Meta ads — was running some at the previous checks`, company,
+          detail: { active: 0 },
         });
       }
     }
