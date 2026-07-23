@@ -4,6 +4,7 @@
 // Continuous watchlists polled hourly catch the window reliably; a one-off check only sees the
 // current window (stated in the facts, never implied otherwise). Velocity-style emission: a launch
 // IS a recent event — dedup_key (entry id) prevents refires, no baseline needed.
+import { companyNameMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
@@ -46,13 +47,14 @@ export const launchesProducer: SignalProducer = {
   description: "A watched company appearing in the Product Hunt feed = launch / growth mode. Tokenless public feed (current window only).",
   needsCompany: true,
   async check(domain, ctx): Promise<ProducerResult> {
-    const company = (ctx.company ?? "").trim().toLowerCase();
+    const company = (ctx.company ?? "").trim();
     const entries = await phEntries();
     if (!entries.length) return { facts: { "Product Hunt": "feed unavailable — will retry next scan" }, signals: [] };
-    const stem = domain.split(".")[0]!.toLowerCase();
+    const stem = domain.split(".")[0]!;
+    // Match on the exact domain (precise) OR the company/stem as a WHOLE WORD in the title — never a
+    // bare substring, so "Box" doesn't match "Dropbox launches…" and a 3-char name can't cross-hit.
     const hits = entries.filter((e) =>
-      (company.length >= 3 && e.title.toLowerCase().includes(company)) ||
-      e.text.includes(domain) || (stem.length >= 4 && e.title.toLowerCase().includes(stem)));
+      e.text.includes(domain) || companyNameMatches(company, e.title) || companyNameMatches(stem, e.title));
     const facts: Record<string, string> = {
       "Product Hunt": hits.length ? `launching now: ${hits[0]!.title.slice(0, 60)}` : "not in the current feed window",
     };

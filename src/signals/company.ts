@@ -22,6 +22,21 @@ function cleanTitle(t: string, domain: string): string {
   return s.length >= 2 && s.length <= 80 ? s : "";
 }
 
+/**
+ * Defensible company-name match against free text (news headlines, PH titles) or another entity name.
+ * The name must appear as a whole word/phrase — not a bare substring of a larger word — and be at
+ * least 4 chars. Boundaries are string-edge / whitespace / quotes / sentence punctuation, NOT hyphens,
+ * so it kills the classic false positives: "Box" in "Dropbox" (letter before → no boundary), "Ramp"
+ * in "on-ramp" (hyphen before → no boundary), and short domain-stem guesses hitting unrelated text.
+ * Deliberately conservative: a missed match is a quiet feed; a false match is a bogus sales signal.
+ */
+export function companyNameMatches(company: string, text: string): boolean {
+  const c = company.trim().toLowerCase();
+  if (c.length < 4) return false;
+  const esc = c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[\\s"'(\\[{])${esc}($|[\\s"'.,;:!?)\\]}])`, "i").test(text.toLowerCase());
+}
+
 export async function resolveCompanyName(domain: string): Promise<string> {
   const hit = cache.get(domain);
   if (hit) return hit;

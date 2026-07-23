@@ -4,6 +4,7 @@
 // "other" bucket stays in facts but never signals — headline noise isn't a sales trigger).
 import { createHash } from "node:crypto";
 import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import { companyNameMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
@@ -58,11 +59,11 @@ export const newsProducer: SignalProducer = {
       return { facts: { News: "feed unavailable — will retry next scan" }, signals: [] }; // state untouched
     }
     const now = Date.now();
-    const cq = company.toLowerCase();
-    // Window + relevance: the headline itself must mention the company (the query is loose-matched).
+    // Window + relevance: the headline must mention the company as a WHOLE WORD/PHRASE, not a bare
+    // substring — a short/stem name like "Box" or "Ramp" must not match "Dropbox" or "on-ramp".
     const recent = items.filter((i) => {
       const t = new Date(i.date).getTime();
-      return (!i.date || (isFinite(t) && now - t <= WINDOW_DAYS * 86400e3)) && i.title.toLowerCase().includes(cq);
+      return (!i.date || (isFinite(t) && now - t <= WINDOW_DAYS * 86400e3)) && companyNameMatches(company, i.title);
     });
     const classed = recent.map((i) => ({ ...i, type: classify(i.title) }));
     const interesting = classed.filter((i) => i.type !== "news-other");

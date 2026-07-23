@@ -10,6 +10,7 @@
 // The "what it's about" summary is built from jobs + closure/temporary flags (the aggregate has no
 // free-text reason field). Recent notices only (or future-dated — WARN is advance notice); the
 // matched listing name is always shown so a fuzzy name match is visible, never silent.
+import { companyNameMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)";
@@ -140,8 +141,12 @@ export const warnProducer: SignalProducer = {
     if (!rows.length) return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] };
     const cq = squash(company);
     if (cq.length < 4) return { facts: { WARN: "name too short to match safely" }, signals: [] };
-    const hits = rows.filter((r) => { const rn = squash(r.company); return rn === cq || rn.includes(cq) || cq.includes(rn); })
-      .sort((a, b) => (a.date < b.date ? 1 : -1));
+    // Match a filer either by exact squashed-name equality (handles punctuation/suffix noise) OR by a
+    // whole-word/phrase match on the original names — never a bare substring, so "meta" no longer
+    // hits "Metabolic Labs" and "apple" no longer hits "Applebee's".
+    const hits = rows.filter((r) => {
+      return squash(r.company) === cq || companyNameMatches(company, r.company) || companyNameMatches(r.company, company);
+    }).sort((a, b) => (a.date < b.date ? 1 : -1));
 
     const facts: Record<string, string> = {
       WARN: hits.length
