@@ -219,18 +219,22 @@ function filterParams() {
   return p;
 }
 
+let matchRowsById = {}; // current page's rows, for the detail drawer (rows already carry every facet)
 async function loadMatches() {
   const p = filterParams();
   p.set("limit", state.limit); p.set("offset", state.offset);
   const data = await (await fetch("/api/matches?" + p)).json();
   state.total = data.total;
+  matchRowsById = {};
+  for (const r of data.items) matchRowsById[r.id] = r;
   $("empty").style.display = data.items.length ? "none" : "block";
   $("rows").innerHTML = data.items.map((r, i) => `
-    <tr style="--i:${i}">
+    <tr class="job-row" data-jobid="${esc(r.id)}" style="--i:${i}">
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
       <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
       <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
       ${jdCell(r.description)}
+      <td class="col-salary" style="white-space:nowrap">${fmtSalary(r)}</td>
       <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
       <td>${r.state ? `<span class="chip state">${esc(r.state)}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
@@ -239,9 +243,68 @@ async function loadMatches() {
       <td class="reason">${esc(r.matchReason)}</td>
     </tr>`).join("");
   wireJdCells($("rows"));
+  wireJobRows($("rows"), (id) => openJobDrawer(matchRowsById[id]));
   renderPager();
   refreshOldSummary();
 }
+
+// Short salary band from the stored comp facets: "$110–150k", "$120k+", "€90k". — when absent.
+function fmtSalary(r) {
+  const lo = Number(r.compMin) || 0, hi = Number(r.compMax) || 0;
+  if (!lo && !hi) return '<span style="color:var(--faint)">—</span>';
+  const cur = ({ USD: "$", EUR: "€", GBP: "£", CAD: "$", AUD: "$", INR: "₹" })[r.currency] || (r.currency ? r.currency + " " : "$");
+  const k = (n) => n >= 1000 ? (n % 1000 === 0 ? (n / 1000) + "k" : (n / 1000).toFixed(0) + "k") : String(n);
+  const body = (lo && hi) ? `${k(lo)}–${k(hi)}` : (lo ? `${k(lo)}+` : `≤${k(hi)}`);
+  return `${cur}${body}`;
+}
+
+// Whole-row click opens the detail drawer; inner links/buttons opt out via stopPropagation.
+function wireJobRows(root, onOpen) {
+  if (!root) return;
+  root.querySelectorAll(".job-row").forEach((tr) => {
+    tr.onclick = (e) => {
+      if (e.target.closest("a, button, input, .jd-toggle")) return; // inner controls act on their own
+      const id = tr.getAttribute("data-jobid"); if (id) onOpen(id);
+    };
+  });
+}
+
+// ---- Job detail drawer: full description + rich facts + links (from a matched-row click) ----
+function openJobDrawer(r) {
+  if (!r) return;
+  $("jdTitle").textContent = r.title || "Job";
+  const facts = [];
+  const sal = fmtSalary(r); if (!sal.includes("—")) facts.push(["Salary", sal]);
+  if (r.yoe != null) facts.push(["Experience", `${r.yoe}+ yrs`]);
+  if (r.employees != null) facts.push(["Company size", `${Number(r.employees).toLocaleString()} employees`]);
+  if (r.seniority) facts.push(["Seniority", esc(r.seniority)]);
+  if (r.industry) facts.push(["Industry", esc(r.industry)]);
+  if (r.state) facts.push(["State", esc(r.state)]);
+  facts.push(["Remote", r.remote ? "Yes" : "No"]);
+  facts.push(["Status", r.status === "closed" ? "Closed" : "Open"]);
+  let tools = []; try { tools = Array.isArray(r.toolsJson) ? r.toolsJson : (r.toolsJson ? JSON.parse(r.toolsJson) : []); } catch { tools = []; }
+  const monitors = r.clients ? r.clients.split(",") : (r.client ? [r.client] : []);
+  const factsHtml = facts.map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${v}</span></div>`).join("");
+  $("jdBody").innerHTML = `
+    <div class="jd-head">
+      <div class="jd-co">${r.company ? esc(r.company) : ""}${r.domain ? ` · <a href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</div>
+      <div class="jd-loc">${esc(r.location || "")}</div>
+    </div>
+    ${monitors.length ? `<div class="jd-monitors">${monitors.map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</div>` : ""}
+    <div class="jd-facts">${factsHtml}</div>
+    ${tools.length ? `<div class="jd-sec">Tools & tech</div><div class="jd-tools">${tools.slice(0, 40).map(t => `<span class="chip tool">${esc(String(t))}</span>`).join("")}</div>` : ""}
+    <div class="jd-sec">Description</div>
+    <div class="jd-desc">${r.description ? esc(r.description) : '<span style="color:var(--faint)">No description captured for this posting.</span>'}</div>
+    <div class="jd-links">
+      <a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener">Open posting ↗</a>
+    </div>
+    <div class="jd-dates">
+      ${r.postedAt ? `Posted ${fmtAgo(r.postedAt)}` : ""}${r.matchedAt ? ` · Found ${fmtAgo(r.matchedAt)}` : ""}${r.lastSeenAt ? ` · Last seen ${fmtAgo(r.lastSeenAt)}` : ""}
+    </div>`;
+  $("jdBg").classList.add("open"); $("jobDrawer").classList.add("open");
+}
+const closeJobDrawer = () => { $("jdBg").classList.remove("open"); $("jobDrawer").classList.remove("open"); };
+$("jdCloseX").onclick = closeJobDrawer; $("jdBg").onclick = closeJobDrawer;
 
 // ---- Job-description column: an always-visible clamped preview that expands inline. ----
 // One shared cell renderer + post-render wiring, used by BOTH the matched-postings and jobs-database
@@ -1392,7 +1455,7 @@ async function loadAdmin() {
   const p = admFilterParams(); p.set("limit", adm.limit); p.set("offset", adm.offset);
   let d;
   try { d = await (await fetch("/api/admin/jobs?" + p)).json(); }
-  catch { $("admRows").innerHTML = `<tr><td colspan="10" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
+  catch { $("admRows").innerHTML = `<tr><td colspan="11" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
   adm.total = d.total;
   $("admEmpty").style.display = d.items.length ? "none" : "block";
   $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i)).join("");
@@ -1408,6 +1471,7 @@ function admRowHtml(r, i) {
     <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
     <td class="role">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
     ${jdCell(r.description)}
+    <td style="white-space:nowrap">${fmtSalary(r)}</td>
     <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
@@ -1554,10 +1618,16 @@ const QB_FIELDS = [
   { key: "location", label: "Location", type: "text" },
   { key: "seniority", label: "Seniority", type: "enum", options: () => HCO.seniorityLevels },
   { key: "status", label: "Status", type: "enum", options: () => ["open", "closed"] },
-  { key: "source", label: "Source", type: "enum", options: () => ["hiringcafe", "hcorg", "craigslist", "simplyhired"] },
+  { key: "source", label: "Source", type: "enum", options: () => ["hiringcafe", "hcorg", "ats:greenhouse", "ats:lever", "ats:ashby", "remoteok", "weworkremotely", "craigslist", "simplyhired"] },
   { key: "state", label: "State", type: "enum", options: () => qbStateOpts },
+  { key: "industry", label: "Industry", type: "text" },
   { key: "remote", label: "Remote", type: "bool" },
   { key: "posted", label: "Posted", type: "date" },
+  { key: "salaryMin", label: "Salary min ($/yr)", type: "number" },
+  { key: "salaryMax", label: "Salary max ($/yr)", type: "number" },
+  { key: "yoe", label: "Years of experience", type: "number" },
+  { key: "companySize", label: "Company size (employees)", type: "number" },
+  { key: "tools", label: "Tool / tech", type: "list" },
   { key: "monitor", label: "Matched by (monitor)", type: "monitor",
     options: () => [...CONFIGS.map((c) => c.name), ...AC_MONITORS.map((a) => a.id)], // checks use their stable "ac:<id>" value
     optLabel: (v) => monitorLabel(v) },
@@ -1568,6 +1638,8 @@ const QB_OPS = {
   enum: [["anyof", "is any of"], ["noneof", "is none of"], ["empty", "is empty"], ["nempty", "is not empty"]],
   bool: [["istrue", "is yes"], ["isfalse", "is no"]],
   date: [["withindays", "within last N days"], ["olderdays", "older than N days"]],
+  number: [["gte", "at least"], ["lte", "at most"], ["between", "between"], ["nempty", "has a value"], ["empty", "has no value"]],
+  list: [["has", "includes"], ["nhas", "does not include"], ["nempty", "has any"], ["empty", "has none"]],
   monitor: [["anyof", "is any of"], ["noneof", "is none of"]],
 };
 let qbStateOpts = []; // states present in scope (filled from /api/stats.byState)
@@ -1575,7 +1647,9 @@ function countConds(node) { return (!node || !Array.isArray(node.children)) ? 0 
 const advHasConds = (t) => countConds(t) > 0;
 const newGroup = () => ({ combinator: "AND", children: [] });
 const defaultOp = (type) => QB_OPS[type][0][0];
-const valKind = (op) => (op === "empty" || op === "nempty" || op === "istrue" || op === "isfalse") ? "none" : (op === "withindays" || op === "olderdays") ? "days" : "scalar";
+const valKind = (op) => (op === "empty" || op === "nempty" || op === "istrue" || op === "isfalse") ? "none"
+  : (op === "withindays" || op === "olderdays") ? "days"
+  : (op === "gte" || op === "lte") ? "num" : (op === "between") ? "range" : "scalar";
 
 let qbScope = null, qbTree = newGroup();
 function openBuilder(scope) {
@@ -1618,17 +1692,23 @@ function renderCond(cond, group) {
     if (f.key === "monitor" && qbScope === "checking") continue; // account-check hits carry no monitor — a silent no-op condition otherwise
     const o = document.createElement("option"); o.value = f.key; o.textContent = f.label; if (f.key === cond.field) o.selected = true; fsel.appendChild(o);
   }
-  fsel.onchange = () => { cond.field = fsel.value; const t = QB_FIELD(cond.field).type; cond.op = defaultOp(t); cond.value = (t === "enum" || t === "monitor") ? [] : ""; renderBuilder(); };
+  const initVal = (t, vk) => vk === "days" ? 7 : vk === "num" ? 0 : vk === "range" ? [0, 0] : (t === "enum" || t === "monitor") ? [] : "";
+  fsel.onchange = () => { cond.field = fsel.value; const t = QB_FIELD(cond.field).type; cond.op = defaultOp(t); cond.value = initVal(t, valKind(cond.op)); renderBuilder(); };
   row.appendChild(fsel);
   const osel = document.createElement("select"); osel.className = "qb-op";
   for (const [v, lbl] of QB_OPS[fd.type]) { const o = document.createElement("option"); o.value = v; o.textContent = lbl; if (v === cond.op) o.selected = true; osel.appendChild(o); }
-  osel.onchange = () => { const prev = valKind(cond.op); cond.op = osel.value; const now = valKind(cond.op); if (prev !== now) cond.value = now === "scalar" ? ((fd.type === "enum" || fd.type === "monitor") ? [] : "") : now === "days" ? 7 : undefined; renderBuilder(); };
+  osel.onchange = () => { const prev = valKind(cond.op); cond.op = osel.value; const now = valKind(cond.op); if (prev !== now) cond.value = now === "none" ? undefined : initVal(fd.type, now); renderBuilder(); };
   row.appendChild(osel);
   const vk = valKind(cond.op);
-  if (vk === "days") { const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.value = cond.value ?? 7; inp.className = "qb-val"; inp.oninput = () => cond.value = Number(inp.value) || 0; row.appendChild(inp); }
+  if (vk === "days" || vk === "num") { const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.value = cond.value ?? 0; inp.className = "qb-val"; inp.oninput = () => cond.value = Number(inp.value) || 0; row.appendChild(inp); }
+  else if (vk === "range") {
+    if (!Array.isArray(cond.value)) cond.value = [0, 0];
+    const mk = (i, ph) => { const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.value = cond.value[i] ?? 0; inp.placeholder = ph; inp.className = "qb-val qb-val-sm"; inp.oninput = () => cond.value[i] = Number(inp.value) || 0; return inp; };
+    row.appendChild(mk(0, "min")); const dash = document.createElement("span"); dash.textContent = "–"; dash.className = "qb-dash"; row.appendChild(dash); row.appendChild(mk(1, "max"));
+  }
   else if (vk === "scalar") {
     if (fd.type === "enum" || fd.type === "monitor") row.appendChild(qbEnumValue(cond, fd));
-    else { const inp = document.createElement("input"); inp.type = "text"; inp.value = cond.value ?? ""; inp.placeholder = "value…"; inp.className = "qb-val"; inp.oninput = () => cond.value = inp.value; row.appendChild(inp); }
+    else { const inp = document.createElement("input"); inp.type = "text"; inp.value = cond.value ?? ""; inp.placeholder = fd.type === "list" ? "tool name…" : "value…"; inp.className = "qb-val"; inp.oninput = () => cond.value = inp.value; row.appendChild(inp); }
   }
   const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "×"; rm.title = "Remove condition"; rm.onclick = () => { group.children.splice(group.children.indexOf(cond), 1); renderBuilder(); };
   row.appendChild(rm);
@@ -1679,11 +1759,20 @@ function evalQueryTree(node, hit, cs) {
   return evalCond(node, hit, cs);
 }
 function hitField(hit, key) {
-  const m = { title: hit.title, company: hit.matched_company, description: hit.description, location: hit.location, state: hit.state, status: hit.status, source: hit.source, seniority: hit.seniority, remote: hit.remote, posted: hit.posted_at };
+  const raw = hit._raw || {};
+  const m = {
+    title: hit.title, company: hit.matched_company, description: hit.description, location: hit.location,
+    state: hit.state, status: hit.status, source: hit.source, seniority: hit.seniority, remote: hit.remote,
+    posted: hit.posted_at, industry: hit.industry,
+    // rich facets aren't on the account-hit shape → best-effort from raw, else null (no-op)
+    salaryMin: raw.comp_min ?? null, salaryMax: raw.comp_max ?? null, yoe: raw.yoe ?? null,
+    companySize: raw.employees ?? null, tools: Array.isArray(raw.tools) ? raw.tools : null,
+  };
   return key in m ? m[key] : null;
 }
 function evalCond(c, hit, cs) {
-  if (QB_FIELD(c.field).type === "monitor") return true; // account-check hits have no monitor; server-only field
+  const ft = QB_FIELD(c.field).type;
+  if (ft === "monitor") return true; // account-check hits have no monitor; server-only field
   const v = hitField(hit, c.field);
   const S = (x) => x == null ? "" : String(x);
   const norm = (x) => cs ? S(x) : S(x).toLowerCase();
@@ -1693,12 +1782,17 @@ function evalCond(c, hit, cs) {
     case "ncontains": return !norm(v).includes(norm(c.value));
     case "eq": return norm(v) === norm(c.value);
     case "neq": return norm(v) !== norm(c.value);
-    case "empty": return S(v).trim() === "";
-    case "nempty": return S(v).trim() !== "";
+    case "empty": return ft === "number" ? (v == null) : ft === "list" ? !(Array.isArray(v) && v.length) : S(v).trim() === "";
+    case "nempty": return ft === "number" ? (v != null) : ft === "list" ? (Array.isArray(v) && v.length > 0) : S(v).trim() !== "";
     case "anyof": return !arr.length || arr.includes(S(v));
     case "noneof": return !arr.length || !arr.includes(S(v));
     case "istrue": return !!v;
     case "isfalse": return !v;
+    case "gte": return v != null && Number(v) >= Number(c.value);
+    case "lte": return v != null && Number(v) <= Number(c.value);
+    case "between": { const [lo, hi] = Array.isArray(c.value) ? c.value : [c.value, c.value]; return v != null && Number(v) >= Number(lo) && Number(v) <= Number(hi); }
+    case "has": return Array.isArray(v) && v.some((t) => norm(t) === norm(c.value));
+    case "nhas": return !(Array.isArray(v) && v.some((t) => norm(t) === norm(c.value)));
     case "withindays": case "olderdays": { const t = Date.parse(S(v)); if (isNaN(t)) return c.op === "withindays"; const days = (Date.now() - t) / 864e5; return c.op === "withindays" ? days <= Number(c.value) : days > Number(c.value); }
   }
   return true;

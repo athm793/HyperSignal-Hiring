@@ -154,9 +154,9 @@
       <div class="tbl-scroll" id="tblScroll">
         <table>
           <thead><tr>
-            <th class="col-client">Client</th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Location</th><th>State</th><th>Status</th><th>Posted</th><th>Found</th><th>Why</th>
+            <th class="col-client">Client</th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Salary</th><th>Location</th><th>State</th><th>Status</th><th>Posted</th><th>Found</th><th>Why</th>
           </tr></thead>
-          <tbody id="rows"><tr><td colspan="10" class="skel">Loading…</td></tr></tbody>
+          <tbody id="rows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
         </table>
         <div class="empty" id="empty" style="display:none">No matches for these filters.</div>
       </div>
@@ -370,9 +370,9 @@
         <div class="tbl-scroll" id="admScroll">
           <table>
             <thead><tr>
-              <th style="width:26px"></th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Location</th><th>Status</th><th>Source</th><th>Matches</th><th>Posted</th><th>Actions</th>
+              <th style="width:26px"></th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Salary</th><th>Location</th><th>Status</th><th>Source</th><th>Matches</th><th>Posted</th><th>Actions</th>
             </tr></thead>
-            <tbody id="admRows"><tr><td colspan="10" class="skel">Loading…</td></tr></tbody>
+            <tbody id="admRows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
           </table>
           <div class="empty" id="admEmpty" style="display:none">No job records match these filters.</div>
         </div>
@@ -451,6 +451,16 @@
     <button class="btn primary" id="settingsSave" type="button">Save settings</button>
     <span class="msg" id="settingsMsg"></span>
   </footer>
+</aside>
+
+<!-- Job detail drawer: full description + facts + links (opens on a matched-row click) -->
+<div class="drawer-bg" id="jdBg"></div>
+<aside class="drawer" id="jobDrawer" aria-hidden="true">
+  <header>
+    <h2 id="jdTitle">Job</h2>
+    <button class="x" id="jdCloseX" title="Close">&times;</button>
+  </header>
+  <div class="body" id="jdBody"></div>
 </aside>
 
 <!-- Account Monitoring: watchlist editor (domains + role filter + cadence + webhook) -->

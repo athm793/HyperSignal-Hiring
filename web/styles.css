@@ -237,6 +237,29 @@
   .fd-label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
   @media (max-width: 1080px) { .fetch-dock { top: auto; bottom: 14px; right: 14px; } .fd-panel { bottom: calc(100% + 8px); top: auto; } }
 
+  /* Job detail drawer */
+  .job-row { cursor: pointer; }
+  .job-row:hover { background: var(--line2); }
+  .col-salary { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .jd-head { margin-bottom: 12px; }
+  .jd-co { font-size: 13.5px; color: var(--muted); }
+  .jd-loc { font-size: 12.5px; color: var(--faint); margin-top: 2px; }
+  .jd-monitors { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 14px; }
+  .jd-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line);
+    border-radius: 10px; overflow: hidden; margin-bottom: 6px; }
+  .jd-fact { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--card); padding: 8px 11px; }
+  .jd-fk { font-size: 11.5px; color: var(--muted); }
+  .jd-fv { font-size: 12.5px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+  .jd-sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); margin: 16px 0 8px; }
+  .jd-tools { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip.tool { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .jd-desc { font-size: 12.5px; line-height: 1.6; color: var(--ink); white-space: pre-wrap; word-break: break-word;
+    max-height: 340px; overflow-y: auto; padding: 12px; background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; }
+  .jd-links { margin-top: 16px; }
+  .jd-dates { margin-top: 12px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .qb-val-sm { max-width: 84px; }
+  .qb-dash { color: var(--faint); }
+
   /* On-design confirm / alert dialog (replaces native confirm()/alert()) */
   .cfm-bg { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 20px;
     background: rgba(16,24,40,.38); opacity: 0; transition: opacity .16s ease; }

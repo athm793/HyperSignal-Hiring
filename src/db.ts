@@ -617,17 +617,27 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
 // over-sized/over-nested tree throws (callers return 400). Used by the matches view AND the Jobs database.
 export type QueryOp =
   | "contains" | "ncontains" | "eq" | "neq" | "empty" | "nempty"
-  | "is" | "isnot" | "anyof" | "noneof" | "istrue" | "isfalse" | "withindays" | "olderdays";
+  | "is" | "isnot" | "anyof" | "noneof" | "istrue" | "isfalse" | "withindays" | "olderdays"
+  | "gte" | "lte" | "between" | "has" | "nhas";
 export interface QueryCond { field: string; op: QueryOp; value?: string | number | string[]; }
 export interface QueryGroup { combinator: "AND" | "OR"; children: Array<QueryCond | QueryGroup>; caseSensitive?: boolean; }
 
-type FieldType = "text" | "enum" | "bool" | "date" | "monitor";
+type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list";
+// json_extract expressions read the rich facet set stored on every hiring.cafe/ATS job's raw payload.
 const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
   title: { expr: "j.title", type: "text" }, company: { expr: "j.company", type: "text" },
   description: { expr: "j.description", type: "text" }, location: { expr: "j.location", type: "text" },
   status: { expr: "j.status", type: "enum" }, state: { expr: "j.state", type: "enum" },
   source: { expr: "j.source", type: "enum" }, seniority: { expr: "json_extract(j.raw,'$.seniority')", type: "enum" },
+  industry: { expr: "json_extract(j.raw,'$.industry')", type: "text" },
   remote: { expr: "j.remote", type: "bool" }, posted: { expr: "j.posted_at", type: "date" },
+  // numeric facets (comp band, years of experience, company headcount)
+  salaryMin: { expr: "json_extract(j.raw,'$.comp_min')", type: "number" },
+  salaryMax: { expr: "json_extract(j.raw,'$.comp_max')", type: "number" },
+  yoe: { expr: "json_extract(j.raw,'$.yoe')", type: "number" },
+  companySize: { expr: "json_extract(j.raw,'$.employees')", type: "number" },
+  // tools/tech list (raw.tools is a JSON array) — has/doesn't-have a named tool
+  tools: { expr: "json_extract(j.raw,'$.tools')", type: "list" },
   monitor: { expr: "", type: "monitor" }, // special: compiles to an EXISTS over matches.client
 };
 const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
@@ -636,6 +646,8 @@ const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
   bool: new Set(["istrue", "isfalse"]),
   date: new Set(["withindays", "olderdays"]),
   monitor: new Set(["is", "isnot", "anyof", "noneof"]),
+  number: new Set(["gte", "lte", "between", "empty", "nempty"]),
+  list: new Set(["has", "nhas", "empty", "nempty"]),
 };
 const isGroup = (n: QueryCond | QueryGroup): n is QueryGroup => Array.isArray((n as QueryGroup).children);
 type P = (string | number | bigint | null)[];
@@ -670,6 +682,28 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     return (c.op === "isnot" || c.op === "noneof") ? `NOT ${ex}` : ex;
   }
   const E = def.expr;
+  if (def.type === "number") {
+    switch (c.op) {
+      case "gte": { out.push(Number(c.value) || 0); return `(CAST(${E} AS REAL) >= ?)`; }
+      case "lte": { out.push(Number(c.value) || 0); return `(CAST(${E} AS REAL) <= ?)`; }
+      case "between": { const [lo, hi] = Array.isArray(c.value) ? c.value : [c.value, c.value]; out.push(Number(lo) || 0, Number(hi) || 0); return `(CAST(${E} AS REAL) BETWEEN ? AND ?)`; }
+      case "empty": return `(${E} IS NULL)`;
+      case "nempty": return `(${E} IS NOT NULL)`;
+    }
+    throw new Error(`unhandled numeric op '${c.op}'`);
+  }
+  if (def.type === "list") { // raw.tools is a JSON array; membership via json_each
+    switch (c.op) {
+      case "has": case "nhas": {
+        const v = String(c.value ?? ""); out.push(v.toLowerCase());
+        const ex = `EXISTS (SELECT 1 FROM json_each(${E}) WHERE lower(json_each.value) = ?)`;
+        return c.op === "has" ? ex : `NOT ${ex}`;
+      }
+      case "empty": return `(${E} IS NULL OR ${E} = '[]')`;
+      case "nempty": return `(${E} IS NOT NULL AND ${E} <> '[]')`;
+    }
+    throw new Error(`unhandled list op '${c.op}'`);
+  }
   switch (c.op) {
     case "contains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `instr(${E}, ?) > 0` : `instr(lower(${E}), ?) > 0`; }
     case "ncontains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR instr(${E}, ?) = 0)` : `(${E} IS NULL OR instr(lower(${E}), ?) = 0)`; }
@@ -791,6 +825,14 @@ export function rawDescription(raw: unknown): string | null {
   return out.length ? out.join("\n\n") : null;
 }
 
+// Rich facet columns pulled from raw for the tables + detail drawer (salary band, YOE, headcount,
+// industry, seniority, tools JSON). Selected once server-side so the client never parses raw itself.
+const FACET_COLS =
+  `json_extract(j.raw,'$.comp_min') AS compMin, json_extract(j.raw,'$.comp_max') AS compMax,
+   json_extract(j.raw,'$.currency') AS currency, json_extract(j.raw,'$.yoe') AS yoe,
+   json_extract(j.raw,'$.employees') AS employees, json_extract(j.raw,'$.industry') AS industry,
+   json_extract(j.raw,'$.seniority') AS seniority, json_extract(j.raw,'$.tools') AS toolsJson`;
+
 /** Dashboard query: recent matches joined to job data, filterable + paginated. In grouped mode
  *  (the "All" view) it collapses to ONE row per job and returns `clients` = a comma-joined list of
  *  every client that matched it, so a job shared by N clients shows once with N client tags. */
@@ -802,7 +844,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     ? `
     SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description
+           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     GROUP BY j.id
@@ -811,7 +853,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     : `
     SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description
+           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     ORDER BY m.created_at DESC
@@ -856,7 +898,7 @@ export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
   const limit = Math.min(f.limit ?? 50, 200); const offset = Math.max(f.offset ?? 0, 0);
   const rows = db.prepare(
     `SELECT j.id, j.source, j.external_id AS externalId, j.title, j.company, j.location, j.state, j.remote,
-            j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.description AS description,
+            j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.description AS description, ${FACET_COLS},
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
      FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC LIMIT ${limit} OFFSET ${offset}`,
