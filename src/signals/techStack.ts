@@ -113,7 +113,7 @@ export const techStackProducer: SignalProducer = {
         });
       }
     }
-    dbReplaceDomainState(domain, "tech", state);
+    if (!ctx.readonly) dbReplaceDomainState(domain, "tech", state); // readonly probe: don't consume the diff baseline
     return { facts, signals };
   },
 };

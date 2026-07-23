@@ -92,7 +92,7 @@ export const newsProducer: SignalProducer = {
         });
       }
     }
-    dbReplaceDomainState(domain, "news", state);
+    if (!ctx.readonly) dbReplaceDomainState(domain, "news", state); // readonly probe: don't consume the diff baseline
     return { facts, signals };
   },
 };

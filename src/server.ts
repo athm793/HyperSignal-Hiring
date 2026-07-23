@@ -26,6 +26,7 @@ import { closeBrowsers } from "./sources/browser.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
+import { safeFetch } from "./safeFetch.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
 
@@ -335,8 +336,8 @@ export function startServer(port: number): void {
       `SELECT j.state, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
        WHERE j.state IS NOT NULL AND m.dismissed = 0 ${scope} GROUP BY j.state ORDER BY c DESC`).all(...cp);
     // Top hiring companies — computed live from matches so the combined ("All") view DEDUPES a
-    // company that several searches/watchlists track. (company_rollup is keyed per-client, so reading
-    // it directly listed the same employer once per client and inflated the count.)
+    // company that several searches/watchlists track (grouping per-client would list the same
+    // employer once per client and inflate the count).
     const topCompanies = db.prepare(
       `SELECT j.company AS company,
               COUNT(DISTINCT j.title) AS open_roles,
@@ -457,9 +458,11 @@ export function startServer(port: number): void {
         const r = rows[idx++]!;
         checked++;
         try {
+          // safeFetch: SSRF-guarded (public host only, redirects re-validated per hop). A blocked or
+          // unreachable URL throws → caught below → job left open (unknown), never closed on a guard error.
           const ctl = AbortSignal.timeout(8000);
-          let resp = await fetch(r.url, { method: "HEAD", redirect: "follow", signal: ctl }).catch(() => null);
-          if (!resp || resp.status === 405) resp = await fetch(r.url, { method: "GET", redirect: "follow", signal: ctl }).catch(() => null);
+          let resp = await safeFetch(r.url, { method: "HEAD", signal: ctl }).catch(() => null);
+          if (!resp || resp.status === 405) resp = await safeFetch(r.url, { method: "GET", signal: ctl }).catch(() => null);
           if (resp && (resp.status === 404 || resp.status === 410)) { close.run(r.id); closed++; } // only hard-gone; 403/bot-walls left open
         } catch { /* network error → leave open (unknown) */ }
         if (checked % 10 === 0) send("progress", { checked, closed, total: rows.length });
@@ -571,7 +574,8 @@ export function startServer(port: number): void {
     res.json({ ok: true });
   });
   app.delete("/api/admin/jobs/:id", (req, res) => {
-    res.json({ ok: dbDeleteJob(req.params.id) });
+    if (!dbDeleteJob(req.params.id)) return res.status(404).json({ error: "job not found" });
+    res.json({ ok: true });
   });
   // Parse a destructive bulk body STRICTLY. Unknown filter keys, a bad adv tree, or an
   // effectively-empty filter without an explicit { all: true } all → 400. Never fail open: a filter

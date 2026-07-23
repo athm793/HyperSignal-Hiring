@@ -88,7 +88,7 @@ export async function checkDomainNow(rawDomain: string, keys?: string[]): Promis
       // attribution, so inserting its diffs (with the raw dedup_key) would create client=NULL rows that
       // ON CONFLICT-block a later watchlist delivery of the same event. The drawer surfaces the current
       // state via `facts`; monitoring + saved checks own the attributed feed.
-      const { facts, flag } = await p.check(domain, { company });
+      const { facts, flag } = await p.check(domain, { company, readonly: true });
       if (flag) dbSetDomainFlag(domain, p.key, flag.hit, flag.summary);
       return { key: p.key, label: p.label, facts, hit: flag ? flag.hit : null as boolean | null, summary: flag?.summary ?? null as string | null };
     } catch (e) {

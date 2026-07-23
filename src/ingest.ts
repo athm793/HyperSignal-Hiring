@@ -1,5 +1,5 @@
 import { getAdapter } from "./sources/index.ts";
-import { db, upsertJob, upsertMatch, refreshCompanyRollup, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
+import { db, upsertJob, upsertMatch, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
 import { deliver, isRealtime } from "./delivery.ts";
@@ -103,7 +103,6 @@ export function backfillMatches(clients: ClientConfig[]): number {
       const job = jobById.get(e.job_id);
       if (!job || !evaluate(job, client, { serverFiltered: true })) { delMatch.run(e.id); removed++; touched.add(e.client); }
     }
-    for (const name of touched) refreshCompanyRollup(name);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   if (added || removed) console.log(`[backfill] +${added} matched, -${removed} pruned across ${touched.size} client(s)`);
@@ -123,7 +122,6 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
   if (!adapter) return { type: source.type, owner, fetched: 0, fresh: 0, matched: 0, error: "no adapter" };
 
   let fetched = 0, fresh = 0, matched = 0;
-  const touched = new Set<string>();
   try {
     // Scheduled runs fetch incrementally (newest-first + stop at the first fully-stored page);
     // manual fetches keep full depth.
@@ -154,7 +152,7 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
             // Only the client whose search fetched this source may trust hiring.cafe's server-side
             // filtering; every other client applies its own keyword/geo refinement (no cross-client leaks).
             const m = evaluate(job, client, { serverFiltered: client.name === owner });
-            if (m && upsertMatch(m)) { matched++; touched.add(client.name); matchedAny = true; }
+            if (m && upsertMatch(m)) { matched++; matchedAny = true; }
           }
           if (matchedAny) matchedNew.push(job);
         }
@@ -163,7 +161,6 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
       if (c + CHUNK < jobs.length) await new Promise((r) => setImmediate(r)); // let the dashboard breathe
     }
     await enrichJobDescriptions(matchedNew); // full JDs for new matches → dashboard + webhook
-    for (const name of touched) refreshCompanyRollup(name);
   } catch (e) {
     return { type: source.type, owner, fetched, fresh, matched, error: (e as Error).message };
   }

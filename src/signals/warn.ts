@@ -49,6 +49,24 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 const truthy = (s: string) => /^(true|1|yes)$/i.test(s.trim());
+// Normalize a date string to ISO YYYY-MM-DD so NY's scraped M/D/YYYY sorts + compares correctly against
+// the aggregate's already-ISO dates (a raw "07/01/2026" string-sorts before "2026-01-05" — wrong order,
+// and it also corrupts the observed_at day-range history filter). Formats via LOCAL getters, never
+// toISOString(), so a date-only input like "7/1/2026" can't drift a day under a negative UTC offset.
+function toIsoDate(s: string): string {
+  const t = s.trim();
+  if (!t) return t;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(t);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(t);
+  if (mdy) {
+    const y = mdy[3]!.length === 2 ? String(2000 + Number(mdy[3])) : mdy[3]!;
+    return `${y}-${mdy[1]!.padStart(2, "0")}-${mdy[2]!.padStart(2, "0")}`;
+  }
+  const d = new Date(t);
+  if (!isNaN(d.getTime())) return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return t; // unparseable → leave as-is (still shown in facts, never silently dropped)
+}
 const squash = (s: string) => s.toLowerCase().replace(/\b(inc|llc|llp|ltd|corp|co|company|the|dba|d\/b\/a)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 
 async function fetchAggregate(): Promise<WarnRow[]> {
@@ -92,7 +110,7 @@ async function fetchNY(): Promise<WarnRow[]> {
   for (const tr of html.matchAll(/<tr[\s\S]*?<\/tr>/gi)) {
     const cells = [...tr[0].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]!.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
     if (cells.length < 3 || !cells[0]) continue;
-    const date = cells[2] ?? "";
+    const date = toIsoDate(cells[2] ?? ""); // NY renders M/D/YYYY → normalize so it sorts/compares as ISO
     const t = new Date(date).getTime();
     if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue;
     out.push({ id: `ny:${squash(cells[0]!)}:${date}`, company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, effective: "", source: "NY" });

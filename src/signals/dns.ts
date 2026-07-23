@@ -54,7 +54,7 @@ export const dnsProducer: SignalProducer = {
   key: "dns",
   label: "DNS / email tools",
   description: "MX + SPF records reveal the email provider and authorized sending tools (Klaviyo, Outreach, HubSpot…). Pure DNS, most reliable.",
-  async check(domain): Promise<ProducerResult> {
+  async check(domain, ctx): Promise<ProducerResult> {
     const facts: Record<string, string> = {};
     const state: Record<string, string> = {};
     let resolvedAnything = false;
@@ -146,7 +146,7 @@ export const dnsProducer: SignalProducer = {
         }
       }
     }
-    dbReplaceDomainState(domain, "dns", state);
+    if (!ctx.readonly) dbReplaceDomainState(domain, "dns", state); // readonly probe: don't consume the diff baseline
     return { facts, signals };
   },
 };

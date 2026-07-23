@@ -33,6 +33,10 @@ export interface ProducerResult {
 export interface ProducerCtx {
   stop?: () => boolean;          // cooperative cancellation (signal checks)
   company?: string | null;       // resolved company name, for name-keyed producers
+  // Read-only probe: an ad-hoc "check this domain now" that must NOT advance the diff baseline. When
+  // set, producers still return facts + the current-state flag but skip dbReplaceDomainState — otherwise
+  // the probe consumes the diff and a watchlist monitoring the same domain later would miss that signal.
+  readonly?: boolean;
 }
 
 export interface SignalProducer {

@@ -101,7 +101,7 @@ export const adActivityProducer: SignalProducer = {
         });
       }
     }
-    dbReplaceDomainState(domain, "ads", state);
+    if (!ctx.readonly) dbReplaceDomainState(domain, "ads", state); // readonly probe: don't consume the diff baseline
     return { facts, signals,
       flag: { hit: result.count > 0, summary: result.count > 0 ? `${result.count} active Meta ads (US)` : "no active Meta ads" } };
   },

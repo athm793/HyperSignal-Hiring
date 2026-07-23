@@ -85,14 +85,6 @@ db.exec(`
     created_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (job_id, origin)
   );
-  CREATE TABLE IF NOT EXISTS company_rollup (
-    client TEXT NOT NULL,
-    company TEXT NOT NULL,
-    open_roles INTEGER DEFAULT 0,
-    has_repeat INTEGER DEFAULT 0,
-    updated_at TEXT DEFAULT (datetime('now')),
-    PRIMARY KEY (client, company)
-  );
   CREATE TABLE IF NOT EXISTS clients (
     name TEXT PRIMARY KEY,
     config TEXT NOT NULL,
@@ -306,7 +298,6 @@ export function dbDeleteClient(name: string): void {
   try {
     db.prepare("DELETE FROM clients WHERE name = ?").run(name);
     db.prepare("DELETE FROM matches WHERE client = ?").run(name);
-    db.prepare("DELETE FROM company_rollup WHERE client = ?").run(name);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
@@ -513,7 +504,6 @@ export function dbRestoreHidden(scope?: MatchScope): number {
 /** Purge matches + rollups whose client no longer exists (self-heal after deletes/races). */
 export function dbPurgeOrphans(): number {
   const m = db.prepare("DELETE FROM matches WHERE client NOT IN (SELECT name FROM clients)").run();
-  db.prepare("DELETE FROM company_rollup WHERE client NOT IN (SELECT name FROM clients)").run();
   return Number(m.changes);
 }
 
@@ -563,7 +553,6 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
     db.prepare("INSERT INTO clients (name, config, updated_at) VALUES (?, ?, datetime('now'))").run(newName, configJson);
     db.prepare("DELETE FROM clients WHERE name = ?").run(oldName);
     db.prepare("UPDATE matches SET client = ? WHERE client = ?").run(newName, oldName);
-    db.prepare("UPDATE company_rollup SET client = ? WHERE client = ?").run(newName, oldName);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
@@ -984,31 +973,6 @@ export function markMatchDeliveredByJobClient(jobId: string, client: string): vo
   markByJobClient.run(jobId, client);
 }
 
-/** Count distinct open roles per company for a client (hiring velocity). */
-const companyCounts = db.prepare(`
-  SELECT j.company as company,
-         COUNT(DISTINCT j.title) as open_roles,
-         (COUNT(*) > COUNT(DISTINCT j.title)) as has_repeat
-  FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-  WHERE m.client = ? AND j.company IS NOT NULL AND j.company <> ''
-  GROUP BY j.company
-`);
-const upsertRollup = db.prepare(`
-  INSERT INTO company_rollup (client, company, open_roles, has_repeat, updated_at)
-  VALUES (?, ?, ?, ?, datetime('now'))
-  ON CONFLICT(client, company) DO UPDATE SET
-    open_roles = excluded.open_roles,
-    has_repeat = excluded.has_repeat,
-    updated_at = excluded.updated_at
-`);
-
-export function refreshCompanyRollup(client: string): void {
-  const rows = companyCounts.all(client) as Array<{ company: string; open_roles: number; has_repeat: number }>;
-  for (const r of rows) {
-    upsertRollup.run(client, r.company, r.open_roles, r.has_repeat ? 1 : 0);
-  }
-}
-
 /** Collapse duplicate job rows that represent the SAME posting (same canonical dedup key — e.g. the
  *  same role across ATS boards, or picked up by a keyword search AND an /org/ scan). Keeps one row
  *  per group (prefer open + resolved-domain + oldest), re-points each duplicate's matches onto the
@@ -1026,7 +990,6 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
 
   const rank = (r: { status: string; domain: string | null }) =>
     (r.status === "closed" ? 2 : 0) + (r.domain && r.domain !== "" ? 0 : 1); // open + resolved-domain ranks first
-  const clientsOf = db.prepare("SELECT client FROM matches WHERE job_id = ?");
   const repoint = db.prepare("UPDATE OR IGNORE matches SET job_id = ? WHERE job_id = ?");
   const delMatches = db.prepare("DELETE FROM matches WHERE job_id = ?");
   const delJob = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
@@ -1039,7 +1002,6 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
   const delFtsRow = db.prepare("DELETE FROM jobs_fts WHERE job_id = ?");
 
   let groupCount = 0, removed = 0;
-  const touched = new Set<string>();
   db.exec("BEGIN");
   try {
     for (const grp of groups.values()) {
@@ -1048,7 +1010,6 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
       grp.sort((a, b) => (rank(a) - rank(b)) || (a.seen_at < b.seen_at ? -1 : 1));
       const keepId = grp[0]!.id;
       for (const dup of grp.slice(1)) {
-        for (const c of clientsOf.all(dup.id) as { client: string }[]) touched.add(c.client);
         repoint.run(keepId, dup.id); // move matches we can onto the survivor (UNIQUE collisions ignored)
         delMatches.run(dup.id);       // drop any that collided (survivor already has that client's match)
         repointTech.run(keepId, dup.id); delTech.run(dup.id);       // tech attribution → survivor, no orphans
@@ -1061,7 +1022,6 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 
-  for (const c of touched) refreshCompanyRollup(c);
   return { groups: groupCount, removed };
 }
 
@@ -1556,16 +1516,13 @@ export function dbUpdateJob(id: string, fields: Record<string, unknown>): boolea
   if (changed) ftsSyncFromRow(id); // keep the search index current with admin edits
   return changed;
 }
-const clientsOfJob = db.prepare("SELECT DISTINCT client FROM matches WHERE job_id = ?");
-/** Delete one job + its matches; refresh affected company rollups. */
+/** Delete one job + its matches. */
 export function dbDeleteJob(id: string): boolean {
-  const clients = (clientsOfJob.all(id) as { client: string }[]).map((r) => r.client);
   db.prepare("DELETE FROM matches WHERE job_id = ?").run(id);
   db.prepare("DELETE FROM job_origins WHERE job_id = ?").run(id);
   db.prepare("DELETE FROM job_technologies WHERE job_id = ?").run(id);
   if (ftsReady) ftsDel!.run(id);
   const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
-  for (const c of clients) refreshCompanyRollup(c);
   return Number(res.changes) > 0;
 }
 function resolveAdminIds(opts: { ids?: string[]; filter?: AdminJobFilter }): string[] {
@@ -1580,17 +1537,15 @@ function resolveAdminIds(opts: { ids?: string[]; filter?: AdminJobFilter }): str
 export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter }): number {
   const ids = resolveAdminIds(opts);
   if (!ids.length) return 0;
-  const touched = new Set<string>();
   const delM = db.prepare("DELETE FROM matches WHERE job_id = ?");
   const delO = db.prepare("DELETE FROM job_origins WHERE job_id = ?");
   const delT = db.prepare("DELETE FROM job_technologies WHERE job_id = ?");
   const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
   db.exec("BEGIN");
   try {
-    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delO.run(id); delT.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
+    for (const id of ids) { delM.run(id); delO.run(id); delT.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
-  for (const c of touched) refreshCompanyRollup(c);
   return ids.length;
 }
 /** Bulk set open/closed status by ids OR filter. Returns count changed. */

@@ -1,0 +1,62 @@
+// SSRF guard for fetching URLs that originate from scraped/external data (e.g. job-posting URLs we
+// re-check in the verify sweep). Two attack surfaces are closed:
+//   1. A stored URL that points straight at an internal host (localhost, cloud metadata, RFC-1918).
+//   2. An external URL that 30x-redirects to an internal host — so we follow redirects MANUALLY and
+//      re-validate every hop instead of trusting fetch's redirect:"follow".
+// Residual caveat: a resolve-then-fetch check can be defeated by DNS rebinding (attacker DNS with a
+// sub-second TTL flipping the answer between our lookup and fetch's). That needs attacker-controlled
+// DNS + precise timing and is out of scope for re-checking public job-board links; pinning the
+// resolved IP would need a custom undici dispatcher. Documented, not silently ignored.
+import dns from "node:dns/promises";
+import net from "node:net";
+
+/** True if an IP literal falls in a loopback / link-local / private / CGNAT range (v4 or v6). */
+export function ipIsPrivate(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const p = ip.split(".").map(Number);
+    const a = p[0]!, b = p[1]!;
+    if (a === 0 || a === 10 || a === 127) return true;         // "this host" / private / loopback
+    if (a === 169 && b === 254) return true;                    // link-local incl. 169.254.169.254 metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;           // private
+    if (a === 192 && b === 168) return true;                    // private
+    if (a === 100 && b >= 64 && b <= 127) return true;          // CGNAT (RFC 6598)
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const lo = ip.toLowerCase().replace(/^\[|\]$/g, "");
+    if (lo === "::1" || lo === "::") return true;               // loopback / unspecified
+    if (lo.startsWith("fe80")) return true;                     // link-local
+    if (lo.startsWith("fc") || lo.startsWith("fd")) return true; // unique-local
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lo);    // IPv4-mapped ::ffff:a.b.c.d
+    if (mapped) return ipIsPrivate(mapped[1]!);
+    return false;
+  }
+  return true; // unparseable → treat as unsafe
+}
+
+/** Parse + validate a URL: http(s) only, and its host must not resolve to a private/internal IP. */
+export async function assertPublicUrl(raw: string): Promise<void> {
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new Error("invalid url"); }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`blocked protocol ${u.protocol}`);
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  if (net.isIP(host)) { if (ipIsPrivate(host)) throw new Error("blocked private ip"); return; }
+  const addrs = await dns.lookup(host, { all: true });
+  if (!addrs.length) throw new Error("host does not resolve");
+  for (const a of addrs) if (ipIsPrivate(a.address)) throw new Error("host resolves to private ip");
+}
+
+/** fetch() that (a) validates the target host is public and (b) follows redirects manually, re-running
+ *  the same check on every hop. Rejects (throws) for a blocked host/protocol/redirect. */
+export async function safeFetch(raw: string, opts: RequestInit & { maxRedirects?: number } = {}): Promise<Response> {
+  const { maxRedirects = 5, ...init } = opts;
+  let url = raw;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertPublicUrl(url);
+    const resp = await fetch(url, { ...init, redirect: "manual" });
+    const loc = resp.status >= 300 && resp.status < 400 ? resp.headers.get("location") : null;
+    if (!loc) return resp;
+    url = new URL(loc, url).toString(); // resolve relative redirects against the current hop
+  }
+  throw new Error("too many redirects");
+}

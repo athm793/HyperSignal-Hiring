@@ -94,7 +94,7 @@ export const edgarProducer: SignalProducer = {
         });
       }
     }
-    dbReplaceDomainState(domain, "edgar", state);
+    if (!ctx.readonly) dbReplaceDomainState(domain, "edgar", state); // readonly probe: don't consume the diff baseline
     return { facts, signals,
       flag: { hit: recent.length > 0, summary: recent.length ? `Recent SEC filing: ${recent[0]!.form} ${recent[0]!.date}` : "No recent SEC filings of interest" } };
   },

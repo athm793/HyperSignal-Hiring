@@ -99,7 +99,7 @@ export const subdomainsProducer: SignalProducer = {
         });
       }
     }
-    dbReplaceDomainState(domain, "subdomains", state);
+    if (!ctx.readonly) dbReplaceDomainState(domain, "subdomains", state); // readonly probe: don't consume the diff baseline
     return { facts, signals };
   },
 };

@@ -39,8 +39,10 @@ export const atsSwitchProducer: SignalProducer = {
     // Persist. Never overwrite a KNOWN vendor set with an empty probe — a freeze/outage would wipe the
     // baseline and later fabricate a "none → vendor" adoption on recovery. Write "none" only as a real
     // baseline (first probe, or previously-empty) so a genuine later adoption still diffs.
-    if (haveNow) dbReplaceDomainState(domain, "ats", state);
-    else if (!priorVendors.length) dbReplaceDomainState(domain, "ats", { none: "1" });
+    if (!ctx.readonly) { // readonly probe: don't consume the diff baseline
+      if (haveNow) dbReplaceDomainState(domain, "ats", state);
+      else if (!priorVendors.length) dbReplaceDomainState(domain, "ats", { none: "1" });
+    }
     // Flag mirrors the persist logic: a definite vendor set → hit; a definite empty baseline → no hit;
     // an ambiguous empty probe over a known vendor (freeze/outage) → no flag (leave the prior flag).
     const flag = haveNow ? { hit: true, summary: `Uses ${Object.keys(state).join(", ")}` }
