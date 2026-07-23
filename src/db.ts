@@ -1247,6 +1247,7 @@ export interface MatchFilter {
   seniority?: string[];       // quick filter: job seniority level(s) (raw.seniority)
   tech?: string[];            // quick filter: detected technology name(s) — job must mention ANY of them
   starred?: boolean;          // quick filter: starred jobs only
+  signalFlags?: string[];     // quick filter: company currently flagged for ANY of these signal producers
   newSince?: string;          // count/filter matches found after this ISO timestamp (unseen)
   query?: QueryGroup;         // advanced visual filter tree (compiled to SQL via compileQueryTree)
   grouped?: boolean;          // collapse to one row per job, aggregating clients (the "All" view)
@@ -1297,6 +1298,7 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   }
   if (opts.seniority?.length) { where.push("json_extract(j.raw,'$.seniority') IN (" + opts.seniority.map(() => "?").join(",") + ")"); for (const s of opts.seniority) params.push(s); }
   { const tc = techClause(opts.tech, params); if (tc) where.push(tc); } // quick "Technology" filter (any of)
+  { const sf = domainFlagExists(opts.signalFlags ?? [], "j"); if (sf) { where.push(sf.clause); for (const x of sf.params) params.push(x); } } // "Company signal" filter
   if (opts.starred) where.push("j.starred = 1"); // quick "Starred only" filter
   if (opts.newSince) { where.push("m.created_at > ?"); params.push(opts.newSince); } // matches found after the given time (unseen)
   const adv = compileQueryTree(opts.query);
@@ -1394,7 +1396,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
 }
 
 // ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
-export interface CompanyFilter { client?: string; clients?: string[]; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
+export interface CompanyFilter { client?: string; clients?: string[]; signalFlags?: string[]; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
 const COMPANY_SORTS: Record<string, string> = {
   score: "score", company: "LOWER(company)", openRoles: "openRoles", roles: "roles",
   lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
@@ -1407,6 +1409,7 @@ function companyBase(f: CompanyFilter): { clause: string; params: P } {
   const p: P = [];
   if (f.client) { w.push("m.client = ?"); p.push(f.client); }
   else if (f.clients) { if (!f.clients.length) w.push("1=0"); else { w.push("m.client IN (" + f.clients.map(() => "?").join(",") + ")"); for (const c of f.clients) p.push(c); } }
+  { const sf = domainFlagExists(f.signalFlags ?? [], "j"); if (sf) { w.push(sf.clause); for (const x of sf.params) p.push(x); } } // "Company signal" filter
   return { clause: "WHERE " + w.join(" AND "), params: p };
 }
 export function dbCompaniesCount(f: CompanyFilter): number {
@@ -1452,6 +1455,7 @@ export interface AdminJobFilter {
   tech?: string[];                   // quick filter: detected technology name(s) — job must mention ANY of them
   monitor?: string[];               // quick filter: jobs matched by these searches/watchlists (the run that produced them)
   hasDescription?: "yes" | "no";    // quick filter: has a job description or not
+  signalFlags?: string[];           // quick filter: company currently flagged for ANY of these signal producers
   query?: QueryGroup;               // advanced visual filter tree
   sort?: string; dir?: "asc" | "desc"; // column sort (validated whitelist)
   limit?: number; offset?: number;
@@ -1474,6 +1478,7 @@ function adminWhere(f: AdminJobFilter): { clause: string; params: (string | numb
   if (f.monitor?.length) w.push(monitorExists(f.monitor, p)); // monitors via matches, "ac:<id>" checks via job_origins
   if (f.hasDescription === "yes") w.push("(j.description IS NOT NULL AND TRIM(j.description) <> '')");
   else if (f.hasDescription === "no") w.push("(j.description IS NULL OR TRIM(j.description) = '')");
+  { const sf = domainFlagExists(f.signalFlags ?? [], "j"); if (sf) { w.push(sf.clause); for (const x of sf.params) p.push(x); } } // "Company signal" filter
   const adv = compileQueryTree(f.query);
   if (adv) { w.push(adv.sql); for (const x of adv.params) p.push(x); }
   return { clause: w.length ? "WHERE " + w.join(" AND ") : "", params: p };

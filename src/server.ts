@@ -145,6 +145,7 @@ export function startServer(port: number): void {
         fuzzy: q.fuzzy === "1" ? true : undefined,
         seniority: parseList(q.seniority),
         tech: parseList(q.tech),
+        signalFlags: parseList(q.signals),      // "Company signal" filter (any of these producers flagged)
         starred: q.starred === "1" ? true : undefined,
         sort: q.sort ? String(q.sort) : undefined,
         dir: q.dir === "asc" ? "asc" : q.dir === "desc" ? "desc" : undefined,
@@ -241,9 +242,10 @@ export function startServer(port: number): void {
   });
 
   // Companies view: one row per hiring company in scope, with a hiring-signal score. Sorted + paginated.
-  const companyFilterOf = (q: Record<string, unknown>): { client?: string; clients?: string[]; sort?: string; dir?: "asc" | "desc" } => ({
+  const companyFilterOf = (q: Record<string, unknown>): { client?: string; clients?: string[]; signalFlags?: string[]; sort?: string; dir?: "asc" | "desc" } => ({
     client: q.client ? String(q.client) : undefined,
     clients: q.client ? undefined : namesOfKind(q.kind),
+    signalFlags: parseList(q.signals),      // "Company signal" filter
     sort: q.sort ? String(q.sort) : undefined,
     dir: q.dir === "asc" ? "asc" : "desc",
   });
@@ -471,7 +473,7 @@ export function startServer(port: number): void {
   });
 
   // ---- Admin: manage the jobs DB directly (filter / view / edit / delete / bulk) ----
-  const ADMIN_FILTER_KEYS = new Set(["q", "fuzzy", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "tech", "monitor", "hasDescription", "adv", "sort", "dir"]);
+  const ADMIN_FILTER_KEYS = new Set(["q", "fuzzy", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "tech", "monitor", "signals", "hasDescription", "adv", "sort", "dir"]);
   // strict=true (the bulk-delete / bulk-status / export bodies): an unknown key THROWS instead of
   // being ignored. A silently-ignored key here is catastrophic fail-open — a caller that spells a
   // filter wrong would bulk-delete a far broader set than intended (up to the whole table).
@@ -491,6 +493,7 @@ export function startServer(port: number): void {
       seniority: parseList(q.seniority),
       tech: parseList(q.tech),                              // filter by detected technology (any of)
       monitor: parseList(q.monitor),                        // filter by the search/watchlist that produced the jobs
+      signalFlags: parseList(q.signals),                    // "Company signal" filter (any of these producers flagged)
       hasDescription: q.hasDescription === "yes" || q.hasDescription === "no" ? q.hasDescription : undefined,
       sort: q.sort ? String(q.sort) : undefined,
       dir: q.dir === "asc" ? "asc" : q.dir === "desc" ? "desc" : undefined,

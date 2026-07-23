@@ -22,7 +22,7 @@ const ICONS = {
 };
 const icon = (n) => ICONS[n] || "";
 const state = { offset: 0, limit: 15, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
-  kind: "search", view: "clients", seniSel: [], techSel: [], postTab: "postings", starredOnly: false,
+  kind: "search", view: "clients", seniSel: [], techSel: [], signalSel: [], postTab: "postings", starredOnly: false,
   // advanced-filter trees per scope ("m:search" | "m:watchlist" | "admin" | "checking"), persisted
   adv: (() => { try { return JSON.parse(localStorage.getItem("se_adv") || "{}"); } catch { return {}; } })() };
 const saveAdv = () => localStorage.setItem("se_adv", JSON.stringify(state.adv));
@@ -233,6 +233,7 @@ function filterParams() {
   if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
   if (state.seniSel.length) p.set("seniority", state.seniSel.join(","));
   if (state.techSel.length) p.set("tech", state.techSel.join(","));
+  if (state.signalSel.length) p.set("signals", state.signalSel.join(","));
   if (state.starredOnly) p.set("starred", "1");
   if (state.msort) { p.set("sort", state.msort); p.set("dir", state.mdir || "desc"); }
   const tree = state.adv["m:" + state.kind];
@@ -980,6 +981,7 @@ applyCoSidebar();
 function coScopeParams() {
   const p = new URLSearchParams();
   if (state.client) p.set("client", state.client); else p.set("kind", state.kind);
+  if (state.signalSel.length) p.set("signals", state.signalSel.join(",")); // shared "Company signal" filter
   p.set("sort", coState.sort); p.set("dir", coState.dir);
   return p;
 }
@@ -2515,7 +2517,12 @@ $("acRun").onclick = async () => {
 };
 
 // ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
-const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [], techSel: [], sort: null, dir: "desc" };
+const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [], techSel: [], signalSel: [], sort: null, dir: "desc" };
+// Producers that expose a current-state flag → filterable as a "Company signal" (must match src/signals keys).
+const FILTERABLE_SIGNALS = [
+  ["velocity", "Heavily hiring"], ["ads", "Running Meta ads"], ["edgar", "Recently raised (SEC)"],
+  ["warn", "Recent layoffs (WARN)"], ["ats", "Uses an ATS"], ["apps", "Has a mobile app"], ["ph", "On Product Hunt"],
+];
 const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hcorg" ? "Account/domain" : s === "hiringcafe" ? "Companies" : s; };
 function admFilterObj() {
   const f = {
@@ -2529,6 +2536,7 @@ function admFilterObj() {
     hasDescription: $("admHasDesc").value || undefined,
     seniority: adm.seniSel.length ? adm.seniSel.join(",") : undefined,
     tech: adm.techSel.length ? adm.techSel.join(",") : undefined,
+    signals: adm.signalSel.length ? adm.signalSel.join(",") : undefined,
   };
   if (advHasConds(state.adv.admin)) f.adv = JSON.stringify(state.adv.admin);
   if (adm.sort) { f.sort = adm.sort; f.dir = adm.dir || "desc"; }
@@ -2903,6 +2911,9 @@ buildMultiselect("msAdmSeniorityPanel", "msAdmSeniorityBtn", SENIORITY_OPTS, adm
 // Technology quick-filter pills (Client/Account monitoring + Jobs database).
 buildTechFilter("msTechPanel", "msTechBtn", state.techSel, resetAndLoad);
 buildTechFilter("msAdmTechPanel", "msAdmTechBtn", adm.techSel, admReset);
+// "Company signal" quick-filter (companies currently flagged for a sales signal) — matches + Jobs database.
+buildMultiselect("msSignalPanel", "msSignalBtn", FILTERABLE_SIGNALS, state.signalSel, "Company signal", resetAndLoad);
+buildMultiselect("msAdmSignalPanel", "msAdmSignalBtn", FILTERABLE_SIGNALS, adm.signalSel, "Company signal", admReset);
 $("admMonitor").onchange = admReset; $("admHasDesc").onchange = admReset;
 
 // Client-side evaluator for Account Check results (mirrors the SQL compiler semantics).

@@ -118,6 +118,10 @@
       <button class="pill ms-btn" id="msTechBtn">Technology: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel ms-panel-tech" id="msTechPanel"></div>
     </div>
+    <div class="ms" id="msSignal" title="Filter to companies currently showing a sales signal (from monitoring or a signal check)">
+      <button class="pill ms-btn" id="msSignalBtn">Company signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+      <div class="ms-panel" id="msSignalPanel"></div>
+    </div>
     <input type="search" id="q" placeholder="Search role or company…" />
     <label class="check ftschk" title="Fuzzy: matches word stems (manage→managing) and prefixes (salesf* → Salesforce); word-level so 'java' doesn't hit 'javascript'"><input type="checkbox" id="qFuzzy" /> Fuzzy</label>
     <button class="pill" id="starFilter" title="Show starred jobs only" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 18.9 6.1 21.5l1.2-6.5L2.5 9.4l6.6-.9z"/></svg> Starred</button>
@@ -394,6 +398,10 @@
       <div class="ms" id="msAdmTech">
         <button class="pill ms-btn" id="msAdmTechBtn">Technology: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
         <div class="ms-panel ms-panel-tech" id="msAdmTechPanel"></div>
+      </div>
+      <div class="ms" id="msAdmSignal" title="Filter to companies currently showing a sales signal">
+        <button class="pill ms-btn" id="msAdmSignalBtn">Company signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+        <div class="ms-panel" id="msAdmSignalPanel"></div>
       </div>
       <button class="pill adv-btn" id="admAdvBtn" data-scope="admin" title="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="admAdvBadge" hidden>0</span></button>
     </div>
