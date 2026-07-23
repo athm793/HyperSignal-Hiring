@@ -592,7 +592,7 @@ async function loadSignalStats() {
 function renderSigBreakdown(byType) {
   const box = $("sigBreakdown"); if (!box) return;
   if (!byType.length) { box.style.display = "none"; box.innerHTML = ""; return; }
-  box.style.display = "grid";
+  box.style.display = "flex"; // matches the .sig-breakdown stylesheet (flex-wrap grows the last row)
   box.innerHTML = byType.map((t) => {
     const active = sigState.typeSel.length === 1 && sigState.typeSel[0] === t.type;
     const fresh = t.last24h > 0 ? `<span class="sb-new">+${fmtNum(t.last24h)} today</span>` : "";

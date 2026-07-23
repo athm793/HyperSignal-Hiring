@@ -423,10 +423,13 @@
   .sig-ph { background: #ea580c; }
   /* Per-signal-type breakdown — divider-trick grid (1px gap over a hairline), each cell on --card.
      Label left, count right-pinned (no dead space); a family-colored dot signals the type. */
-  .sig-breakdown { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  /* Flexbox, not grid: a partial last row of cells grows to fill the full width instead of
+     leaving empty reserved tracks that show the hairline background as grey dead space
+     (grid auto-fit can't collapse a track that's filled on an earlier row). */
+  .sig-breakdown { display: flex; flex-wrap: wrap;
     gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg);
     overflow: hidden; margin-bottom: 12px; }
-  .sb-cell { display: flex; align-items: center; gap: 8px; background: var(--card); border: none;
+  .sb-cell { flex: 1 1 210px; display: flex; align-items: center; gap: 8px; background: var(--card); border: none;
     padding: 7px 12px; cursor: pointer; font: inherit; text-align: left; color: var(--ink);
     transition: background var(--dur-fast); }
   .sb-cell:hover { background: var(--row-hover); }
