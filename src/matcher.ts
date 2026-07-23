@@ -9,6 +9,18 @@ import { detectedTechNames } from "./techDetect.ts";
 // drop legitimate matches whose keyword only appears in the body.
 const hay = (job: RawJob) => `${job.title} ${job.company ?? ""} ${job.location ?? ""} ${job.description ?? ""}`.toLowerCase();
 
+// A client's watched org-domains as a normalized Set, computed ONCE per client (cached by object
+// identity). evaluate() runs per (job, client), so without this a watchlist with N domains re-normalized
+// all N domains and did an O(N) Array.includes for EVERY job — O(jobs × domains). A 4,575-domain
+// watchlist over 220k jobs was ~1 billion regex ops (minutes of boot backfill). Now it's O(domains) once
+// + O(1) Set.has per job. Config reloads create new client objects → fresh cache entries (no staleness).
+const watchedCache = new WeakMap<object, Set<string>>();
+function watchedDomainSet(client: ClientConfig): Set<string> {
+  let s = watchedCache.get(client);
+  if (!s) { s = new Set((client.search?.orgDomains ?? []).map(normalizeOrgDomain).filter(Boolean)); watchedCache.set(client, s); }
+  return s;
+}
+
 /** Best-effort local geo gate for /org/ results, which are NOT filtered server-side. A job passes if
  *  its location/state matches any selected place's country / state / city tokens. Remote jobs always
  *  pass (location-agnostic). With no locations selected, everything passes. */
@@ -79,8 +91,7 @@ export function evaluate(
   // client's source happened to ingest. (Multi-tenant matching evaluates every job against every
   // client, so without this a no-keyword watchlist would scoop up unrelated postings.)
   if (isWatchlist) {
-    const watched = (client.search?.orgDomains ?? []).map(normalizeOrgDomain).filter(Boolean);
-    if (!watched.includes(normalizeOrgDomain(job.domain))) return null;
+    if (!watchedDomainSet(client).has(normalizeOrgDomain(job.domain))) return null;
   }
 
   // An "hcorg" row is a domain-scoped /org/<domain> fetch — it belongs to whoever asked for that
@@ -95,8 +106,7 @@ export function evaluate(
   // watchlists, which are strictly domain-scoped by design.
   const includeOrgJobs = client.search?.includeOrgJobs === true && !isWatchlist;
   if (isOrg && opts.orgScoped !== false && !includeOrgJobs) {
-    const watched = (client.search?.orgDomains ?? []).map(normalizeOrgDomain).filter(Boolean);
-    if (!watched.includes(normalizeOrgDomain(job.domain))) return null;
+    if (!watchedDomainSet(client).has(normalizeOrgDomain(job.domain))) return null;
   }
 
   // A watchlist is ALWAYS domain-scoped with local keyword filtering — even if it's evaluating a
