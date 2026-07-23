@@ -1363,6 +1363,131 @@ function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
 document.addEventListener('click', () => document.querySelectorAll('.ms-panel').forEach((p) => p.classList.remove('open')));
 buildMultiselect("msRemotePanel", "msRemoteBtn", REMOTE_OPTS, state.remoteSel, "Remote", () => { $("msRemoteBtn").innerHTML = `Remote: ${state.remoteSel.length === 1 ? (state.remoteSel[0] === "remote" ? "remote" : "on-site") : "any"} <span class="caret">${icon('chevron')}</span>`; resetAndLoad(); });
 
+// ── On-design single-select ────────────────────────────────────────────────────────────────────────
+// A native <select>'s TRIGGER can be styled, but its OPEN MENU is drawn by the OS (square, un-themable,
+// foreign blue highlight) — which is what looked out of place. enhanceSelect() keeps the native <select>
+// in the DOM (visually hidden) as the value source-of-truth, so every existing `.value` read, change
+// listener, and dynamic option repopulation keeps working untouched; it only renders an on-design
+// trigger + popup over it. A body-level observer enhances any <select> added later (query builder,
+// source editor, etc.). Full keyboard + ARIA + type-ahead.
+function odCloseAll(except) {
+  document.querySelectorAll('.od.open').forEach((w) => {
+    if (w === except) return;
+    const p = w.querySelector('.od-panel'), b = w.querySelector('.od-btn');
+    w.classList.remove('open'); if (p) p.classList.remove('in'); if (b) b.setAttribute('aria-expanded', 'false');
+    if (p) setTimeout(() => p.classList.remove('open', 'flip'), 150);
+  });
+}
+document.addEventListener('click', () => odCloseAll(null));
+window.addEventListener('resize', () => odCloseAll(null));
+
+function enhanceSelect(sel) {
+  if (!sel || sel.multiple || sel.dataset.od === '1') return;
+  sel.dataset.od = '1';
+  const wrap = document.createElement('span');
+  wrap.className = 'od';
+  const fullCtx = ['.field', '.src-fields', '.src-head', '.src-row', '.qb-cond', '.qb-val', '.qb-msval', '.ats-row'];
+  if (fullCtx.some((c) => sel.closest(c)) || getComputedStyle(sel).flexGrow !== '0') wrap.classList.add('od-full');
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.appendChild(sel);
+  sel.classList.add('od-native'); sel.setAttribute('tabindex', '-1'); sel.setAttribute('aria-hidden', 'true');
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'od-btn ' + [...sel.classList].filter((c) => c !== 'od-native').join(' '); // inherit class-based width rules (.sig-monitor, .qb-field…)
+  btn.setAttribute('role', 'combobox'); btn.setAttribute('aria-haspopup', 'listbox'); btn.setAttribute('aria-expanded', 'false');
+  const al = sel.getAttribute('aria-label') || sel.getAttribute('title'); if (al) btn.setAttribute('aria-label', al);
+  if (sel.title) btn.title = sel.title;
+  const valEl = document.createElement('span'); valEl.className = 'od-val';
+  const caret = document.createElement('span'); caret.className = 'od-caret'; caret.innerHTML = icon('chevron');
+  btn.append(valEl, caret);
+  const panel = document.createElement('div'); panel.className = 'od-panel'; panel.setAttribute('role', 'listbox');
+  panel.addEventListener('click', (e) => e.stopPropagation());
+  wrap.append(btn, panel);
+
+  let hl = -1;
+  const syncLabel = () => { const o = sel.options[sel.selectedIndex]; valEl.textContent = o ? o.textContent : ''; btn.disabled = sel.disabled; };
+  const buildPanel = () => {
+    panel.innerHTML = '';
+    [...sel.options].forEach((o, i) => {
+      const opt = document.createElement('div');
+      opt.className = 'od-opt'; opt.setAttribute('role', 'option'); opt.dataset.i = i;
+      opt.setAttribute('aria-selected', i === sel.selectedIndex ? 'true' : 'false');
+      opt.innerHTML = `<span class="od-ck">${icon('check')}</span><span>${esc(o.textContent)}</span>`;
+      opt.addEventListener('click', () => choose(i));
+      opt.addEventListener('mousemove', () => setHl(i));
+      panel.appendChild(opt);
+    });
+  };
+  const setHl = (i) => {
+    hl = Math.max(0, Math.min(sel.options.length - 1, i));
+    panel.querySelectorAll('.od-opt').forEach((o) => o.classList.toggle('hl', +o.dataset.i === hl));
+    const a = panel.querySelector('.od-opt.hl'); if (a) a.scrollIntoView({ block: 'nearest' });
+  };
+  const choose = (i) => {
+    if (i < 0 || i >= sel.options.length) return;
+    if (sel.selectedIndex !== i) { sel.selectedIndex = i; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    syncLabel(); close();
+  };
+  const open = () => {
+    if (sel.disabled) return;
+    odCloseAll(wrap); buildPanel(); hl = sel.selectedIndex;
+    panel.classList.add('open'); wrap.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
+    const r = btn.getBoundingClientRect(), below = window.innerHeight - r.bottom, need = Math.min(300, sel.options.length * 34 + 12);
+    panel.classList.toggle('flip', below < need && r.top > below);
+    requestAnimationFrame(() => { panel.classList.add('in'); setHl(hl < 0 ? 0 : hl); });
+  };
+  const close = () => {
+    panel.classList.remove('in'); wrap.classList.remove('open'); btn.setAttribute('aria-expanded', 'false');
+    setTimeout(() => panel.classList.remove('open', 'flip'), 150);
+    btn.focus();
+  };
+  btn.addEventListener('click', (e) => { e.stopPropagation(); wrap.classList.contains('open') ? close() : open(); });
+  btn.addEventListener('keydown', (e) => {
+    const isOpen = wrap.classList.contains('open');
+    if (e.key === 'ArrowDown') { e.preventDefault(); isOpen ? setHl(hl + 1) : open(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); isOpen ? setHl(hl - 1) : open(); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); isOpen ? choose(hl) : open(); }
+    else if (e.key === 'Escape') { if (isOpen) { e.preventDefault(); close(); } }
+    else if (e.key === 'Home' && isOpen) { e.preventDefault(); setHl(0); }
+    else if (e.key === 'End' && isOpen) { e.preventDefault(); setHl(sel.options.length - 1); }
+    else if (e.key.length === 1 && /\S/.test(e.key)) { // type-ahead
+      const q = e.key.toLowerCase(), start = (isOpen ? hl : sel.selectedIndex) + 1;
+      for (let k = 0; k < sel.options.length; k++) {
+        const idx = (start + k) % sel.options.length;
+        if ((sel.options[idx].textContent || '').trim().toLowerCase().startsWith(q)) { isOpen ? setHl(idx) : choose(idx); break; }
+      }
+    }
+  });
+
+  // Stay in sync when the app repopulates options or flips disabled; patch programmatic value sets too.
+  new MutationObserver(() => { syncLabel(); if (wrap.classList.contains('open')) buildPanel(); })
+    .observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+  sel.addEventListener('change', syncLabel);
+  sel.addEventListener('od:refresh', syncLabel);
+  odPatchSetter(sel, 'value'); odPatchSetter(sel, 'selectedIndex');
+  syncLabel();
+}
+function odPatchSetter(el, prop) {
+  if (el['_od_' + prop]) return; el['_od_' + prop] = 1;
+  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, prop);
+  if (!desc || !desc.set) return;
+  Object.defineProperty(el, prop, {
+    configurable: true,
+    get() { return desc.get.call(this); },
+    set(v) { desc.set.call(this, v); this.dispatchEvent(new CustomEvent('od:refresh')); },
+  });
+}
+function enhanceAllSelects(root) { (root || document).querySelectorAll('select:not([data-od])').forEach(enhanceSelect); }
+new MutationObserver((muts) => {
+  for (const m of muts) for (const n of m.addedNodes) {
+    if (n.nodeType !== 1) continue;
+    if (n.tagName === 'SELECT') enhanceSelect(n);
+    else if (n.querySelectorAll) enhanceAllSelects(n);
+  }
+}).observe(document.documentElement, { childList: true, subtree: true });
+enhanceAllSelects(); // initial pass over everything already in the DOM
+
 // Type-ahead Technology quick-filter (toolbar pill). Unlike buildMultiselect's fixed options, this
 // searches the 24k-technology dictionary live via /api/technologies and lets you pick several — the
 // table then filters to jobs mentioning ANY of them. `sel` is a shared array of technology NAMES.

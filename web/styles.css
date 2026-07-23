@@ -72,7 +72,7 @@
 
   .toolbar { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg);
     padding: 8px 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-  select, input[type=search] { appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
+  select, input[type=search], .od-btn { appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
     border-radius: var(--r-md); padding: 6px 11px; font-size: 12.5px; font-family: inherit; outline: none; transition: border-color .12s, box-shadow .12s; }
   select { padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat; background-position: right 10px center; cursor: pointer; }
@@ -92,11 +92,13 @@
   .client-sel { position: relative; display: inline-flex; align-items: center; flex: none; }
   .client-sel .cs-ic { position: absolute; left: 11px; display: inline-flex; color: var(--accent); pointer-events: none; }
   .client-sel .cs-ic .ic { width: 15px; height: 15px; }
-  .client-sel select { height: var(--control-h); min-width: 172px; max-width: 300px; padding-left: 34px; font-weight: 650;
+  .client-sel select, .client-sel .od-btn { height: var(--control-h); min-width: 172px; max-width: 300px; padding-left: 34px; font-weight: 650;
     color: var(--accent-strong); background-color: var(--accent-soft); border-color: var(--accent-line);
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%230f766e' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); }
-  .client-sel select:hover { border-color: var(--accent); }
-  .client-sel select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .client-sel .od-btn { background-image: none; } /* on-design trigger uses a caret element, not the bg chevron */
+  .client-sel .od-btn .od-caret { color: var(--accent); }
+  .client-sel select:hover, .client-sel .od-btn:hover { border-color: var(--accent); }
+  .client-sel select:focus, .client-sel .od.open .od-btn, .client-sel .od-btn:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   .setup { margin: 0 2px 10px; }
   .setup:empty { margin: 0; }
   /* Optional side panel toggle (Top hiring companies) */
@@ -198,7 +200,7 @@
   .field { margin-bottom: 16px; }
   .field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 5px; }
   .field .hint { font-weight: 400; color: var(--faint); font-size: 11.5px; }
-  .field input[type=text], .field input[type=url], .field textarea, .field select {
+  .field input[type=text], .field input[type=url], .field textarea, .field select, .field .od-btn {
     width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 13px; color: var(--ink); outline: none; }
   .field textarea { resize: vertical; min-height: 60px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.5; }
   .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -608,6 +610,35 @@
   .ms-opt input { width: 15px; height: 15px; accent-color: var(--accent); }
   .ms-foot { display: flex; justify-content: space-between; padding: 6px 9px 2px; border-top: 1px solid var(--line2); margin-top: 4px; }
   .ms-foot a { font-size: 12px; cursor: pointer; }
+
+  /* ── On-design single-select — replaces the native <select>. A native select's OPEN menu is drawn by
+        the OS (square, un-themable, foreign blue highlight); this renders the trigger AND the popup in
+        the app's own style. The native <select> stays in the DOM (visually hidden) as the value source,
+        so every existing .value read and change listener keeps working. ── */
+  .od { position: relative; display: inline-flex; vertical-align: middle; max-width: 100%; min-width: 0; }
+  .od.od-full { display: flex; flex: 1 1 auto; width: 100%; }
+  .od-native { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; clip: rect(0 0 0 0); overflow: hidden; }
+  .od-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; cursor: pointer; }
+  .od-btn .od-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .od-btn .od-caret { flex: none; display: inline-flex; color: var(--faint); transition: transform var(--dur-fast); }
+  .od.open .od-btn .od-caret { transform: rotate(180deg); }
+  .od-btn:hover:not([disabled]) { border-color: var(--line-strong); }
+  .od.open .od-btn, .od-btn:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .od-btn[disabled] { opacity: .55; cursor: not-allowed; }
+  .od-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: 100%; width: max-content; max-width: min(340px, 92vw);
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md);
+    box-shadow: var(--shadow-lg, 0 8px 24px rgba(16,24,40,.12)); padding: 5px; max-height: 300px; overflow-y: auto;
+    display: none; opacity: 0; transform: translateY(-4px); transition: opacity var(--dur-fast), transform var(--dur-fast); }
+  .od-panel.open { display: block; }
+  .od-panel.in { opacity: 1; transform: translateY(0); }
+  .od-panel.flip { top: auto; bottom: calc(100% + 6px); transform: translateY(4px); }
+  .od-panel.flip.in { transform: translateY(0); }
+  .od-opt { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; font-size: 12.5px; color: var(--ink); cursor: pointer; white-space: nowrap; }
+  .od-opt:hover, .od-opt.hl { background: #f6f7fb; }
+  .od-opt[aria-selected="true"] { color: var(--accent); font-weight: 600; }
+  .od-opt .od-ck { flex: none; width: 14px; height: 14px; display: inline-flex; align-items: center; color: var(--accent); opacity: 0; }
+  .od-opt[aria-selected="true"] .od-ck { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { .od-btn .od-caret, .od-panel { transition: none; } }
 
   /* per-source structured editor */
   .src-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #fcfcfd; }
