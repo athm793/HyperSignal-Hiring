@@ -6,11 +6,18 @@ import { db } from "../db.ts";
 const cache = new Map<string, string>();
 
 const TITLE_JUNK = /\s*[|–—:·-]\s*(home|homepage|official site|welcome).*$/i;
-function cleanTitle(t: string): string {
+function cleanTitle(t: string, domain: string): string {
   let s = t.replace(/\s+/g, " ").trim();
-  // "Acme — The revenue platform" → "Acme"; keep the part before the first separator when both halves exist
-  const m = /^([^|–—·]{2,60}?)\s*[|–—·]\s+.{3,}$/.exec(s);
-  if (m) s = m[1]!.trim();
+  // Titles are usually "Brand | Tagline" or "Tagline | Brand" — the brand can sit on EITHER side
+  // (Datadog: "Cloud Monitoring as a Service | Datadog"). Prefer the side that matches the domain
+  // stem; if neither matches, take the SHORTER side (brands are short, taglines are long).
+  const parts = s.split(/\s*[|–—·]\s*/).map((p) => p.trim()).filter((p) => p.length >= 2);
+  if (parts.length > 1) {
+    const stem = domain.split(".")[0]!.replace(/[-_]/g, "").toLowerCase();
+    const squash = (x: string) => x.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    s = parts.find((p) => squash(p).includes(stem) || stem.includes(squash(p)))
+      ?? parts.slice().sort((a, b) => a.length - b.length)[0]!;
+  }
   s = s.replace(TITLE_JUNK, "").trim();
   return s.length >= 2 && s.length <= 80 ? s : "";
 }
@@ -35,7 +42,7 @@ export async function resolveCompanyName(domain: string): Promise<string> {
       });
       const html = (await res.text()).slice(0, 20000);
       const t = /<title[^>]*>([^<]{2,200})<\/title>/i.exec(html)?.[1];
-      if (t) name = cleanTitle(t);
+      if (t) name = cleanTitle(t, domain);
     } catch { /* fall through */ }
   }
   // 3) domain stem ("acme-corp.io" → "Acme Corp")

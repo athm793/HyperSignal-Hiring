@@ -1,0 +1,96 @@
+// SEC EDGAR filings — the funding signal, from the official FREE API (no key; SEC asks only for an
+// identifying User-Agent). Two steps per domain:
+//   1. company name → CIK via the stable browse-edgar company search (Atom XML)
+//   2. CIK → recent filings via data.sec.gov/submissions/CIK##########.json
+// Form D = they raised money (filed even when there's no press release). 8-K = material event.
+// S-1/S-1/A = IPO prep. US filers only; the matched CIK + name land in the facts so a wrong
+// name-match is visible, never silent. New filings (vs domain_state) → signals; first scan baseline.
+import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
+
+const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)"; // SEC fair-access policy: identify yourself
+const SIGNAL_FORMS: Record<string, { type: string; label: string }> = {
+  "D": { type: "funding-form-d", label: "Form D — raised capital" },
+  "D/A": { type: "funding-form-d", label: "Form D/A — amended raise" },
+  "8-K": { type: "filing-8k", label: "8-K — material event" },
+  "S-1": { type: "filing-s1", label: "S-1 — IPO registration" },
+  "S-1/A": { type: "filing-s1", label: "S-1/A — amended IPO registration" },
+};
+const RECENT_DAYS = 365; // facts window; signals additionally require post-baseline newness
+
+interface FtsFiling { name: string; cik: string; form: string; date: string; accession: string }
+/** Company name → recent filings of the interesting forms, via EDGAR's official full-text-search
+ *  JSON API (efts.sec.gov — the same backend the EDGAR search UI uses; free, no key). One request
+ *  returns entity name + CIK + form + date + accession per hit. (The older browse-edgar Atom output
+ *  is broken for multi-company results — conformed names come back as Perl "ARRAY(0x…)" garbage.) */
+async function ftsFilings(company: string): Promise<FtsFiling[]> {
+  const url = `https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(`"${company}"`)}&forms=D,8-K,S-1`;
+  const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+  if (!res.ok) return [];
+  const data = await res.json() as { hits?: { hits?: Array<{ _source?: Record<string, unknown> }> } };
+  const out: FtsFiling[] = [];
+  const q = company.toLowerCase();
+  for (const h of data.hits?.hits ?? []) {
+    const s = h._source ?? {};
+    const display = (Array.isArray(s.display_names) ? s.display_names : []).map(String);
+    // display_names look like "Notion Labs, Inc.  (CIK 0001781814)" — require a loose name match so a
+    // full-text hit on some unrelated filing that merely MENTIONS the company can't masquerade as it.
+    const mine = display.find((d) => { const n = d.toLowerCase(); return n.includes(q) || q.includes(n.replace(/\s*\(cik.*$/i, "").trim()); });
+    if (!mine) continue;
+    const cik = /\(cik\s+(\d+)\)/i.exec(mine)?.[1] ?? "";
+    const name = mine.replace(/\s*\(cik.*$/i, "").trim();
+    const form = String((s.root_forms as string[] | undefined)?.[0] ?? s.form ?? "");
+    const date = String(s.file_date ?? "");
+    const accession = String(s.adsh ?? "");
+    if (name && form && date && accession) out.push({ name, cik, form, date, accession });
+  }
+  return out;
+}
+
+export const edgarProducer: SignalProducer = {
+  key: "edgar",
+  label: "SEC filings (funding)",
+  description: "Form D raises, 8-K events, S-1 IPO prep — from the official free SEC EDGAR API. US companies.",
+  needsCompany: true,
+  async check(domain, ctx): Promise<ProducerResult> {
+    const company = (ctx.company ?? "").trim();
+    if (!company) return { facts: { EDGAR: "no company name resolved" }, signals: [] };
+    let filings: FtsFiling[] = [];
+    try { filings = await ftsFilings(company); } catch { /* network — fail soft below */ }
+    if (!filings.length) return { facts: { EDGAR: `no filings found for "${company}"` }, signals: [] };
+
+    const now = Date.now();
+    const interesting = filings
+      .filter((f) => SIGNAL_FORMS[f.form])
+      .sort((a, b) => (a.date < b.date ? 1 : -1));
+    const recent = interesting.filter((f) => now - new Date(f.date).getTime() <= RECENT_DAYS * 86400e3);
+
+    const filer = interesting[0]!;
+    const facts: Record<string, string> = {
+      "SEC filer": `${filer.name}${filer.cik ? ` (CIK ${filer.cik})` : ""}`,
+      "Recent filings": recent.length ? recent.slice(0, 4).map((f) => `${f.form} ${f.date}`).join(", ") : "none of interest in 12mo",
+    };
+    const lastD = interesting.find((f) => f.form.startsWith("D"));
+    if (lastD) facts["Last raise (Form D)"] = lastD.date;
+
+    // State = the accession numbers we've seen; NEW recent ones (post-baseline) become signals.
+    const state: Record<string, string> = { ...(filer.cik ? { cik: filer.cik } : {}) };
+    for (const f of recent) state[`filed:${f.accession}`] = f.form;
+    const prior = dbGetDomainState(domain, "edgar");
+    const signals: SignalDraft[] = [];
+    if (prior.size > 0) {
+      for (const f of recent) {
+        if (prior.has(`filed:${f.accession}`)) continue;
+        const meta = SIGNAL_FORMS[f.form]!;
+        signals.push({
+          dedupKey: `${meta.type}:${domain}:${f.accession}`, type: meta.type,
+          title: `${meta.label} — filed ${f.date}`, company: f.name, observedAt: f.date,
+          url: f.cik ? `https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${f.cik}&type=${encodeURIComponent(f.form)}&dateb=&owner=include&count=10` : null,
+          detail: { form: f.form, date: f.date, accession: f.accession, cik: f.cik || null },
+        });
+      }
+    }
+    dbReplaceDomainState(domain, "edgar", state);
+    return { facts, signals };
+  },
+};

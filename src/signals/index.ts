@@ -5,6 +5,9 @@ import { dbInsertSignal } from "../db.ts";
 import { velocityProducer } from "./velocity.ts";
 import { dnsProducer } from "./dns.ts";
 import { atsSwitchProducer } from "./atsSwitch.ts";
+import { edgarProducer } from "./edgar.ts";
+import { appPresenceProducer } from "./appPresence.ts";
+import { resolveCompanyName } from "./company.ts";
 import type { SignalProducer } from "./types.ts";
 import type { ClientConfig } from "../types.ts";
 
@@ -13,6 +16,8 @@ export const SIGNAL_PRODUCERS: SignalProducer[] = [
   velocityProducer,
   dnsProducer,
   atsSwitchProducer,
+  edgarProducer,
+  appPresenceProducer,
 ];
 
 export const producerByKey = (key: string): SignalProducer | undefined => SIGNAL_PRODUCERS.find((p) => p.key === key);
@@ -25,11 +30,15 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
   const domains = (client.search?.orgDomains ?? []).map((d) => normalizeOrgDomain(String(d ?? ""))).filter(Boolean);
   if (!keys.length || !domains.length) return 0;
   let fresh = 0;
+  const needsCompany = keys.some((k) => producerByKey(k)!.needsCompany);
   for (const domain of domains) {
+    // Resolve the company name once per domain, only when a name-keyed producer is enabled.
+    let company: string | null = null;
+    if (needsCompany) { try { company = await resolveCompanyName(domain); } catch { /* stem fallback inside */ } }
     for (const key of keys) {
       const producer = producerByKey(key)!;
       try {
-        const { signals } = await producer.check(domain, { company: null });
+        const { signals } = await producer.check(domain, { company });
         for (const s of signals) {
           if (dbInsertSignal({
             dedupKey: s.dedupKey, domain, company: s.company ?? null, type: s.type, title: s.title,

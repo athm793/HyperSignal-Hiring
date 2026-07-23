@@ -8,6 +8,7 @@ import { Semaphore } from "./sources/browser.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { dbInsertSignal } from "./db.ts";
 import { producerByKey } from "./signals/index.ts";
+import { resolveCompanyName } from "./signals/company.ts";
 import type { SignalProducer } from "./signals/types.ts";
 
 const CONCURRENCY = Math.max(1, Number(process.env.SIGNAL_CHECK_CONCURRENCY ?? 6));
@@ -46,14 +47,19 @@ export async function runSignalCheck(
   const results: SignalCheckDomainResult[] = [];
   let checked = 0, found = 0, totalHits = 0;
 
+  const needsCompany = producers.some((p) => p.needsCompany);
   const sem = new Semaphore(CONCURRENCY);
   await Promise.all(items.map((domain) => sem.run(async () => {
     if (control?.stopped) return;
     const r: SignalCheckDomainResult = { domain, facts: {}, signals: 0, types: [] };
+    // One name resolution per domain, only when a name-keyed producer is selected.
+    let company: string | null = null;
+    if (needsCompany) { try { company = await resolveCompanyName(domain); } catch { /* stem fallback inside */ } }
+    if (company) r.facts["company"] = { "Resolved name": company };
     for (const producer of producers) {
       if (control?.stopped) break;
       try {
-        const { facts, signals } = await producer.check(domain, { stop: () => !!control?.stopped, company: null });
+        const { facts, signals } = await producer.check(domain, { stop: () => !!control?.stopped, company });
         r.facts[producer.key] = facts;
         for (const s of signals) {
           if (dbInsertSignal({

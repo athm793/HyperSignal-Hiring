@@ -511,6 +511,11 @@ const SIGNAL_TYPES = [
   ["dns-tool-added", "Sending tool added"],
   ["dns-tool-removed", "Sending tool removed"],
   ["ats-switched", "ATS switched"],
+  ["funding-form-d", "Raised (Form D)"],
+  ["filing-8k", "8-K filed"],
+  ["filing-s1", "IPO prep (S-1)"],
+  ["app-published", "App published"],
+  ["app-stale", "App gone stale"],
 ];
 const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
 const sigFamily = (type) => String(type).split("-")[0];
@@ -731,7 +736,7 @@ function scRenderGrid(s) {
   $("scSummary").textContent = rows.length ? `${fmtNum(rows.length)} domain${rows.length === 1 ? "" : "s"} checked` : "";
   $("scBody").innerHTML = rows.length ? rows.map((r) => `
     <tr>
-      <td style="white-space:nowrap"><b>${esc(r.domain)}</b>${r.errors?.length ? ` <span class="tip" data-tip="${esc(r.errors.join("; "))}">!</span>` : ""}</td>
+      <td style="white-space:nowrap"><b>${esc(r.domain)}</b>${r.facts?.company?.["Resolved name"] ? `<div class="sc-fact"><span>${esc(r.facts.company["Resolved name"])}</span></div>` : ""}${r.errors?.length ? ` <span class="tip" data-tip="${esc(r.errors.join("; "))}">!</span>` : ""}</td>
       ${keys.map((k) => {
         const f = r.facts?.[k];
         const entries = f ? Object.entries(f) : [];

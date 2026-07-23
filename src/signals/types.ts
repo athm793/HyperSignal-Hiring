@@ -32,5 +32,6 @@ export interface SignalProducer {
   key: string;                   // stable id stored in configs, e.g. "velocity"
   label: string;                 // UI checkbox label
   description: string;           // UI hint
+  needsCompany?: boolean;        // name-keyed producer (EDGAR/news/WARN/apps) — runner resolves ctx.company
   check(domain: string, ctx: ProducerCtx): Promise<ProducerResult>;
 }
