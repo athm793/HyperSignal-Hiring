@@ -413,6 +413,17 @@
   <div class="view-head"><h2>System</h2><p class="view-sub">Live health, fetch speed, and the history of every fetch and account check.</p></div>
   <div id="sysHealth" class="sys-strip"></div>
   <div class="panel" style="margin-top:16px">
+    <div class="panel-head">
+      <h2>Top technologies</h2>
+      <div class="seg2" id="techLbScope">
+        <button type="button" data-v="search" class="active">Client monitoring</button>
+        <button type="button" data-v="watchlist">Account monitoring</button>
+      </div>
+    </div>
+    <div class="guide" style="margin:0 14px 10px">Which technologies appear most across matched postings in scope — a read on demand and hiring intent. Detected from each job's title and description against the technology dictionary.</div>
+    <div id="techLb" class="tech-lb"><div class="skel" style="padding:14px">Loading…</div></div>
+  </div>
+  <div class="panel" style="margin-top:16px">
     <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
     <div class="tbl-scroll">
       <table>
@@ -486,6 +497,19 @@
       <div class="guide" id="oldCountGuide">—</div>
     </div>
     <div class="guide">To remove old jobs <b>right now</b>, use <b>Hide old…</b> on the postings table. It's scoped to exactly what you're viewing — one monitor, or every monitor in the current tab (Client or Account Monitoring) — and it's <b>reversible</b>: jobs stay in the database and you can <b>Restore</b> them anytime. Uses the day count above.</div>
+
+    <div class="sec">Technologies</div>
+    <div class="field">
+      <label>Detection dictionary <span class="tip" data-tip="HyperSignal scans every job's title and description for these technologies and tags the ones it finds — powering the 'Technology (detected)' filter, the drawer chips, and the Top technologies leaderboard. All local, no cost.">i</span></label>
+      <div class="guide" id="techCount">—</div>
+      <textarea id="techImport" rows="5" placeholder="Paste a list — one per line (e.g. React), or name,category,alias1|alias2 — or the TheirStack CSV (with a Technology,Category header)." style="width:100%;resize:vertical;font-size:12.5px"></textarea>
+      <div class="inline" style="gap:10px;margin-top:8px;align-items:center">
+        <label class="radio"><input type="radio" name="techMode" value="merge" checked/> Merge (add &amp; update)</label>
+        <label class="radio"><input type="radio" name="techMode" value="replace"/> Replace all</label>
+        <button class="btn" id="techImportBtn" type="button">Import list</button>
+        <span class="msg" id="techMsg"></span>
+      </div>
+    </div>
 
     <div class="sec">Webhook delivery</div>
     <div class="field">

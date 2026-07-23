@@ -6,6 +6,11 @@
 import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
+import { registerTechTagger } from "./db.ts";
+import { seedTechnologiesIfEmpty } from "./techSeed.ts";
+import { tagJobTech, backfillTech, techReady } from "./techDetect.ts";
+import { db as _db } from "./db.ts";
+const dbJobTechCount = () => (_db.prepare("SELECT COUNT(*) c FROM job_technologies").get() as { c: number }).c;
 
 // A stray scraper/browser error must never crash the server.
 process.on("unhandledRejection", (e) => console.error("[unhandledRejection]", e));
@@ -23,6 +28,12 @@ startServer(port); // listens immediately; the dashboard shows a loading screen 
 // poll are served before the synchronous backfill briefly blocks the event loop.
 setTimeout(() => {
   try {
+    // Technology dictionary: seed from the local CSV on first boot, register the ingest-time tagger,
+    // and backfill detections over existing jobs if none are recorded yet.
+    seedTechnologiesIfEmpty();
+    registerTechTagger(tagJobTech);
+    if (techReady() && (dbJobTechCount() === 0)) backfillTech();
+
     const clients = init(); // seed YAML → DB, load, schedule, backfill
     if (!clients.length) console.error("No client configs found. Add one via the dashboard or in clients/*.yaml.");
     console.log(`Loaded ${clients.length} client(s): ${clients.map((c) => c.name).join(", ") || "(none)"}`);

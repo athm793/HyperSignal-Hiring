@@ -300,12 +300,23 @@
   .jd-sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); margin: 16px 0 8px; }
   .jd-tools { display: flex; flex-wrap: wrap; gap: 5px; }
   .chip.tool { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .chip.tech { background: var(--ok-soft, #e7f6ec); color: var(--ok, #1a7f43); font-weight: 600; }
   .jd-desc { font-size: 12.5px; line-height: 1.6; color: var(--ink); white-space: pre-wrap; word-break: break-word;
     max-height: 340px; overflow-y: auto; padding: 12px; background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; }
   .jd-links { margin-top: 16px; }
   .jd-dates { margin-top: 12px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
   .qb-val-sm { max-width: 84px; }
   .qb-dash { color: var(--faint); }
+  .qb-tech { display: inline-flex; }
+  /* Top-technologies leaderboard (System view) */
+  .tech-lb { padding: 6px 14px 14px; }
+  .tlb-row { display: grid; grid-template-columns: minmax(0, 180px) 1fr 52px; align-items: center; gap: 12px; padding: 5px 0; }
+  .tlb-name { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tlb-bar { height: 8px; background: var(--line2); border-radius: 999px; overflow: hidden; }
+  .tlb-fill { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+  .tlb-n { font-size: 12.5px; font-weight: 700; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .radio { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+  @media (max-width: 640px) { .tlb-row { grid-template-columns: minmax(0, 110px) 1fr 44px; gap: 8px; } }
 
   /* On-design confirm / alert dialog (replaces native confirm()/alert()) */
   .cfm-bg { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 20px;

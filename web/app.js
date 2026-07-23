@@ -295,6 +295,7 @@ async function loadSystem() {
     $("sysHealth").innerHTML = cards.map(([l, v, s]) => `<div class="sys-card"><div class="sys-l">${esc(l)}</div><div class="sys-v">${esc(String(v))}</div><div class="sys-s">${esc(s)}</div></div>`).join("");
   } catch { $("sysHealth").innerHTML = '<div class="sys-card"><div class="sys-s">Couldn\'t load health — restart the app to update it.</div></div>'; }
   loadRuns();
+  loadTechLeaderboard();
 }
 async function loadRuns() {
   const p = new URLSearchParams({ limit: runs.limit, offset: runs.offset, sort: runs.sort, dir: runs.dir });
@@ -323,6 +324,27 @@ async function loadRuns() {
 }
 $("runsPrev").onclick = () => { runs.offset = Math.max(0, runs.offset - runs.limit); loadRuns(); };
 $("runsNext").onclick = () => { runs.offset += runs.limit; loadRuns(); };
+
+// ---- Top-technologies leaderboard (System view) ----
+let techLbScope = "search";
+async function loadTechLeaderboard() {
+  const box = $("techLb"); if (!box) return;
+  let d; try { d = await (await fetch("/api/technologies/leaderboard?kind=" + encodeURIComponent(techLbScope))).json(); } catch { box.innerHTML = '<div class="skel" style="padding:14px">Couldn\'t load.</div>'; return; }
+  const items = d.items || [];
+  if (!items.length) { box.innerHTML = '<div class="empty" style="padding:18px">No technologies detected in matched postings yet. Run a fetch, or widen the scope.</div>'; return; }
+  const max = items[0].jobs || 1;
+  box.innerHTML = items.map((t) => `
+    <div class="tlb-row">
+      <span class="tlb-name" title="${esc(t.name)}${t.category ? " · " + esc(t.category) : ""}">${esc(t.name)}</span>
+      <span class="tlb-bar"><span class="tlb-fill" style="width:${Math.max(4, Math.round((t.jobs / max) * 100))}%"></span></span>
+      <span class="tlb-n">${fmtNum(t.jobs)}</span>
+    </div>`).join("");
+}
+$("techLbScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
+  techLbScope = b.dataset.v;
+  $("techLbScope").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+  loadTechLeaderboard();
+});
 
 // ---- Companies view (hiring-signal rollup + score + GTM export) ----
 let coState = { sort: "score", dir: "desc", offset: 0, limit: 15, total: 0 };
@@ -505,7 +527,8 @@ function openJobDrawer(r) {
     </div>
     ${monitors.length ? `<div class="jd-monitors">${monitors.map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</div>` : ""}
     <div class="jd-facts">${factsHtml}</div>
-    ${tools.length ? `<div class="jd-sec">Tools & tech</div><div class="jd-tools">${tools.slice(0, 40).map(t => `<span class="chip tool">${esc(String(t))}</span>`).join("")}</div>` : ""}
+    ${tools.length ? `<div class="jd-sec">Tools & tech (from posting)</div><div class="jd-tools">${tools.slice(0, 40).map(t => `<span class="chip tool">${esc(String(t))}</span>`).join("")}</div>` : ""}
+    <div id="jdTechSec" hidden><div class="jd-sec">Detected technologies</div><div class="jd-tools" id="jdTech"></div></div>
     <div class="jd-sec">Description</div>
     <div class="jd-desc">${r.description ? esc(r.description) : '<span style="color:var(--faint)">No description captured for this posting.</span>'}</div>
     <div class="jd-links">
@@ -517,6 +540,13 @@ function openJobDrawer(r) {
       ${r.postedAt ? `Posted ${fmtAgo(r.postedAt)}` : ""}${r.matchedAt ? ` · Found ${fmtAgo(r.matchedAt)}` : ""}${r.lastSeenAt ? ` · Last seen ${fmtAgo(r.lastSeenAt)}` : ""}
     </div>`;
   $("jdBg").classList.add("open"); $("jobDrawer").classList.add("open");
+  // Detected technologies (async — the n-gram detections stored per job, distinct from the posting's own tool tags)
+  if (r.id) fetch(`/api/jobs/${encodeURIComponent(r.id)}/technologies`).then(x => x.json()).then((d) => {
+    const techs = d.technologies || []; if (!techs.length) return;
+    const sec = $("jdTechSec"), box = $("jdTech"); if (!sec || !box) return; // drawer may have closed
+    box.innerHTML = techs.slice(0, 60).map(t => `<span class="chip tech">${esc(String(t))}</span>`).join("");
+    sec.hidden = false;
+  }).catch(() => {});
   // drawer star/hide actions
   $("jdStar").onclick = async () => {
     const on = !Number(r.starred); r.starred = on ? 1 : 0;
@@ -1357,8 +1387,30 @@ async function openSettings() {
   paintSpeed(s.fetchSpeed);
   $("setNotify").checked = localStorage.getItem(NOTIFY_KEY) === "1"; paintNotifyGuide();
   $("settingsMsg").textContent = "";
+  refreshTechCount();
   $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
 }
+async function refreshTechCount() {
+  try { const r = await (await fetch("/api/technologies")).json(); $("techCount").innerHTML = `<b>${fmtNum(r.count)}</b> technologies in the detection dictionary.`; }
+  catch { $("techCount").textContent = "—"; }
+}
+$("techImportBtn").onclick = async () => {
+  const text = $("techImport").value.trim();
+  const msg = $("techMsg");
+  if (!text) { msg.textContent = "Paste a list first."; msg.className = "msg err"; return; }
+  const mode = document.querySelector('input[name="techMode"]:checked')?.value || "merge";
+  if (mode === "replace" && !await uiConfirm("Replace the ENTIRE technology dictionary with this list? Every job is then re-scanned against the new list. This can't be undone.", { title: "Replace dictionary", confirmLabel: "Replace" })) return;
+  msg.textContent = "Importing + re-scanning jobs…"; msg.className = "msg";
+  $("techImportBtn").disabled = true;
+  try {
+    const res = await fetch("/api/technologies/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, mode }) });
+    const d = await res.json();
+    if (!res.ok) { msg.textContent = d.error || "Import failed."; msg.className = "msg err"; return; }
+    msg.textContent = `Imported ${fmtNum(d.imported)} · ${fmtNum(d.total)} total · re-tagged ${fmtNum(d.retagged)} jobs.`; msg.className = "msg ok";
+    $("techImport").value = ""; refreshTechCount();
+  } catch { msg.textContent = "Import failed."; msg.className = "msg err"; }
+  finally { $("techImportBtn").disabled = false; }
+};
 const closeSettings = () => { $("settingsBg").classList.remove("open"); $("settingsDrawer").classList.remove("open"); };
 const setMsg = (t, err) => { const m = $("settingsMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
 
@@ -1932,7 +1984,8 @@ const QB_FIELDS = [
   { key: "salaryMax", label: "Salary max ($/yr)", type: "number" },
   { key: "yoe", label: "Years of experience", type: "number" },
   { key: "companySize", label: "Company size (employees)", type: "number" },
-  { key: "tools", label: "Tool / tech", type: "list" },
+  { key: "tools", label: "Tool / tech (raw)", type: "list" },
+  { key: "tech", label: "Technology (detected)", type: "tech" },
   { key: "monitor", label: "Matched by (monitor)", type: "monitor",
     options: () => [...CONFIGS.map((c) => c.name), ...AC_MONITORS.map((a) => a.id)], // checks use their stable "ac:<id>" value
     optLabel: (v) => monitorLabel(v) },
@@ -1946,6 +1999,7 @@ const QB_OPS = {
   date: [["withindays", "within last N days"], ["olderdays", "older than N days"]],
   number: [["gte", "at least"], ["lte", "at most"], ["between", "between"], ["nempty", "has a value"], ["empty", "has no value"]],
   list: [["has", "includes"], ["nhas", "does not include"], ["nempty", "has any"], ["empty", "has none"]],
+  tech: [["has", "includes"], ["nhas", "does not include"], ["nempty", "has any"], ["empty", "has none"]],
   monitor: [["anyof", "is any of"], ["noneof", "is none of"]],
 };
 let qbStateOpts = []; // states present in scope (filled from /api/stats.byState)
@@ -2046,6 +2100,7 @@ function renderCond(cond, group) {
   }
   else if (vk === "scalar") {
     if (fd.type === "enum" || fd.type === "monitor") row.appendChild(qbEnumValue(cond, fd));
+    else if (fd.type === "tech") row.appendChild(qbTechValue(cond));
     else { const inp = document.createElement("input"); inp.type = "text"; inp.value = cond.value ?? ""; inp.placeholder = fd.type === "list" ? "tool name…" : "value…"; inp.className = "qb-val"; inp.oninput = () => cond.value = inp.value; row.appendChild(inp); }
   }
   const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "×"; rm.title = "Remove condition"; rm.onclick = () => { group.children.splice(group.children.indexOf(cond), 1); renderBuilder(); };
@@ -2063,6 +2118,29 @@ function qbEnumValue(cond, fd) {
   for (const o of opts) { const lab = document.createElement("label"); lab.className = "ms-opt"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = cond.value.includes(o); cb.onchange = () => { if (cb.checked) { if (!cond.value.includes(o)) cond.value.push(o); } else cond.value = cond.value.filter((x) => x !== o); paint(); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(" " + (fd.optLabel ? fd.optLabel(o) : o))); panel.appendChild(lab); }
   btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
   wrap.appendChild(btn); wrap.appendChild(panel); return wrap;
+}
+// Technology value input: a text box with a live typeahead over the detected-technology dictionary
+// (/api/technologies?q=). Backed by a native <datalist> so it needs no popover plumbing; the stored
+// value stays free text so a name the dictionary lacks is still usable.
+let qbTechListSeq = 0;
+function qbTechValue(cond) {
+  const wrap = document.createElement("span"); wrap.className = "qb-tech";
+  const listId = "qbtl-" + (++qbTechListSeq);
+  const dl = document.createElement("datalist"); dl.id = listId;
+  const inp = document.createElement("input"); inp.type = "text"; inp.className = "qb-val"; inp.placeholder = "e.g. React"; inp.value = cond.value ?? ""; inp.setAttribute("list", listId); inp.autocomplete = "off";
+  let t;
+  inp.oninput = () => {
+    cond.value = inp.value;
+    const q = inp.value.trim(); clearTimeout(t);
+    if (q.length < 2) { dl.innerHTML = ""; return; }
+    t = setTimeout(async () => {
+      try {
+        const r = await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json();
+        dl.innerHTML = (r.items || []).map((it) => `<option value="${esc(it.name)}">${it.category ? esc(it.category) : ""}</option>`).join("");
+      } catch { /* typeahead is best-effort */ }
+    }, 180);
+  };
+  wrap.appendChild(inp); wrap.appendChild(dl); return wrap;
 }
 function refreshAdvBadges() {
   const set = (id, scope) => { const b = $(id); if (b) { const n = countConds(state.adv[scope]); b.hidden = !n; b.textContent = n; } };
@@ -2112,6 +2190,18 @@ function hitField(hit, key) {
 function evalCond(c, hit, cs) {
   const ft = QB_FIELD(c.field).type;
   if (ft === "monitor") return true; // account-check hits have no monitor; server-only field
+  if (ft === "tech") {
+    // Account-check hits aren't tech-indexed, so approximate detection with a word-boundary match of
+    // the technology name in title + description (parity gap vs the server's dictionary is noted in the
+    // builder tooltip). empty/nempty can't be determined client-side → treated as a no-op (always pass).
+    if (c.op === "empty" || c.op === "nempty") return true;
+    const hay = `${hit.title || ""} ${hit.description || ""}`;
+    const term = String(c.value || "").trim();
+    if (!term) return c.op !== "has";
+    const rx = new RegExp("(^|[^A-Za-z0-9+#.])" + term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^A-Za-z0-9+#.]|$)", "i");
+    const found = rx.test(hay);
+    return c.op === "has" ? found : !found;
+  }
   const v = hitField(hit, c.field);
   const S = (x) => x == null ? "" : String(x);
   const norm = (x) => cs ? S(x) : S(x).toLowerCase();

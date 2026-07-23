@@ -50,6 +50,20 @@ db.exec(`
     created_at TEXT DEFAULT (datetime('now')),
     UNIQUE(job_id, client)
   );
+  CREATE TABLE IF NOT EXISTS technologies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    canonical TEXT NOT NULL UNIQUE,     -- lowercased dedup key
+    category TEXT,
+    aliases TEXT,                       -- JSON array of alternate names
+    companies_count INTEGER DEFAULT 0,  -- popularity (from the source list) — ranks the leaderboard
+    jobs_count INTEGER DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS job_technologies (
+    job_id TEXT NOT NULL,
+    tech_id INTEGER NOT NULL,
+    PRIMARY KEY (job_id, tech_id)
+  );
   CREATE TABLE IF NOT EXISTS fetch_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     fetch_key TEXT, client TEXT, kind TEXT,
@@ -114,6 +128,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
   CREATE INDEX IF NOT EXISTS idx_fetch_runs_started ON fetch_runs(started_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_job_tech_tech ON job_technologies(tech_id);
 `);
 
 // A 'running' row can only be live in memory; after a restart there's no run behind it, so any
@@ -565,6 +580,39 @@ export function dbHealth(): Record<string, unknown> {
   };
 }
 
+// ---- Technologies: dictionary lookup + per-job detections ----
+/** Typeahead over the dictionary (by popularity), for the filter picker. */
+export function dbTechSearch(q: string, limit = 20): Array<{ id: number; name: string; category: string | null }> {
+  const like = `%${q}%`;
+  return db.prepare(
+    `SELECT id, name, category FROM technologies WHERE name LIKE ? ORDER BY (LOWER(name) = LOWER(?)) DESC, companies_count DESC, name ASC LIMIT ?`,
+  ).all(like, q, Math.min(limit, 50)) as Array<{ id: number; name: string; category: string | null }>;
+}
+/** Names of the technologies detected on one job (for the detail drawer). */
+export function dbJobTechnologies(jobId: string): string[] {
+  return (db.prepare(
+    `SELECT t.name FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = ? ORDER BY t.companies_count DESC, t.name`,
+  ).all(jobId) as Array<{ name: string }>).map((r) => r.name);
+}
+/** Most-mentioned technologies across matches in scope (the leaderboard). */
+export function dbTechLeaderboard(scope: { client?: string; clients?: string[] }, limit = 20): Array<{ name: string; category: string | null; jobs: number }> {
+  let w = "m.dismissed = 0"; const p: (string | number | null)[] = [];
+  if (scope.client) { w += " AND m.client = ?"; p.push(scope.client); }
+  else if (scope.clients) { if (!scope.clients.length) w += " AND 1=0"; else { w += " AND m.client IN (" + scope.clients.map(() => "?").join(",") + ")"; for (const c of scope.clients) p.push(c); } }
+  p.push(Math.min(limit, 100));
+  return db.prepare(
+    `SELECT t.name, t.category, COUNT(DISTINCT jt.job_id) AS jobs
+     FROM job_technologies jt
+     JOIN technologies t ON t.id = jt.tech_id
+     JOIN matches m ON m.job_id = jt.job_id
+     WHERE ${w}
+     GROUP BY t.id ORDER BY jobs DESC, t.companies_count DESC LIMIT ?`,
+  ).all(...p) as Array<{ name: string; category: string | null; jobs: number }>;
+}
+export function dbTechCount(): number {
+  return (db.prepare("SELECT COUNT(*) c FROM technologies").get() as { c: number }).c;
+}
+
 // ---- Triage: star a job (per-job flag) ----
 const setStar = db.prepare("UPDATE raw_jobs SET starred = ? WHERE id = ?");
 /** Set/clear a job's star. Returns the new state, or null if the job doesn't exist. */
@@ -602,9 +650,13 @@ export function upsertJob(j: RawJob): boolean {
     ftsSyncFromRow(j.id);
   } else {
     ftsSync(j.id, j.title, j.company ?? null, desc); // newly inserted → index it
+    tagTech?.(j.id, `${j.title} ${desc ?? ""}`);     // detect technologies mentioned (lazy import avoids a cycle)
   }
   return res.changes > 0;
 }
+// Technology tagger, injected after boot to avoid a circular import (techDetect imports db).
+let tagTech: ((jobId: string, text: string) => number) | null = null;
+export function registerTechTagger(fn: (jobId: string, text: string) => number): void { tagTech = fn; }
 // Re-read the stored row and refresh its FTS entry (used after a raw/description update).
 const ftsRowStmt = db.prepare("SELECT id, title, company, description FROM raw_jobs WHERE id = ?");
 function ftsSyncFromRow(id: string): void {
@@ -765,7 +817,7 @@ export function sanitizeFts(input: string): string | null {
 export interface QueryCond { field: string; op: QueryOp; value?: string | number | string[]; }
 export interface QueryGroup { combinator: "AND" | "OR"; children: Array<QueryCond | QueryGroup>; caseSensitive?: boolean; }
 
-type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list" | "fts";
+type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list" | "fts" | "tech";
 // json_extract expressions read the rich facet set stored on every hiring.cafe/ATS job's raw payload.
 const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
   anytext: { expr: "", type: "fts" }, // full-text fuzzy across title+company+description (FTS5)
@@ -783,6 +835,7 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
   companySize: { expr: "json_extract(j.raw,'$.employees')", type: "number" },
   // tools/tech list (raw.tools is a JSON array) — has/doesn't-have a named tool
   tools: { expr: "json_extract(j.raw,'$.tools')", type: "list" },
+  tech: { expr: "", type: "tech" },       // detected technology (job_technologies ⋈ technologies by name)
   monitor: { expr: "", type: "monitor" }, // special: compiles to an EXISTS over matches.client
 };
 const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
@@ -794,6 +847,7 @@ const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
   number: new Set(["gte", "lte", "between", "empty", "nempty"]),
   list: new Set(["has", "nhas", "empty", "nempty"]),
   fts: new Set(["matches", "nmatches"]),
+  tech: new Set(["has", "nhas", "anyof", "noneof"]),
 };
 // FTS column filter for a given text field (which raw_jobs column the fuzzy match scopes to).
 const FTS_COLUMN: Record<string, string> = { title: "title", company: "company", description: "description" };
@@ -828,6 +882,12 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     const vs = arr(c.value); if (!vs.length) return "1=1";
     const ex = monitorExists(vs, out);
     return (c.op === "isnot" || c.op === "noneof") ? `NOT ${ex}` : ex;
+  }
+  if (def.type === "tech") { // job mentions one of these detected technologies (matched by name, case-insensitive)
+    const vs = arr(c.value); if (!vs.length) return "1=1";
+    for (const v of vs) out.push(v.toLowerCase());
+    const ex = `EXISTS (SELECT 1 FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id AND LOWER(t.name) IN (${vs.map(() => "?").join(",")}))`;
+    return (c.op === "nhas" || c.op === "noneof") ? `NOT ${ex}` : ex;
   }
   // Fuzzy full-text (FTS5): the `anytext` field matches all columns; a text field's matches/nmatches
   // scopes to that column. Input is sanitized (never raw) before it reaches MATCH.
@@ -1158,7 +1218,8 @@ export function dbAdminJobsForExport(f: AdminJobFilter): Array<Record<string, un
     `SELECT j.source, j.title, j.company, j.location, j.state, j.remote, j.url,
             j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.raw, j.description,
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
-            (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
+            (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients,
+            (SELECT GROUP_CONCAT(t.name, '; ') FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id) AS technologies
      FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC`,
   ).all(...params) as Array<Record<string, unknown>>;
 }
@@ -1198,6 +1259,7 @@ export function dbDeleteJob(id: string): boolean {
   const clients = (clientsOfJob.all(id) as { client: string }[]).map((r) => r.client);
   db.prepare("DELETE FROM matches WHERE job_id = ?").run(id);
   db.prepare("DELETE FROM job_origins WHERE job_id = ?").run(id);
+  db.prepare("DELETE FROM job_technologies WHERE job_id = ?").run(id);
   if (ftsReady) ftsDel!.run(id);
   const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
   for (const c of clients) refreshCompanyRollup(c);
@@ -1218,10 +1280,11 @@ export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter
   const touched = new Set<string>();
   const delM = db.prepare("DELETE FROM matches WHERE job_id = ?");
   const delO = db.prepare("DELETE FROM job_origins WHERE job_id = ?");
+  const delT = db.prepare("DELETE FROM job_technologies WHERE job_id = ?");
   const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
   db.exec("BEGIN");
   try {
-    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delO.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
+    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delO.run(id); delT.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   for (const c of touched) refreshCompanyRollup(c);

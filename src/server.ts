@@ -7,7 +7,10 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
-  dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
+  dbTechSearch, dbJobTechnologies, dbTechLeaderboard, dbTechCount, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+import { importTechnologies, parseImport } from "./techSeed.ts";
+import { backfillTech } from "./techDetect.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -142,6 +145,31 @@ export function startServer(port: number): void {
       };
       res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
+  });
+
+  // Technologies: typeahead for the filter picker, per-job detections, leaderboard, and list import.
+  app.get("/api/technologies", (req, res) => {
+    const q = req.query.q ? String(req.query.q) : "";
+    res.json({ count: dbTechCount(), items: q ? dbTechSearch(q, 20) : [] });
+  });
+  app.get("/api/jobs/:id/technologies", (req, res) => {
+    res.json({ technologies: dbJobTechnologies(req.params.id) });
+  });
+  app.get("/api/technologies/leaderboard", (req, res) => {
+    const scope = req.query.client ? { client: String(req.query.client) } : { clients: namesOfKind(req.query.kind) };
+    res.json({ items: dbTechLeaderboard(scope, 25) });
+  });
+  app.post("/api/technologies/import", (req, res) => {
+    const text = typeof req.body?.text === "string" ? req.body.text : "";
+    const mode = req.body?.mode === "replace" ? "replace" : "merge";
+    if (!text.trim()) return res.status(400).json({ error: "no list content" });
+    try {
+      const rows = parseImport(text);
+      if (!rows.length) return res.status(400).json({ error: "no technologies parsed from the input" });
+      const n = importTechnologies(rows, mode);
+      const tagged = backfillTech(); // re-detect over existing jobs with the new dictionary
+      res.json({ ok: true, imported: n, total: dbTechCount(), retagged: tagged });
+    } catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
 
   // System health: live gate state + DB/content stats (the System panel's top strip).
@@ -433,7 +461,7 @@ export function startServer(port: number): void {
     let rows: ReturnType<typeof dbAdminJobsForExport>;
     try { rows = dbAdminJobsForExport(adminFilter(req.query as Record<string, unknown>)); }
     catch (e) { return res.status(400).json({ error: (e as Error).message }); } // bad filter → 400, not 500
-    const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "posted_at", "first_seen_at", "url", "description"];
+    const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "technologies", "posted_at", "first_seen_at", "url", "description"];
     const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => {
       // The stored description column (scraped JD, or composed from hiring.cafe's structured fields)
@@ -442,7 +470,7 @@ export function startServer(port: number): void {
       const rec: Record<string, unknown> = {
         company: r.company, title: r.title, location: r.location, state: r.state, remote: r.remote ? "yes" : "no",
         status: r.status, source: r.source, domain: r.domain, matches: r.matchCount, clients: r.clients,
-        posted_at: r.postedAt, first_seen_at: r.seenAt, url: r.url, description,
+        technologies: r.technologies, posted_at: r.postedAt, first_seen_at: r.seenAt, url: r.url, description,
       };
       return cols.map((c) => cell(rec[c])).join(",");
     });
