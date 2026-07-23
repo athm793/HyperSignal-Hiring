@@ -14,7 +14,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
-import { deliverSignals, isRealtime } from "./delivery.ts";
+import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
@@ -767,9 +767,9 @@ export function startServer(port: number): void {
   interface ScRun { control: { stopped: boolean; paused?: boolean }; results: SignalCheckDomainResult[]; listeners: Set<(e: string, d: unknown) => void> }
   const scRuns = new Map<string, ScRun>();
 
-  function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false) {
+  function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false, webhook?: string) {
     const uniqueTotal = new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean)).size;
-    if (resume) dbFinishSignalCheck(id, "running"); else dbCreateSignalCheck(id, name, { domains, signals: signalKeys }, uniqueTotal);
+    if (resume) dbFinishSignalCheck(id, "running"); else dbCreateSignalCheck(id, name, { domains, signals: signalKeys, webhook: webhook || "" }, uniqueTotal);
     const run: ScRun = { control: { stopped: false }, results: [], listeners: new Set() };
     scRuns.set(id, run);
     const scKey = "sc:" + id;
@@ -795,6 +795,11 @@ export function startServer(port: number): void {
         broadcast("done", { status });
         fetchDone(scKey, totals());
         dbFinishRun(runId, totals());
+        // "One-off checks can POST too": deliver this check's new signals to its webhook (resume reads it back).
+        if (status === "done") {
+          const hook = webhook ?? (() => { try { return JSON.parse(String((dbGetSignalCheck(id) as { params?: string })?.params ?? "{}")).webhook; } catch { return ""; } })();
+          if (hook) { try { const n = await deliverCheckSignals(id, hook); if (n) console.log(`[deliver-signals:check ${id.slice(0, 8)}] sent ${n}`); } catch (e) { console.warn(`[deliver-signals:check] ${(e as Error).message}`); } }
+        }
       } catch (e) {
         const status = run.control.paused ? "paused" : "error";
         dbFinishSignalCheck(id, status, status === "error" ? (e as Error).message : null);
@@ -907,8 +912,9 @@ export function startServer(port: number): void {
     const signalKeys = (Array.isArray(req.body?.signals) ? req.body.signals.map(String) : []).filter((k: string) => SIGNAL_PRODUCERS.some((p) => p.key === k));
     if (!signalKeys.length) return res.status(400).json({ error: "Pick at least one signal type" });
     const name = String(req.body?.name ?? "").trim() || `Signal check — ${new Date().toLocaleString()}`;
+    const webhook = typeof req.body?.webhook === "string" ? req.body.webhook.trim() : ""; // optional: POST findings
     const id = randomUUID();
-    startSignalCheckRun(id, name, list, signalKeys);
+    startSignalCheckRun(id, name, list, signalKeys, false, webhook);
     res.json({ id, name, count: list.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });
   });
   app.get("/api/signal-checks", (req, res) => {

@@ -874,6 +874,13 @@ export function getUndeliveredSignals(client: string): Array<Record<string, unkn
      FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0 ORDER BY created_at ASC`,
   ).all(client) as Array<Record<string, unknown>>;
 }
+/** Undelivered signals from a one-off check (for its optional webhook). */
+export function getUndeliveredCheckSignals(checkId: string): Array<Record<string, unknown>> {
+  return db.prepare(
+    `SELECT id, domain, company, type, title, detail, url, observed_at, created_at
+     FROM signals WHERE check_id = ? AND delivered = 0 AND dismissed = 0 ORDER BY created_at ASC`,
+  ).all(checkId) as Array<Record<string, unknown>>;
+}
 export function markSignalDelivered(id: number): void {
   db.prepare("UPDATE signals SET delivered = 1 WHERE id = ?").run(id);
 }

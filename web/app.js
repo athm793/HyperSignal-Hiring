@@ -896,7 +896,7 @@ $("scRun").onclick = async () => {
   setBtnLoading("scRun", true, "Starting…");
   try {
     const res = await fetch("/api/signal-checks", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: $("scName").value.trim(), domains, signals }) });
+      body: JSON.stringify({ name: $("scName").value.trim(), domains, signals, webhook: ($("scWebhook")?.value || "").trim() }) });
     const d = await res.json();
     if (!res.ok) return msg(d.error || "Couldn't start", true);
     toast(`Checking ${fmtNum(d.count)} domain${d.count === 1 ? "" : "s"} for ${signals.length} signal type${signals.length === 1 ? "" : "s"}…`);
@@ -2012,10 +2012,12 @@ async function openWatchlist(name) {
     $("wlSince").value = String(s.datePostedDays || 0);
     $("wlCadence").value = c.refreshCron || "0 */6 * * *";
     $("wlWebhook").value = c.delivery?.webhook_url || "";
+    renderWlSigRoutes(c.signal_webhooks);
   } else {
     $("wlName").value = ""; $("wlDomains").value = ""; $("wlKeywords").value = ""; $("wlExclude").value = "";
     wlTechSel = [];
     $("wlSince").value = "0"; $("wlCadence").value = "0 */6 * * *"; $("wlWebhook").value = ""; $("wlActive").checked = true;
+    renderWlSigRoutes({});
   }
   buildTechPicker("wlTechPicker", wlTechSel);
   renderWlSignals(wlSignalsSel);
@@ -2035,7 +2037,25 @@ function collectWatchlist() {
     refreshCron: $("wlCadence").value,
     signals: wlSelectedSignals(),
     delivery: { webhook_url: $("wlWebhook").value.trim(), mode: "realtime" },
+    signal_webhooks: collectSigWebhooks(),
   };
+}
+// Per-signal-type webhook routing (watchlist): a URL per signal family; non-empty ones override the
+// default webhook for that family. Keys are signal FAMILIES (first segment of the type).
+const SIGNAL_ROUTE_FAMILIES = [
+  ["funding", "Funding (SEC)"], ["warn", "Layoffs (WARN)"], ["ads", "Meta ads"], ["velocity", "Hiring velocity"],
+  ["news", "News"], ["ph", "Product Hunt"], ["ats", "ATS change"], ["tech", "Tech change"],
+];
+function renderWlSigRoutes(map) {
+  const box = $("wlSigRoutes"); if (!box) return; map = map || {};
+  box.innerHTML = SIGNAL_ROUTE_FAMILIES.map(([fam, label]) =>
+    `<div class="wl-route"><span class="wl-route-lbl">${esc(label)}</span>
+      <input type="url" data-sigwh="${fam}" value="${esc(map[fam] || "")}" placeholder="default webhook" /></div>`).join("");
+}
+function collectSigWebhooks() {
+  const out = {};
+  document.querySelectorAll('#wlSigRoutes input[data-sigwh]').forEach((i) => { const v = i.value.trim(); if (v) out[i.dataset.sigwh] = v; });
+  return out;
 }
 async function saveWatchlist() {
   const cfg = collectWatchlist();

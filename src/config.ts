@@ -51,6 +51,9 @@ const clientSchema = z.object({
     mode: z.enum(["realtime", "scheduled"]).optional(),
     schedule: z.string().optional(),
   }).nullish(),
+  // Per-signal-type webhook routing: signal FAMILY ("funding"/"warn"/"velocity"/…) → URL. A signal
+  // whose family is here POSTs to that URL instead of delivery.webhook_url; unlisted families fall back.
+  signal_webhooks: z.record(z.string(), z.union([z.string().url(), z.literal("")])).optional(),
 }).refine(
   (c) => c.kind !== "watchlist" || ((c.search?.orgDomains ?? []).filter(Boolean).length > 0),
   { message: "A watchlist needs at least one domain to monitor", path: ["search", "orgDomains"] },

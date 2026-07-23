@@ -420,6 +420,13 @@
   /* Quick single-domain check box (Checks tab) */
   .sig-quickcheck { display: flex; gap: 8px; margin: 10px 0; }
   .sig-quickcheck input { flex: 1 1 auto; min-width: 0; }
+  /* Per-signal-type webhook routing (watchlist editor) */
+  .wl-routes { margin-top: 8px; }
+  .wl-routes summary { cursor: pointer; font-size: 12.5px; color: var(--muted); user-select: none; }
+  .wl-routes summary:hover { color: var(--ink); }
+  .wl-route { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .wl-route-lbl { flex: 0 0 120px; font-size: 12px; color: var(--muted); }
+  .wl-route input { flex: 1 1 auto; min-width: 0; }
   /* On-demand check result panel (in the signal drawer) */
   .sig-check-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
   .scp { border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 10px; background: var(--card); }

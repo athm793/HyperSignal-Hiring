@@ -127,4 +127,7 @@ export interface ClientConfig {
     mode?: "realtime" | "scheduled";
     schedule?: string;
   };
+  /** Per-signal-type routing: signal FAMILY ("funding"/"warn"/"velocity"/…) → webhook URL. Overrides
+   *  delivery.webhook_url for matching signals; unlisted families fall back to the default. */
+  signal_webhooks?: Record<string, string>;
 }

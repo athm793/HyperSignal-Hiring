@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getUndelivered, markMatchDelivered, getUndeliveredSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
+import { getUndelivered, markMatchDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
 /** True when a client should be delivered the moment new matches land (default). */
@@ -126,19 +126,20 @@ export async function deliver(client: ClientConfig): Promise<number> {
  * the first failure so nothing is ever double-sent. Payload event is "signals.new" and each item
  * carries `signal_type` so a Zapier/Slack route can branch per type.
  */
-export async function deliverSignals(client: ClientConfig): Promise<number> {
-  const webhook = client.delivery?.webhook_url?.trim();
-  const rows = getUndeliveredSignals(client.name);
-  if (!rows.length) return 0;
-  if (!webhook) { for (const r of rows) markSignalDelivered(Number(r.id)); return 0; } // dashboard-only sink
+// Signal FAMILY for per-type routing ("funding-form-d" → "funding", "velocity-spike" → "velocity").
+const signalFamily = (type: string): string => String(type).split("-")[0] ?? String(type);
 
+/** POST a set of signal rows to ONE webhook — batched, 2xx-gated, stop-on-first-failure (nothing is
+ *  ever double-sent), each delivered row marked. `source` labels the payload/headers. Shared by
+ *  watchlist routing and one-off checks. */
+async function postSignalRows(webhook: string, rows: Array<Record<string, unknown>>, source: string): Promise<number> {
+  if (!rows.length) return 0;
   const { webhookBatchSize } = dbGetSettings();
   const size = webhookBatchSize > 0 ? webhookBatchSize : rows.length;
   const batches: (typeof rows)[] = [];
   for (let i = 0; i < rows.length; i += size) batches.push(rows.slice(i, i + size));
   const deliveryId = randomUUID();
   let sent = 0;
-
   for (let b = 0; b < batches.length; b++) {
     const batch = batches[b]!;
     const items = batch.map((r) => {
@@ -151,32 +152,53 @@ export async function deliverSignals(client: ClientConfig): Promise<number> {
     });
     try {
       const res = await fetch(webhook, {
-        method: "POST",
-        signal: AbortSignal.timeout(20000),
+        method: "POST", signal: AbortSignal.timeout(20000),
         headers: {
-          "Content-Type": "application/json",
-          "User-Agent": "HyperSignal-Hiring/1.0",
-          "X-HyperSignal-Event": "signals.new",
-          "X-HyperSignal-Schema": "1",
-          "X-HyperSignal-Client": client.name,
-          "X-HyperSignal-Delivery": deliveryId,
-          "X-HyperSignal-Batch": `${b + 1}/${batches.length}`,
-          "X-HyperSignal-Count": String(items.length),
+          "Content-Type": "application/json", "User-Agent": "HyperSignal-Hiring/1.0",
+          "X-HyperSignal-Event": "signals.new", "X-HyperSignal-Schema": "1", "X-HyperSignal-Client": source,
+          "X-HyperSignal-Delivery": deliveryId, "X-HyperSignal-Batch": `${b + 1}/${batches.length}`, "X-HyperSignal-Count": String(items.length),
         },
         body: JSON.stringify({
-          event: "signals.new", schema_version: 1, client: client.name, delivery_id: deliveryId,
-          batch: { index: b + 1, total: batches.length, size },
-          count: items.length, total_count: rows.length, signals: items,
+          event: "signals.new", schema_version: 1, client: source, delivery_id: deliveryId,
+          batch: { index: b + 1, total: batches.length, size }, count: items.length, total_count: rows.length, signals: items,
         }),
       });
-      if (!res.ok) { console.warn(`[deliver-signals:${client.name}] webhook HTTP ${res.status} on batch ${b + 1}/${batches.length} — stopping, ${rows.length - sent} left for retry`); break; }
+      if (!res.ok) { console.warn(`[deliver-signals:${source}] webhook HTTP ${res.status} on batch ${b + 1}/${batches.length} — stopping, ${rows.length - sent} left for retry`); break; }
       for (const r of batch) markSignalDelivered(Number(r.id));
       sent += items.length;
       if (b < batches.length - 1) await new Promise((r) => setTimeout(r, 400));
     } catch (e) {
-      console.warn(`[deliver-signals:${client.name}] webhook error on batch ${b + 1}: ${(e as Error).message} — will retry next cycle`);
+      console.warn(`[deliver-signals:${source}] webhook error on batch ${b + 1}: ${(e as Error).message} — will retry next cycle`);
       break;
     }
   }
   return sent;
+}
+
+export async function deliverSignals(client: ClientConfig): Promise<number> {
+  const rows = getUndeliveredSignals(client.name);
+  if (!rows.length) return 0;
+  const defaultHook = (client.delivery?.webhook_url ?? "").trim();
+  const routes = client.signal_webhooks ?? {};
+  // Route each signal to its family-specific webhook (else the exact type, else the default). Signals
+  // with no matching sink are marked delivered (dashboard-only). Group by target so each webhook batches.
+  const groups = new Map<string, Array<Record<string, unknown>>>();
+  for (const r of rows) {
+    const hook = (routes[signalFamily(String(r.type))] ?? routes[String(r.type)] ?? defaultHook).trim();
+    if (!hook) { markSignalDelivered(Number(r.id)); continue; }
+    const g = groups.get(hook) ?? []; g.push(r); groups.set(hook, g);
+  }
+  let sent = 0;
+  for (const [hook, grp] of groups) sent += await postSignalRows(hook, grp, client.name);
+  return sent;
+}
+
+/** Deliver a one-off check's new signals to its optional webhook (the "One-off checks can POST too"
+ *  path). No webhook → mark delivered (dashboard/CSV only). */
+export async function deliverCheckSignals(checkId: string, webhook: string | undefined): Promise<number> {
+  const rows = getUndeliveredCheckSignals(checkId);
+  if (!rows.length) return 0;
+  const hook = (webhook ?? "").trim();
+  if (!hook) { for (const r of rows) markSignalDelivered(Number(r.id)); return 0; }
+  return postSignalRows(hook, rows, `check:${checkId.slice(0, 8)}`);
 }

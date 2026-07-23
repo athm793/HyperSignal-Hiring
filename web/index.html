@@ -563,6 +563,9 @@
         <div class="sec">2 · Signals to check <span class="hint">all selected signals run per domain</span></div>
         <div class="field"><div class="chkrow" id="scSignals"><span class="hint">Loading signal types…</span></div></div>
 
+        <div class="sec">3 · Deliver <span class="hint">optional — POST every signal found to a webhook (Slack/Zapier/CRM)</span></div>
+        <div class="field"><input type="url" id="scWebhook" placeholder="https://hooks.example.com/… (blank = dashboard + CSV only)" style="width:100%" /></div>
+
         <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
           <button class="btn primary" id="scRun" type="button">Run check</button>
           <span class="msg" id="scMsg"></span>
@@ -816,6 +819,8 @@
       <label>Webhook <span class="hint">Slack/Zapier/CRM — blank = dashboard only</span></label>
       <div class="inline"><input type="url" id="wlWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="wlTest" type="button">Test</button></div>
     </div>
+    <details class="wl-routes"><summary>Route specific signals elsewhere <span class="hint">optional — send some signal types to a different webhook</span></summary>
+      <div id="wlSigRoutes"></div></details>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="wlActive" checked /> Active — keep this watchlist running</label>
   </div>
   <footer>
