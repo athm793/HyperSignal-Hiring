@@ -585,11 +585,11 @@ export function dbHealth(): Record<string, unknown> {
 
 // ---- Technologies: dictionary lookup + per-job detections ----
 /** Typeahead over the dictionary (by popularity), for the filter picker. */
-export function dbTechSearch(q: string, limit = 20): Array<{ id: number; name: string; category: string | null }> {
+export function dbTechSearch(q: string, limit = 20): Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> {
   const like = `%${q}%`;
   return db.prepare(
-    `SELECT id, name, category FROM technologies WHERE name LIKE ? ORDER BY (LOWER(name) = LOWER(?)) DESC, companies_count DESC, name ASC LIMIT ?`,
-  ).all(like, q, Math.min(limit, 50)) as Array<{ id: number; name: string; category: string | null }>;
+    `SELECT id, name, category, companies_count AS companies, jobs_count AS jobs FROM technologies WHERE name LIKE ? ORDER BY (LOWER(name) = LOWER(?)) DESC, companies_count DESC, name ASC LIMIT ?`,
+  ).all(like, q, Math.min(limit, 50)) as Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }>;
 }
 /** Names of the technologies detected on one job (for the detail drawer). */
 export function dbJobTechnologies(jobId: string): string[] {
@@ -983,6 +983,7 @@ export interface MatchFilter {
   status?: "open" | "closed"; // filter by job lifecycle
   fuzzy?: boolean;            // route the quick search `q` through FTS5 (stemming + prefix) instead of LIKE
   seniority?: string[];       // quick filter: job seniority level(s) (raw.seniority)
+  tech?: string[];            // quick filter: detected technology name(s) — job must mention ANY of them
   starred?: boolean;          // quick filter: starred jobs only
   newSince?: string;          // count/filter matches found after this ISO timestamp (unseen)
   query?: QueryGroup;         // advanced visual filter tree (compiled to SQL via compileQueryTree)
@@ -997,6 +998,14 @@ const MATCH_SORTS: Record<string, string> = {
   location: "LOWER(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
   status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
 };
+
+// Quick "Technology" filter (job mentions ANY of the selected detected technologies). Shared by the
+// matches + Jobs-database WHERE builders. Pushes lowercased names as bound params; returns "" if empty.
+function techClause(tech: string[] | undefined, params: (string | number | bigint | null)[]): string {
+  if (!tech?.length) return "";
+  for (const t of tech) params.push(t.toLowerCase());
+  return `EXISTS (SELECT 1 FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id AND LOWER(t.name) IN (${tech.map(() => "?").join(",")}))`;
+}
 
 function buildWhere(opts: MatchFilter): { clause: string; params: (string | number | bigint | null)[] } {
   const where: string[] = [];
@@ -1025,6 +1034,7 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
     else { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
   }
   if (opts.seniority?.length) { where.push("json_extract(j.raw,'$.seniority') IN (" + opts.seniority.map(() => "?").join(",") + ")"); for (const s of opts.seniority) params.push(s); }
+  { const tc = techClause(opts.tech, params); if (tc) where.push(tc); } // quick "Technology" filter (any of)
   if (opts.starred) where.push("j.starred = 1"); // quick "Starred only" filter
   if (opts.newSince) { where.push("m.created_at > ?"); params.push(opts.newSince); } // matches found after the given time (unseen)
   const adv = compileQueryTree(opts.query);
@@ -1177,6 +1187,7 @@ export interface AdminJobFilter {
   q?: string; fuzzy?: boolean; source?: string; status?: "open" | "closed"; state?: string;
   remote?: boolean; postedWithinDays?: number; hasMatches?: "yes" | "no";
   seniority?: string[];              // quick filter: seniority level(s)
+  tech?: string[];                   // quick filter: detected technology name(s) — job must mention ANY of them
   monitor?: string[];               // quick filter: jobs matched by these searches/watchlists (the run that produced them)
   hasDescription?: "yes" | "no";    // quick filter: has a job description or not
   query?: QueryGroup;               // advanced visual filter tree
@@ -1197,6 +1208,7 @@ function adminWhere(f: AdminJobFilter): { clause: string; params: (string | numb
   if (f.hasMatches === "yes") w.push("EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
   else if (f.hasMatches === "no") w.push("NOT EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
   if (f.seniority?.length) { w.push("json_extract(j.raw,'$.seniority') IN (" + f.seniority.map(() => "?").join(",") + ")"); for (const s of f.seniority) p.push(s); }
+  { const tc = techClause(f.tech, p); if (tc) w.push(tc); } // quick "Technology" filter (any of)
   if (f.monitor?.length) w.push(monitorExists(f.monitor, p)); // monitors via matches, "ac:<id>" checks via job_origins
   if (f.hasDescription === "yes") w.push("(j.description IS NOT NULL AND TRIM(j.description) <> '')");
   else if (f.hasDescription === "no") w.push("(j.description IS NULL OR TRIM(j.description) = '')");

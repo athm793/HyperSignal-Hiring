@@ -138,6 +138,7 @@ export function startServer(port: number): void {
         q: q.q ? String(q.q) : undefined,
         fuzzy: q.fuzzy === "1" ? true : undefined,
         seniority: parseList(q.seniority),
+        tech: parseList(q.tech),
         starred: q.starred === "1" ? true : undefined,
         sort: q.sort ? String(q.sort) : undefined,
         dir: q.dir === "asc" ? "asc" : q.dir === "desc" ? "desc" : undefined,
@@ -415,7 +416,7 @@ export function startServer(port: number): void {
   });
 
   // ---- Admin: manage the jobs DB directly (filter / view / edit / delete / bulk) ----
-  const ADMIN_FILTER_KEYS = new Set(["q", "fuzzy", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "monitor", "hasDescription", "adv", "sort", "dir"]);
+  const ADMIN_FILTER_KEYS = new Set(["q", "fuzzy", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "tech", "monitor", "hasDescription", "adv", "sort", "dir"]);
   // strict=true (the bulk-delete / bulk-status / export bodies): an unknown key THROWS instead of
   // being ignored. A silently-ignored key here is catastrophic fail-open — a caller that spells a
   // filter wrong would bulk-delete a far broader set than intended (up to the whole table).
@@ -433,6 +434,7 @@ export function startServer(port: number): void {
       postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
       hasMatches: q.hasMatches === "yes" || q.hasMatches === "no" ? q.hasMatches : undefined,
       seniority: parseList(q.seniority),
+      tech: parseList(q.tech),                              // filter by detected technology (any of)
       monitor: parseList(q.monitor),                        // filter by the search/watchlist that produced the jobs
       hasDescription: q.hasDescription === "yes" || q.hasDescription === "no" ? q.hasDescription : undefined,
       sort: q.sort ? String(q.sort) : undefined,
@@ -445,7 +447,7 @@ export function startServer(port: number): void {
   // mistaken for "everything".
   const filterIsEmpty = (f: AdminJobFilter): boolean =>
     Object.values(f).every((v) => v === undefined) || (!f.q && !f.source && !f.status && !f.state && f.remote === undefined
-      && !f.postedWithinDays && !f.hasMatches && !f.seniority?.length && !f.monitor?.length && !f.hasDescription
+      && !f.postedWithinDays && !f.hasMatches && !f.seniority?.length && !f.tech?.length && !f.monitor?.length && !f.hasDescription
       && !(f.query && Array.isArray(f.query.children) && f.query.children.length));
   app.get("/api/admin/jobs", (req, res) => {
     const limit = numParam(req.query.limit, 50, 1, 200);
