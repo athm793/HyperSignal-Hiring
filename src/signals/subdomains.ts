@@ -24,7 +24,7 @@ function addName(subs: Set<string>, raw: string, domain: string): void {
   const s = raw.trim().toLowerCase();
   if (!s || s.startsWith("*") || s === domain || s === `www.${domain}`) return;
   if (!s.endsWith(`.${domain}`)) return; // certs can carry unrelated SANs — keep only ours
-  if (subs.size < MAX_STORED) subs.add(s);
+  subs.add(s); // collect ALL here; truncation to MAX_STORED happens deterministically after sorting
 }
 
 async function crtsh(domain: string): Promise<string[] | null> {
@@ -71,11 +71,15 @@ export const subdomainsProducer: SignalProducer = {
       const n = [...prior.keys()].filter((k) => k.startsWith("sub:")).length;
       return { facts: { "Subdomains": `${n} known (checked <${TTL_HOURS}h ago)` }, signals: [] };
     }
-    const subs = await serial(() => fetchSubdomains(domain));
-    if (subs == null) {
+    const all = await serial(() => fetchSubdomains(domain));
+    if (all == null) {
       // both CT sources down/rate-limited: report + leave state untouched (no fake diffs, TTL not refreshed).
       return { facts: { "Subdomains": "CT logs unavailable — will retry next scan" }, signals: [] };
     }
+    // Deterministic truncation: sort (shortest/closest-to-root first, then lexicographic) THEN cap, so
+    // the stored MAX_STORED set is identical across scans regardless of crt.sh's unstable row order —
+    // otherwise a different subset each scan makes long-present subdomains diff as "new".
+    const subs = [...new Set(all)].sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).slice(0, MAX_STORED);
     const state: Record<string, string> = { _checked: new Date().toISOString() };
     for (const s of subs) state[`sub:${s}`] = "1";
     const facts: Record<string, string> = {

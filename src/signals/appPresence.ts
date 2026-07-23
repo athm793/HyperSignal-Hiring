@@ -68,13 +68,17 @@ export const appPresenceProducer: SignalProducer = {
     const prior = dbGetDomainState(domain, "apps");
     // Carry a platform's PRIOR state forward when we couldn't measure it this scan — otherwise a failed
     // lookup wipes the row and the next successful scan false-fires "app-published". Only a definitive
-    // measurement is allowed to change (or clear) a platform's stored state.
-    if (!measured.ios) for (const k of ["ios", "iosUpdated", "iosUrl"]) { const v = prior.get(k); if (v != null) state[k] = v; }
-    if (!measured.android) { const v = prior.get("android"); if (v != null) state["android"] = v; }
+    // measurement is allowed to change (or clear) a platform's stored state. The per-platform "checked"
+    // marker (_ck:<plat>) is carried too, so we remember we'd definitively measured that platform.
+    if (!measured.ios) for (const k of ["ios", "iosUpdated", "iosUrl", "_ck:ios"]) { const v = prior.get(k); if (v != null) state[k] = v; }
+    if (!measured.android) for (const k of ["android", "_ck:android"]) { const v = prior.get(k); if (v != null) state[k] = v; }
     const signals: SignalDraft[] = [];
     if (prior.size > 0) {
       for (const plat of ["ios", "android"] as const) {
-        if (state[plat] && !prior.has(plat)) {
+        // Fire "published" only if THIS platform was definitively measured before (so its prior absence
+        // was real). A global baseline marker would false-fire when a platform's first-ever successful
+        // read lands after an earlier scan where only the OTHER platform was measurable.
+        if (state[plat] && prior.has(`_ck:${plat}`) && !prior.has(plat)) {
           signals.push({
             dedupKey: `app-published:${domain}:${plat}`, type: "app-published",
             title: `Published ${plat === "ios" ? "an iOS" : "an Android"} app${plat === "ios" && facts["iOS app"] ? `: ${facts["iOS app"]}` : ""}`,
@@ -96,7 +100,10 @@ export const appPresenceProducer: SignalProducer = {
     }
     // Record a baseline marker whenever we got a definitive answer (even "no apps"), so a LATER
     // publish can diff against a real "they had none" — without it, first-ever app = silent forever.
+    // Per-platform markers gate app-published so a platform only signals once WE'VE actually measured it.
     if (measured.ios || measured.android) state["_checked"] = new Date().toISOString().slice(0, 10);
+    if (measured.ios) state["_ck:ios"] = "1";
+    if (measured.android) state["_ck:android"] = "1";
     if (Object.keys(state).length) dbReplaceDomainState(domain, "apps", state);
     return { facts, signals };
   },
