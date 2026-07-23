@@ -22,7 +22,7 @@ const ICONS = {
 };
 const icon = (n) => ICONS[n] || "";
 const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
-  kind: "search", view: "clients", seniSel: [], postTab: "postings", starredOnly: false,
+  kind: "search", view: "clients", seniSel: [], techSel: [], postTab: "postings", starredOnly: false,
   // advanced-filter trees per scope ("m:search" | "m:watchlist" | "admin" | "checking"), persisted
   adv: (() => { try { return JSON.parse(localStorage.getItem("se_adv") || "{}"); } catch { return {}; } })() };
 const saveAdv = () => localStorage.setItem("se_adv", JSON.stringify(state.adv));
@@ -158,9 +158,11 @@ function showView(view) {
   $("viewChecking").hidden = (view !== "checking");
   $("viewAdmin").hidden = (view !== "admin");
   $("viewSystem").hidden = (view !== "system");
+  $("viewTechnologies").hidden = (view !== "technologies");
   if (view === "checking") { renderProminentFetch(); renderFetchDock(); ensureMeta(); acCloseStream(); acShow("list"); acLoadList(); return; }
   if (view === "admin") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadAdmin(); return; }
   if (view === "system") { renderProminentFetch(); renderFetchDock(); loadSystem(); return; }
+  if (view === "technologies") { renderProminentFetch(); renderFetchDock(); loadTechnologiesView(); return; }
   const newKind = KIND_OF_VIEW[view] || "search";
   if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
   state.kind = newKind;
@@ -221,6 +223,7 @@ function filterParams() {
   if ($("since").value) p.set("postedWithinDays", $("since").value);
   if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
   if (state.seniSel.length) p.set("seniority", state.seniSel.join(","));
+  if (state.techSel.length) p.set("tech", state.techSel.join(","));
   if (state.starredOnly) p.set("starred", "1");
   if (state.msort) { p.set("sort", state.msort); p.set("dir", state.mdir || "desc"); }
   const tree = state.adv["m:" + state.kind];
@@ -330,21 +333,71 @@ let techLbScope = "search";
 async function loadTechLeaderboard() {
   const box = $("techLb"); if (!box) return;
   let d; try { d = await (await fetch("/api/technologies/leaderboard?kind=" + encodeURIComponent(techLbScope))).json(); } catch { box.innerHTML = '<div class="skel" style="padding:14px">Couldn\'t load.</div>'; return; }
-  const items = d.items || [];
-  if (!items.length) { box.innerHTML = '<div class="empty" style="padding:18px">No technologies detected in matched postings yet. Run a fetch, or widen the scope.</div>'; return; }
-  const max = items[0].jobs || 1;
-  box.innerHTML = items.map((t) => `
-    <div class="tlb-row">
-      <span class="tlb-name" title="${esc(t.name)}${t.category ? " · " + esc(t.category) : ""}">${esc(t.name)}</span>
-      <span class="tlb-bar"><span class="tlb-fill" style="width:${Math.max(4, Math.round((t.jobs / max) * 100))}%"></span></span>
-      <span class="tlb-n">${fmtNum(t.jobs)}</span>
-    </div>`).join("");
+  box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
 }
 $("techLbScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
   techLbScope = b.dataset.v;
   $("techLbScope").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
   loadTechLeaderboard();
 });
+
+// ---- Technologies view (dedicated tab): dictionary search + in-scope leaderboard → drill into Jobs ----
+// Drill-in: select a technology in the Jobs-database quick filter and jump there. Mutate techSel IN PLACE
+// (the pill closure holds this exact array reference), then rebuild the pill so its label/chips repaint.
+function openTechInJobs(name) {
+  adm.techSel.length = 0; adm.techSel.push(name);
+  buildTechFilter("msAdmTechPanel", "msAdmTechBtn", adm.techSel, admReset);
+  showView("admin"); // loads the Jobs database with the technology filter applied
+  toast(`Showing jobs that mention ${name}`);
+}
+// One clickable leaderboard-row renderer, shared by the System panel and the Technologies view.
+function techLbRows(items) {
+  if (!items.length) return '<div class="empty" style="padding:18px">No technologies detected in matched postings yet. Run a fetch, or widen the scope.</div>';
+  const max = items[0].jobs || 1;
+  return items.map((t) => `
+    <button type="button" class="tlb-row" data-tech="${esc(t.name)}" title="Show jobs using ${esc(t.name)}${t.category ? " · " + esc(t.category) : ""}">
+      <span class="tlb-name">${esc(t.name)}</span>
+      <span class="tlb-bar"><span class="tlb-fill" style="width:${Math.max(4, Math.round((t.jobs / max) * 100))}%"></span></span>
+      <span class="tlb-n">${fmtNum(t.jobs)}</span>
+    </button>`).join("");
+}
+const wireTechLbClicks = (box) => box.querySelectorAll('[data-tech]').forEach(b => b.onclick = () => openTechInJobs(b.dataset.tech));
+
+let techViewScope = "search";
+async function loadTechViewLeaderboard() {
+  const box = $("techViewLb"); if (!box) return;
+  let d; try { d = await (await fetch("/api/technologies/leaderboard?kind=" + encodeURIComponent(techViewScope))).json(); } catch { box.innerHTML = '<div class="skel" style="padding:14px">Couldn\'t load.</div>'; return; }
+  box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
+}
+let techViewSearchWired = false, techViewT;
+function loadTechnologiesView() {
+  loadTechViewLeaderboard();
+  const input = $("techViewSearch"), res = $("techViewResults");
+  if (input && !techViewSearchWired) {
+    techViewSearchWired = true;
+    input.oninput = () => {
+      const q = input.value.trim(); clearTimeout(techViewT);
+      if (q.length < 2) { res.innerHTML = ""; return; }
+      techViewT = setTimeout(async () => {
+        let items = [];
+        try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
+        res.innerHTML = items.length ? items.map(it => `
+          <button type="button" class="tech-res-row" data-tech="${esc(it.name)}" title="Show jobs using ${esc(it.name)}">
+            <span class="tech-res-nm">${esc(it.name)}</span>
+            ${it.category ? `<span class="tech-res-cat">${esc(it.category)}</span>` : ""}
+            <span class="tech-res-n">${it.companies ? fmtNum(it.companies) + " cos" : ""}</span>
+          </button>`).join("")
+          : `<div class="tech-ms-empty">No match in the 20k+ dictionary.</div>`;
+        res.querySelectorAll('[data-tech]').forEach(b => b.onclick = () => openTechInJobs(b.dataset.tech));
+      }, 160);
+    };
+  }
+  $("techViewScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
+    techViewScope = b.dataset.v;
+    $("techViewScope").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+    loadTechViewLeaderboard();
+  });
+}
 
 // ---- Companies view (hiring-signal rollup + score + GTM export) ----
 let coState = { sort: "score", dir: "desc", offset: 0, limit: 15, total: 0 };
@@ -701,6 +754,52 @@ function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
 }
 document.addEventListener('click', () => document.querySelectorAll('.ms-panel').forEach((p) => p.classList.remove('open')));
 buildMultiselect("msRemotePanel", "msRemoteBtn", REMOTE_OPTS, state.remoteSel, "Remote", () => { $("msRemoteBtn").innerHTML = `Remote: ${state.remoteSel.length === 1 ? (state.remoteSel[0] === "remote" ? "remote" : "on-site") : "any"} <span class="caret">${icon('chevron')}</span>`; resetAndLoad(); });
+
+// Type-ahead Technology quick-filter (toolbar pill). Unlike buildMultiselect's fixed options, this
+// searches the 24k-technology dictionary live via /api/technologies and lets you pick several — the
+// table then filters to jobs mentioning ANY of them. `sel` is a shared array of technology NAMES.
+function buildTechFilter(panelId, btnId, sel, onChange) {
+  const panel = $(panelId), btn = $(btnId);
+  const paintBtn = () => btn.innerHTML = `Technology${sel.length ? `: <span class="badge">${sel.length}</span>` : ": any"} <span class="caret">${icon('chevron')}</span>`;
+  panel.innerHTML = `<input type="search" class="tech-ms-input" placeholder="Type a technology…" autocomplete="off"/>
+    <div class="tech-ms-selected"></div><div class="tech-ms-results"></div>`;
+  const input = panel.querySelector('.tech-ms-input');
+  const selBox = panel.querySelector('.tech-ms-selected');
+  const resBox = panel.querySelector('.tech-ms-results');
+  const paintSelected = () => {
+    selBox.innerHTML = sel.length ? sel.map(n => `<span class="tech-ms-chip">${esc(n)}<button type="button" data-rm="${esc(n)}" aria-label="Remove ${esc(n)}">${icon('x')}</button></span>`).join("") : "";
+    selBox.querySelectorAll('[data-rm]').forEach(b => b.onclick = (e) => { e.stopPropagation(); const n = b.dataset.rm; const i = sel.indexOf(n); if (i >= 0) sel.splice(i, 1); paintSelected(); paintBtn(); onChange(); });
+  };
+  const add = (name) => { if (!sel.includes(name)) sel.push(name); input.value = ""; resBox.innerHTML = ""; paintSelected(); paintBtn(); onChange(); };
+  let t;
+  input.oninput = () => {
+    const q = input.value.trim(); clearTimeout(t);
+    if (q.length < 2) { resBox.innerHTML = ""; return; }
+    t = setTimeout(async () => {
+      let items = [];
+      try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
+      const shown = items.filter(it => !sel.includes(it.name));
+      resBox.innerHTML = shown.length ? shown.map(it => `<button type="button" class="tech-ms-opt" data-add="${esc(it.name)}"><span class="tech-ms-nm">${esc(it.name)}</span>${it.category ? `<span class="tech-ms-cat">${esc(it.category)}</span>` : ""}</button>`).join("")
+        : `<div class="tech-ms-empty">No match in the dictionary.</div>`;
+      resBox.querySelectorAll('[data-add]').forEach(b => b.onclick = (e) => { e.stopPropagation(); add(b.dataset.add); });
+    }, 160);
+  };
+  panel.onclick = (e) => e.stopPropagation();
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    document.querySelectorAll('.ms-panel').forEach(p => p !== panel && p.classList.remove('open'));
+    const open = panel.classList.toggle('open');
+    panel.style.transform = ""; // reset any prior flip
+    if (open) {
+      // Keep the dropdown in-viewport regardless of where the trigger wrapped to (esp. mobile).
+      const r = panel.getBoundingClientRect();
+      const over = r.right - (window.innerWidth - 8);
+      if (over > 0) panel.style.transform = `translateX(${-Math.min(over, Math.max(0, r.left - 8))}px)`;
+      setTimeout(() => input.focus(), 0);
+    }
+  };
+  paintBtn(); paintSelected();
+}
 
 // ================= Shared hiring.cafe filter panel (dashboard editor + account check) =================
 // Option vocabularies match hiring.cafe exactly (see docs/hiringcafe-contract.md).
@@ -1784,7 +1883,7 @@ $("acRun").onclick = async () => {
 };
 
 // ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
-const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [], sort: null, dir: "desc" };
+const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [], techSel: [], sort: null, dir: "desc" };
 const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hcorg" ? "Account/domain" : s === "hiringcafe" ? "Companies" : s; };
 function admFilterObj() {
   const f = {
@@ -1797,6 +1896,7 @@ function admFilterObj() {
     monitor: $("admMonitor").value || undefined,                 // jobs produced by a specific search/watchlist
     hasDescription: $("admHasDesc").value || undefined,
     seniority: adm.seniSel.length ? adm.seniSel.join(",") : undefined,
+    tech: adm.techSel.length ? adm.techSel.join(",") : undefined,
   };
   if (advHasConds(state.adv.admin)) f.adv = JSON.stringify(state.adv.admin);
   if (adm.sort) { f.sort = adm.sort; f.dir = adm.dir || "desc"; }
@@ -2165,6 +2265,9 @@ $("acAdvBtn").onclick = () => openBuilder("checking");
 const SENIORITY_OPTS = HCO.seniorityLevels.map((s) => [s, s]);
 buildMultiselect("msSeniorityPanel", "msSeniorityBtn", SENIORITY_OPTS, state.seniSel, "Seniority", resetAndLoad);
 buildMultiselect("msAdmSeniorityPanel", "msAdmSeniorityBtn", SENIORITY_OPTS, adm.seniSel, "Seniority", admReset);
+// Technology quick-filter pills (Client/Account monitoring + Jobs database).
+buildTechFilter("msTechPanel", "msTechBtn", state.techSel, resetAndLoad);
+buildTechFilter("msAdmTechPanel", "msAdmTechBtn", adm.techSel, admReset);
 $("admMonitor").onchange = admReset; $("admHasDesc").onchange = admReset;
 
 // Client-side evaluator for Account Check results (mirrors the SQL compiler semantics).

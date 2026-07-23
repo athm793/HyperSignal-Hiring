@@ -52,6 +52,10 @@
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
       <span class="si-label">Jobs database</span>
     </button>
+    <button class="side-item" data-view="technologies" title="Technologies">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span>
+      <span class="si-label">Technologies</span>
+    </button>
     <button class="side-item" data-view="system" title="System">
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg></span>
       <span class="si-label">System</span>
@@ -138,6 +142,10 @@
     <div class="ms" id="msSeniority">
       <button class="pill ms-btn" id="msSeniorityBtn">Seniority: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel" id="msSeniorityPanel"></div>
+    </div>
+    <div class="ms" id="msTech">
+      <button class="pill ms-btn" id="msTechBtn">Technology: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+      <div class="ms-panel ms-panel-tech" id="msTechPanel"></div>
     </div>
     <input type="search" id="q" placeholder="Search role or company…" />
     <label class="check ftschk" title="Fuzzy: matches word stems (manage→managing) and prefixes (salesf* → Salesforce); word-level so 'java' doesn't hit 'javascript'"><input type="checkbox" id="qFuzzy" /> Fuzzy</label>
@@ -372,6 +380,10 @@
         <button class="pill ms-btn" id="msAdmSeniorityBtn">Seniority: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
         <div class="ms-panel" id="msAdmSeniorityPanel"></div>
       </div>
+      <div class="ms" id="msAdmTech">
+        <button class="pill ms-btn" id="msAdmTechBtn">Technology: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+        <div class="ms-panel ms-panel-tech" id="msAdmTechPanel"></div>
+      </div>
       <button class="pill adv-btn" id="admAdvBtn" data-scope="admin" title="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="admAdvBadge" hidden>0</span></button>
     </div>
     <div class="adm-bulkbar">
@@ -437,6 +449,34 @@
     <div class="pager">
       <span class="info" id="runsPageInfo"></span>
       <div class="ctrls"><button id="runsPrev">‹ Prev</button><span class="page" id="runsPageNum"></span><button id="runsNext">Next ›</button></div>
+    </div>
+  </div>
+</section>
+
+<section class="view" id="viewTechnologies" hidden>
+  <div class="view-head">
+    <h2>Technologies</h2>
+    <p class="view-sub">Search the detection dictionary, see which technologies your matched postings mention most, and jump to every job using one.</p>
+  </div>
+  <div class="tech-grid">
+    <div class="panel">
+      <div class="panel-head"><h2>Find a technology</h2></div>
+      <div class="tech-search-wrap">
+        <input type="search" id="techViewSearch" placeholder="Search 20k+ technologies — e.g. React, Kubernetes, Salesforce…" autocomplete="off" />
+        <div class="guide" style="margin:8px 0 0">Click a technology to see every job in the database that mentions it.</div>
+        <div id="techViewResults" class="tech-results"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Top in your postings</h2>
+        <div class="seg2" id="techViewScope">
+          <button type="button" data-v="search" class="active">Client</button>
+          <button type="button" data-v="watchlist">Account</button>
+        </div>
+      </div>
+      <div class="guide" style="margin:0 14px 8px">Most-mentioned technologies across your matched postings in scope. Click one to drill in.</div>
+      <div id="techViewLb" class="tech-lb"><div class="skel" style="padding:14px">Loading…</div></div>
     </div>
   </div>
 </section>

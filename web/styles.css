@@ -308,15 +308,54 @@
   .qb-val-sm { max-width: 84px; }
   .qb-dash { color: var(--faint); }
   .qb-tech { display: inline-flex; }
-  /* Top-technologies leaderboard (System view) */
+  /* Top-technologies leaderboard (System view + Technologies view) — a clickable row-button */
   .tech-lb { padding: 6px 14px 14px; }
-  .tlb-row { display: grid; grid-template-columns: minmax(0, 180px) 1fr 52px; align-items: center; gap: 12px; padding: 5px 0; }
+  .tlb-row { display: grid; grid-template-columns: minmax(0, 180px) 1fr 52px; align-items: center; gap: 12px;
+    width: 100%; text-align: left; background: none; border: none; font: inherit; cursor: pointer; padding: 6px 8px; border-radius: 8px; transition: background .12s; }
+  .tlb-row:hover { background: var(--accent-soft); }
   .tlb-name { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tlb-bar { height: 8px; background: var(--line2); border-radius: 999px; overflow: hidden; }
   .tlb-fill { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
   .tlb-n { font-size: 12.5px; font-weight: 700; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
   .radio { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
   @media (max-width: 640px) { .tlb-row { grid-template-columns: minmax(0, 110px) 1fr 44px; gap: 8px; } }
+
+  /* Technology type-ahead quick-filter pill (toolbar) */
+  .ms-panel-tech { width: 320px; max-width: 90vw; padding: 10px; }
+  .tech-ms-input { width: 100%; appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
+    border-radius: 9px; padding: 8px 11px; font-size: 13px; font-family: inherit; outline: none; }
+  .tech-ms-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .tech-ms-selected { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0 0; }
+  .tech-ms-selected:empty { margin: 0; }
+  .tech-ms-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); color: var(--accent);
+    border-radius: 999px; padding: 2px 4px 2px 9px; font-size: 12px; font-weight: 600; }
+  .tech-ms-chip button { display: inline-grid; place-items: center; background: none; border: none; cursor: pointer; color: inherit; padding: 2px; border-radius: 999px; }
+  .tech-ms-chip button:hover { background: rgba(15,118,110,.15); }
+  .tech-ms-chip svg { width: 12px; height: 12px; }
+  .tech-ms-results { margin-top: 8px; max-height: 240px; overflow-y: auto; }
+  .tech-ms-opt { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left;
+    background: none; border: none; font: inherit; cursor: pointer; padding: 8px 9px; border-radius: 8px; }
+  .tech-ms-opt:hover { background: var(--accent-soft); }
+  .tech-ms-nm { font-size: 13px; font-weight: 600; color: var(--ink); }
+  .tech-ms-cat { font-size: 11px; color: var(--faint); white-space: nowrap; }
+  .tech-ms-empty { padding: 10px 9px; font-size: 12.5px; color: var(--faint); }
+
+  /* Technologies view (dedicated tab) */
+  .tech-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .tech-grid { grid-template-columns: 1fr; } }
+  .tech-search-wrap { padding: 14px; }
+  #techViewSearch { width: 100%; appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
+    border-radius: 10px; padding: 11px 13px; font-size: 14px; font-family: inherit; outline: none; }
+  #techViewSearch:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .tech-results { margin-top: 10px; max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+  .tech-res-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; width: 100%; text-align: left;
+    background: none; border: none; font: inherit; cursor: pointer; padding: 10px 10px; border-radius: 9px; transition: background .12s; }
+  .tech-res-row:hover { background: var(--accent-soft); }
+  .tech-res-nm { font-size: 13.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tech-res-cat { font-size: 11px; color: var(--faint); white-space: nowrap; }
+  .tech-res-n { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* On mobile the pill dropdown is left-anchored to its trigger, so cap its width to stay in-viewport. */
+  @media (max-width: 640px) { .ms-panel-tech { width: min(320px, calc(100vw - 80px)); } }
 
   /* On-design confirm / alert dialog (replaces native confirm()/alert()) */
   .cfm-bg { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 20px;
