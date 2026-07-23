@@ -9,7 +9,7 @@ import { Semaphore } from "./sources/browser.ts";
 import { hcCooldownWait } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { dbGetAccountCache, dbSetAccountCache, upsertJob } from "./db.ts";
+import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { buildSearchState } from "./hiringcafeFilters.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
@@ -67,6 +67,7 @@ export interface RunOptions {
   control?: { stopped: boolean };               // flip .stopped to cancel remaining domains
   onProgress?: (p: AccountProgress) => void;
   scrapeDescriptions?: boolean;                 // fetch each matched job's full description
+  originTag?: string;                           // "ac:<check-id>" — stamp jobs this run NEWLY inserts (Jobs-database attribution)
 }
 
 /** Build a throwaway ClientConfig so we can reuse evaluate() for keyword/date/geo/exclude filtering. */
@@ -112,7 +113,11 @@ export async function runAccountCheck(
 
   // Turn a domain's jobs into its result (matcher applies role/seniority/date/geo/keyword filters).
   const record = (it: AcItem, jobs: RawJob[]): AccountHit[] => {
-    for (const j of jobs) upsertJob(j); // persist every checked company's openings into the main jobs DB (Admin)
+    // Persist every checked company's openings into the main jobs DB (Admin). Jobs this run NEWLY
+    // inserts get stamped with the check's origin tag, so the Jobs database's "Matched by" filter can
+    // isolate (and bulk-clean) exactly what this check brought in. Pre-existing rows keep their
+    // original attribution — a bad check must not make older data deletable under its name.
+    for (const j of jobs) { if (upsertJob(j) && opts.originTag) dbTagJobOrigin(j.id, opts.originTag); }
     const hits: AccountHit[] = [];
     const names = new Set<string>();
     const seen = new Set<string>(); // collapse the same posting listed twice (e.g. two ATS boards)

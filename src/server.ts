@@ -534,6 +534,7 @@ export function startServer(port: number): void {
       try {
         await runAccountCheck(domains, search, {
           maxPages, scrapeDescriptions,
+          originTag: "ac:" + id, // stamp newly-inserted jobs → "Matched by" attribution in the Jobs database
           control: run.control,
           onProgress: (p: AccountProgress) => {
             run.hits.push(...p.newHits);

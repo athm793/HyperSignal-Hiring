@@ -49,6 +49,12 @@ db.exec(`
     created_at TEXT DEFAULT (datetime('now')),
     UNIQUE(job_id, client)
   );
+  CREATE TABLE IF NOT EXISTS job_origins (
+    job_id TEXT NOT NULL REFERENCES raw_jobs(id),
+    origin TEXT NOT NULL,               -- "ac:<check-id>": the Account Check whose run inserted the job
+    created_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (job_id, origin)
+  );
   CREATE TABLE IF NOT EXISTS company_rollup (
     client TEXT NOT NULL,
     company TEXT NOT NULL,
@@ -90,6 +96,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_account_searches_created ON account_searches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
 `);
 
 // A 'running' row can only be live in memory; after a restart there's no run behind it, so any
@@ -280,6 +287,7 @@ export function dbGetAccountSearch(id: string): AccountSearchFull | null {
 
 export function dbDeleteAccountSearch(id: string): void {
   db.prepare("DELETE FROM account_searches WHERE id = ?").run(id);
+  db.prepare("DELETE FROM job_origins WHERE origin = ?").run("ac:" + id); // its attribution tags go with it (the jobs stay)
 }
 
 /** How many jobs are older than `days` (by posted_at, falling back to seen_at). */
@@ -294,6 +302,9 @@ export function dbPurgeOldJobs(days: number): number {
   const cutoff = `-${days} days`;
   db.prepare(
     "DELETE FROM matches WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
+  ).run(cutoff);
+  db.prepare(
+    "DELETE FROM job_origins WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
   ).run(cutoff);
   const res = db.prepare("DELETE FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)").run(cutoff);
   return Number(res.changes);
@@ -448,6 +459,14 @@ export function dbUpdateJobRaw(id: string, rawJson: string): void {
   updJobRaw.run(rawJson, rawDescription(rawJson), id);
 }
 
+// Which one-off run inserted a job. Written by Account Checks (origin "ac:<check-id>") for the jobs
+// their run NEWLY added — a job that already existed keeps its original attribution — so a bad
+// check's rows can be isolated in the Jobs database's "Matched by" filter and bulk-cleaned.
+const insOrigin = db.prepare("INSERT OR IGNORE INTO job_origins (job_id, origin) VALUES (?, ?)");
+export function dbTagJobOrigin(jobId: string, origin: string): void {
+  insOrigin.run(jobId, origin);
+}
+
 const insertMatch = db.prepare(`
   INSERT OR IGNORE INTO matches (job_id, client, match_reason) VALUES (?, ?, ?)
 `);
@@ -579,15 +598,33 @@ const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
 const isGroup = (n: QueryCond | QueryGroup): n is QueryGroup => Array.isArray((n as QueryGroup).children);
 type P = (string | number | bigint | null)[];
 
+/** SQL for "job was produced by one of these monitors/checks". Client-monitoring / watchlist values
+ *  are client names (attribution via the matches table); Account Check values are "ac:<check-id>"
+ *  (attribution via job_origins, stamped on the jobs a check's run newly inserted). Mixed lists OR
+ *  the two EXISTS clauses together. Params are pushed in the same order the placeholders appear. */
+function monitorExists(values: string[], out: P): string {
+  const clients = values.filter((v) => !v.startsWith("ac:"));
+  const checks = values.filter((v) => v.startsWith("ac:"));
+  const parts: string[] = [];
+  if (clients.length) {
+    for (const v of clients) out.push(v);
+    parts.push(`EXISTS (SELECT 1 FROM matches m2 WHERE m2.job_id = j.id AND m2.client IN (${clients.map(() => "?").join(",")}))`);
+  }
+  if (checks.length) {
+    for (const v of checks) out.push(v);
+    parts.push(`EXISTS (SELECT 1 FROM job_origins o2 WHERE o2.job_id = j.id AND o2.origin IN (${checks.map(() => "?").join(",")}))`);
+  }
+  return parts.length === 1 ? parts[0]! : `(${parts.join(" OR ")})`;
+}
+
 function compileCond(c: QueryCond, cs: boolean, out: P): string {
   const def = FIELD_SQL[c.field];
   if (!def) throw new Error(`bad filter field: ${c.field}`);
   if (!OPS_BY_TYPE[def.type].has(c.op)) throw new Error(`bad op '${c.op}' for field '${c.field}'`);
   const arr = (v: unknown): string[] => Array.isArray(v) ? v.map(String) : (v == null || v === "" ? [] : [String(v)]);
-  if (def.type === "monitor") { // EXISTS over the matches table (which run/feature produced the job)
+  if (def.type === "monitor") { // which run/feature produced the job (matches for monitors, job_origins for account checks)
     const vs = arr(c.value); if (!vs.length) return "1=1";
-    for (const v of vs) out.push(v);
-    const ex = `EXISTS (SELECT 1 FROM matches m2 WHERE m2.job_id = j.id AND m2.client IN (${vs.map(() => "?").join(",")}))`;
+    const ex = monitorExists(vs, out);
     return (c.op === "isnot" || c.op === "noneof") ? `NOT ${ex}` : ex;
   }
   const E = def.expr;
@@ -761,7 +798,7 @@ function adminWhere(f: AdminJobFilter): { clause: string; params: (string | numb
   if (f.hasMatches === "yes") w.push("EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
   else if (f.hasMatches === "no") w.push("NOT EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
   if (f.seniority?.length) { w.push("json_extract(j.raw,'$.seniority') IN (" + f.seniority.map(() => "?").join(",") + ")"); for (const s of f.seniority) p.push(s); }
-  if (f.monitor?.length) { w.push("EXISTS (SELECT 1 FROM matches m2 WHERE m2.job_id = j.id AND m2.client IN (" + f.monitor.map(() => "?").join(",") + "))"); for (const c of f.monitor) p.push(c); }
+  if (f.monitor?.length) w.push(monitorExists(f.monitor, p)); // monitors via matches, "ac:<id>" checks via job_origins
   if (f.hasDescription === "yes") w.push("(j.description IS NOT NULL AND TRIM(j.description) <> '')");
   else if (f.hasDescription === "no") w.push("(j.description IS NULL OR TRIM(j.description) = '')");
   const adv = compileQueryTree(f.query);
@@ -828,6 +865,7 @@ const clientsOfJob = db.prepare("SELECT DISTINCT client FROM matches WHERE job_i
 export function dbDeleteJob(id: string): boolean {
   const clients = (clientsOfJob.all(id) as { client: string }[]).map((r) => r.client);
   db.prepare("DELETE FROM matches WHERE job_id = ?").run(id);
+  db.prepare("DELETE FROM job_origins WHERE job_id = ?").run(id);
   const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
   for (const c of clients) refreshCompanyRollup(c);
   return Number(res.changes) > 0;
@@ -846,10 +884,11 @@ export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter
   if (!ids.length) return 0;
   const touched = new Set<string>();
   const delM = db.prepare("DELETE FROM matches WHERE job_id = ?");
+  const delO = db.prepare("DELETE FROM job_origins WHERE job_id = ?");
   const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
   db.exec("BEGIN");
   try {
-    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delJ.run(id); }
+    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delO.run(id); delJ.run(id); }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   for (const c of touched) refreshCompanyRollup(c);

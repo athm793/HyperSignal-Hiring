@@ -48,8 +48,15 @@ function fmtAgo(s) {
 
 let CONFIGS = [];
 
+// Saved Account Checks (id + name) — drives "Matched by" attribution for one-off checks. A check's
+// value is "ac:<id>" (ids are stable; names can repeat), shown as "[Check] <name>".
+let AC_MONITORS = [];
 async function loadConfig() {
   CONFIGS = await (await fetch("/api/config")).json();
+  try {
+    const acs = await (await fetch("/api/account/searches")).json();
+    AC_MONITORS = (Array.isArray(acs) ? acs : (acs.items || [])).map(a => ({ id: "ac:" + a.id, name: a.name || "(unnamed check)" }));
+  } catch { AC_MONITORS = []; }
   // segmented tabs scoped to the active monitoring kind (Client vs Account)
   const mine = CONFIGS.filter(c => (c.kind || "search") === state.kind);
   if (state.client && !mine.some(c => c.name === state.client)) state.client = ""; // selected item isn't this kind
@@ -60,14 +67,22 @@ async function loadConfig() {
   $("clientTabs").innerHTML = tabs.join("");
   $("clientTabs").querySelectorAll("button").forEach(b => b.onclick = () => selectClient(b.dataset.c));
   renderSetup();
-  // Jobs database "Matched by" dropdown — every monitor, labelled by kind (isolate a feature's run)
+  // Jobs database "Matched by" dropdown — every monitor AND every saved Account Check, labelled by
+  // feature (isolate any run's rows, incl. what a specific check inserted).
   const mon = $("admMonitor");
   if (mon) {
     const cur = mon.value;
     mon.innerHTML = '<option value="">Matched by: any monitor</option>'
-      + CONFIGS.map(c => `<option value="${esc(c.name)}">${(c.kind === "watchlist" ? "[Account] " : "[Client] ") + esc(c.name)}</option>`).join("");
+      + CONFIGS.map(c => `<option value="${esc(c.name)}">${(c.kind === "watchlist" ? "[Account] " : "[Client] ") + esc(c.name)}</option>`).join("")
+      + AC_MONITORS.map(a => `<option value="${esc(a.id)}">[Check] ${esc(a.name)}</option>`).join("");
     mon.value = cur;
   }
+}
+// Label for a monitor value anywhere it's displayed ("ac:<id>" → the check's name).
+function monitorLabel(v) {
+  if (v.startsWith("ac:")) { const a = AC_MONITORS.find(x => x.id === v); return "[Check] " + (a ? a.name : v.slice(3)); }
+  const c = CONFIGS.find(x => x.name === v);
+  return (c?.kind === "watchlist" ? "[Account] " : "[Client] ") + v;
 }
 
 function renderSetup() {
@@ -1524,7 +1539,9 @@ const QB_FIELDS = [
   { key: "state", label: "State", type: "enum", options: () => qbStateOpts },
   { key: "remote", label: "Remote", type: "bool" },
   { key: "posted", label: "Posted", type: "date" },
-  { key: "monitor", label: "Matched by (monitor)", type: "monitor", options: () => CONFIGS.map((c) => c.name) },
+  { key: "monitor", label: "Matched by (monitor)", type: "monitor",
+    options: () => [...CONFIGS.map((c) => c.name), ...AC_MONITORS.map((a) => a.id)], // checks use their stable "ac:<id>" value
+    optLabel: (v) => monitorLabel(v) },
 ];
 const QB_FIELD = (k) => QB_FIELDS.find((f) => f.key === k) || QB_FIELDS[0];
 const QB_OPS = {
@@ -1606,7 +1623,7 @@ function qbEnumValue(cond, fd) {
   const paint = () => btn.innerHTML = `${cond.value.length ? cond.value.length + " selected" : "any…"} <span class="caret">${icon('chevron')}</span>`; paint();
   const panel = document.createElement("div"); panel.className = "ms-panel"; panel.onclick = (e) => e.stopPropagation();
   if (!opts.length) panel.innerHTML = '<div class="ms-opt" style="color:var(--faint)">no options</div>';
-  for (const o of opts) { const lab = document.createElement("label"); lab.className = "ms-opt"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = cond.value.includes(o); cb.onchange = () => { if (cb.checked) { if (!cond.value.includes(o)) cond.value.push(o); } else cond.value = cond.value.filter((x) => x !== o); paint(); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(" " + o)); panel.appendChild(lab); }
+  for (const o of opts) { const lab = document.createElement("label"); lab.className = "ms-opt"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = cond.value.includes(o); cb.onchange = () => { if (cb.checked) { if (!cond.value.includes(o)) cond.value.push(o); } else cond.value = cond.value.filter((x) => x !== o); paint(); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(" " + (fd.optLabel ? fd.optLabel(o) : o))); panel.appendChild(lab); }
   btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
   wrap.appendChild(btn); wrap.appendChild(panel); return wrap;
 }

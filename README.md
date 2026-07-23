@@ -265,8 +265,11 @@ and exportable in the **Jobs database** admin view.
 
 The **Jobs database** view manages `raw_jobs` directly. Filter by free-text (role / company / domain /
 URL), source, open/closed, matched-or-not, posted-within, **seniority**, **has-description / no-description**,
-and **Matched by** (the search / watchlist that produced the jobs) — plus the full **Advanced filter**
-builder. This makes it the cleanup surface: isolate a bad run from a specific feature, then bulk-fix or
+and **Matched by** — the search, watchlist, **or saved Account Check** that produced the jobs — plus the
+full **Advanced filter** builder. Monitors attribute via the `matches` table; Account Checks stamp the
+jobs their run **newly inserts** into `job_origins` (`ac:<check-id>`), so a bad check's rows can be
+isolated and bulk-cleaned without touching pre-existing data (deleting a saved check removes its tags;
+the jobs stay). This makes it the cleanup surface: isolate a bad run from any feature, then bulk-fix or
 delete exactly those rows. Then:
 - **Edit** any record in a drawer — title, company, domain, location, state, status, remote, posted-at,
   apply URL, and the scraped **description** (`PATCH /api/admin/jobs/:id`).
