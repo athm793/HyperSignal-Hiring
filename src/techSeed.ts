@@ -25,8 +25,8 @@ function parseCsv(text: string): string[][] {
 }
 // "534k" / "6.2M" → a number; plain ints pass through.
 const parseCount = (s: string): number => {
-  const t = (s ?? "").trim(); if (!t) return 0;
-  const m = t.match(/^([\d.]+)\s*([kKmM]?)$/); if (!m) return Number(t) || 0;
+  const t = (s ?? "").replace(/,/g, "").trim(); if (!t) return 0; // strip thousands separators first ("1,234")
+  const m = t.match(/^(\d+(?:\.\d+)?)\s*([kKmM]?)$/); if (!m) return Math.round(Number(t)) || 0;
   const n = parseFloat(m[1]!); const suf = m[2]!.toLowerCase();
   return Math.round(suf === "k" ? n * 1e3 : suf === "m" ? n * 1e6 : n);
 };

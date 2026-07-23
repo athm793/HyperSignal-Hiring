@@ -38,23 +38,42 @@ export function rebuildTechIndex(): void {
 
 export const techReady = () => ready;
 
-// Split text into words: keep letters/numbers and the in-token symbols tech names use (+ # . -).
-const tokenize = (text: string): string[] => (text.match(/[A-Za-z0-9][A-Za-z0-9+#.\-]*/g) ?? []);
+// Tokenizer: maximal runs of the chars tech names use (letters, digits, + # . -). It KEEPS internal
+// and edge punctuation ("C++", "C#", "Node.js", ".NET") so leading-symbol names survive; we then try a
+// leading/trailing-stripped candidate so a name at the end of a sentence ("…React.") still resolves.
+const TOKEN_RE = /[A-Za-z0-9+#.\-]*[A-Za-z0-9][A-Za-z0-9+#.\-]*/g; // must contain ≥1 alphanumeric
+// Strip only TRAILING "." and "-" (never internal, never leading, never the C++/C# trailing +/#). Used
+// as a SECONDARY candidate — raw is tried first, so "c++"/"c#" match on their exact key; keeping the
+// leading dot means ".NET" and ".NET." both resolve, while "React." → "react" still gets stripped.
+const stripEdges = (s: string): string => s.replace(/[.\-]+$/, "");
 
 /** Detect technology ids mentioned in a text (title + description). Returns a de-duplicated id set. */
 export function detectTechIds(text: string): Set<number> {
   const found = new Set<number>();
   if (!ready || !text) return found;
-  const tokens = tokenize(text);
-  const lower = tokens.map((t) => t.toLowerCase());
-  for (let i = 0; i < tokens.length; i++) {
-    // short exact-case names: match the raw token standalone
-    const sid = shortMap.get(tokens[i]!); if (sid) found.add(sid);
-    // n-gram windows of 1..maxWords lowercased words
-    let gram = "";
+  // Capture tokens WITH positions so short-name matches can inspect their neighbours in the raw text.
+  const raws: string[] = []; const starts: number[] = [];
+  for (const m of text.matchAll(TOKEN_RE)) { raws.push(m[0]); starts.push(m.index!); }
+  const lower = raws.map((t) => t.toLowerCase());
+  const core = lower.map(stripEdges); // leading/trailing "."/"-" removed, internal kept
+  for (let i = 0; i < raws.length; i++) {
+    // Short exact-case names (R, Go, C…): match the raw token (trailing "."/"-" trimmed for "Go.").
+    const shortTok = raws[i]!.replace(/[.\-]+$/, "");
+    const sid = shortMap.get(shortTok);
+    if (sid) {
+      // Guard the biggest false-positive source: a short name split off an abbreviation by & or /
+      // ("R&D" → "R", "A/B" → "A"). If the token is immediately flanked by & or /, it's not the tech.
+      const before = text[starts[i]! - 1]; const after = text[starts[i]! + raws[i]!.length];
+      if (before !== "&" && before !== "/" && after !== "&" && after !== "/") found.add(sid);
+    }
+    // n-gram windows of 1..maxWords words. Try the raw-joined gram (keeps ".net"/"c++"), and — only when
+    // it differs — the edge-stripped gram (catches "react." → "react"), so both recall paths are covered.
+    let gramRaw = "", gramCore = "";
     for (let w = 0; w < maxWords && i + w < lower.length; w++) {
-      gram = w === 0 ? lower[i]! : gram + " " + lower[i + w]!;
-      const id = longMap.get(gram); if (id) found.add(id);
+      gramRaw = w === 0 ? lower[i]! : gramRaw + " " + lower[i + w]!;
+      gramCore = w === 0 ? core[i]! : gramCore + " " + core[i + w]!;
+      const id = longMap.get(gramRaw); if (id) found.add(id);
+      if (gramCore !== gramRaw) { const id2 = longMap.get(gramCore); if (id2) found.add(id2); }
     }
   }
   return found;
