@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { runClientSources } from "./ingest.ts";
 import { deliver, isRealtime } from "./delivery.ts";
-import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed } from "./db.ts";
+import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
 let tasks: cron.ScheduledTask[] = [];
@@ -11,6 +11,8 @@ function startMaintenance(): void {
   tasks.push(cron.schedule("0 3 * * *", () => {
     const swept = dbSweepClosed();
     if (swept.expired || swept.stale) console.log(`[retention] closed ${swept.expired} expired + ${swept.stale} stale job(s)`);
+    const prunedRuns = dbPurgeRuns(30); // fetch-run history: keep 30 days
+    if (prunedRuns) console.log(`[retention] pruned ${prunedRuns} old fetch-run record(s)`);
     const s = dbGetSettings();
     if (s.retentionMode !== "delete") return;
     const removed = dbPurgeOldJobs(s.retentionDays);

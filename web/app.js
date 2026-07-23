@@ -157,8 +157,10 @@ function showView(view) {
   $("viewMonitor").hidden = (view !== "clients" && view !== "accounts");
   $("viewChecking").hidden = (view !== "checking");
   $("viewAdmin").hidden = (view !== "admin");
+  $("viewSystem").hidden = (view !== "system");
   if (view === "checking") { renderProminentFetch(); renderFetchDock(); ensureMeta(); acCloseStream(); acShow("list"); acLoadList(); return; }
   if (view === "admin") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadAdmin(); return; }
+  if (view === "system") { renderProminentFetch(); renderFetchDock(); loadSystem(); return; }
   const newKind = KIND_OF_VIEW[view] || "search";
   if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
   state.kind = newKind;
@@ -220,9 +222,22 @@ function filterParams() {
   if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
   if (state.seniSel.length) p.set("seniority", state.seniSel.join(","));
   if (state.starredOnly) p.set("starred", "1");
+  if (state.msort) { p.set("sort", state.msort); p.set("dir", state.mdir || "desc"); }
   const tree = state.adv["m:" + state.kind];
   if (advHasConds(tree)) p.set("adv", JSON.stringify(tree));
   return p;
+}
+// Wire sortable table headers: click cycles sort key / flips direction, marks the active header.
+function wireSortHeaders(theadSel, attr, getSort, getDir, onSort) {
+  document.querySelectorAll(`${theadSel} [${attr}]`).forEach(th => {
+    const key = th.getAttribute(attr);
+    th.classList.toggle("sorted", key === getSort());
+    th.setAttribute("aria-sort", key === getSort() ? (getDir() === "asc" ? "ascending" : "descending") : "none");
+    th.onclick = () => {
+      if (getSort() === key) onSort(key, getDir() === "asc" ? "desc" : "asc");
+      else onSort(key, key === "company" || key === "title" || key === "location" ? "asc" : "desc");
+    };
+  });
 }
 
 let matchRowsById = {}; // current page's rows, for the detail drawer (rows already carry every facet)
@@ -256,10 +271,58 @@ async function loadMatches() {
   wireJdCells($("rows"));
   wireJobRows($("rows"), (id) => openJobDrawer(matchRowsById[id]));
   wireTriage($("rows"));
+  wireSortHeaders("#viewMonitor thead", "data-msort", () => state.msort, () => state.mdir,
+    (k, d) => { state.msort = k; state.mdir = d; state.offset = 0; loadMatches(); });
   renderPager();
   refreshOldSummary();
   markSeen(); // this scope has now been viewed → its unseen count clears
 }
+
+// ---- System view: health strip + fetch-run history ----
+const runs = { offset: 0, limit: 15, total: 0, sort: "started_at", dir: "desc" };
+const fmtBytes = (n) => { n = Number(n) || 0; if (n < 1024) return n + " B"; if (n < 1048576) return (n / 1024).toFixed(0) + " KB"; if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB"; return (n / 1073741824).toFixed(2) + " GB"; };
+const fmtDur = (s) => { s = Number(s) || 0; return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s"; };
+async function loadSystem() {
+  try {
+    const h = await (await fetch("/api/health")).json();
+    const g = h.gate || {};
+    const cards = [
+      ["Fetch speed", `${g.profile || "normal"}`, `${g.httpInflight || 0}/${g.httpCeiling || 0} in flight${g.cooldownMs ? " · cooldown " + Math.ceil(g.cooldownMs / 1000) + "s" : ""}`],
+      ["Jobs stored", fmtNum(h.jobs), `${fmtNum(h.matches)} live matches · ${fmtNum(h.starred)} starred`],
+      ["Monitors", fmtNum(h.clients), `${fmtNum(h.accountChecks)} account checks · ${fmtNum(h.atsBoards)} ATS boards`],
+      ["Database", fmtBytes(h.dbBytes), `WAL ${fmtBytes(h.walBytes)} · uptime ${fmtDur(h.uptimeSec)}`],
+    ];
+    $("sysHealth").innerHTML = cards.map(([l, v, s]) => `<div class="sys-card"><div class="sys-l">${esc(l)}</div><div class="sys-v">${esc(String(v))}</div><div class="sys-s">${esc(s)}</div></div>`).join("");
+  } catch { $("sysHealth").innerHTML = '<div class="sys-card"><div class="sys-s">Couldn\'t load health — restart the app to update it.</div></div>'; }
+  loadRuns();
+}
+async function loadRuns() {
+  const p = new URLSearchParams({ limit: runs.limit, offset: runs.offset, sort: runs.sort, dir: runs.dir });
+  let d; try { d = await (await fetch("/api/runs?" + p)).json(); } catch { $("runsRows").innerHTML = `<tr><td colspan="8" class="skel">Couldn't load.</td></tr>`; return; }
+  runs.total = d.total;
+  $("runsEmpty").style.display = d.items.length ? "none" : "block";
+  const kindLabel = (k) => k === "watchlist" ? "Account Monitoring" : k === "account-check" ? "Account Check" : "Client Monitoring";
+  $("runsRows").innerHTML = d.items.map((r, i) => `
+    <tr style="--i:${i}">
+      <td style="white-space:nowrap">${fmtAgo(r.startedAt)}</td>
+      <td class="company">${esc(r.client || "—")}</td>
+      <td><span class="meta">${esc(kindLabel(r.kind))}</span></td>
+      <td style="font-variant-numeric:tabular-nums">${fmtNum(r.fetched)}</td>
+      <td style="font-variant-numeric:tabular-nums">${fmtNum(r.fresh)}</td>
+      <td style="font-variant-numeric:tabular-nums">${fmtNum(r.matched)}</td>
+      <td style="white-space:nowrap">${r.finishedAt ? fmtDur(r.durationSec) : '<span style="color:var(--accent)">running…</span>'}</td>
+      <td>${r.error ? `<span class="chip closed" title="${esc(r.error)}">error</span>` : (r.finishedAt ? '<span class="chip open">ok</span>' : '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">live</span>')}</td>
+    </tr>`).join("");
+  wireSortHeaders("#viewSystem thead", "data-rsort", () => runs.sort, () => runs.dir,
+    (k, dir) => { runs.sort = k; runs.dir = dir; runs.offset = 0; loadRuns(); });
+  const start = runs.total ? runs.offset + 1 : 0, end = Math.min(runs.offset + runs.limit, runs.total);
+  $("runsMeta").textContent = `${fmtNum(runs.total)} run${runs.total === 1 ? "" : "s"}`;
+  $("runsPageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(runs.total)}`;
+  $("runsPageNum").textContent = `Page ${Math.floor(runs.offset / runs.limit) + 1} of ${Math.max(1, Math.ceil(runs.total / runs.limit))}`;
+  $("runsPrev").disabled = runs.offset === 0; $("runsNext").disabled = end >= runs.total;
+}
+$("runsPrev").onclick = () => { runs.offset = Math.max(0, runs.offset - runs.limit); loadRuns(); };
+$("runsNext").onclick = () => { runs.offset += runs.limit; loadRuns(); };
 
 // ---- Companies view (hiring-signal rollup + score + GTM export) ----
 let coState = { sort: "score", dir: "desc", offset: 0, limit: 15, total: 0 };
@@ -856,6 +919,31 @@ function uiDialog(msg, { title = "", confirmLabel = "OK", cancelLabel = "Cancel"
 }
 const uiConfirm = (msg, opts = {}) => uiDialog(msg, { confirmLabel: opts.confirmLabel || "Confirm", ...opts });
 const uiAlert = (msg, opts = {}) => uiDialog(msg, { ...opts, alertOnly: true }).then(() => undefined);
+// On-design text prompt → resolves to the entered string, or null on cancel.
+function uiPrompt(msg, { title = "", placeholder = "", confirmLabel = "Save" } = {}) {
+  return new Promise((resolve) => {
+    const bg = document.createElement("div"); bg.className = "cfm-bg";
+    bg.innerHTML = `
+      <div class="cfm" role="dialog" aria-modal="true" aria-label="${esc(title || msg)}">
+        ${title ? `<div class="cfm-title">${esc(title)}</div>` : ""}
+        <div class="cfm-msg">${esc(msg)}</div>
+        <input class="cfm-input" type="text" placeholder="${esc(placeholder)}" />
+        <div class="cfm-actions">
+          <button class="btn ghost cfm-cancel" type="button">Cancel</button>
+          <button class="btn primary cfm-ok" type="button">${esc(confirmLabel)}</button>
+        </div>
+      </div>`;
+    const inp = bg.querySelector(".cfm-input");
+    const done = (v) => { bg.classList.remove("in"); setTimeout(() => bg.remove(), 160); document.removeEventListener("keydown", onKey, true); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); done(null); } if (e.key === "Enter") { e.preventDefault(); done(inp.value || null); } };
+    bg.addEventListener("mousedown", (e) => { if (e.target === bg) done(null); });
+    bg.querySelector(".cfm-ok").onclick = () => done(inp.value || null);
+    bg.querySelector(".cfm-cancel").onclick = () => done(null);
+    document.addEventListener("keydown", onKey, true);
+    document.body.appendChild(bg);
+    requestAnimationFrame(() => { bg.classList.add("in"); inp.focus(); });
+  });
+}
 
 // ---- Fetch activity: progress for EVERY fetch (Client Monitoring, Account Monitoring, Account Checking).
 //      A fetch shows PROMINENTLY (the big in-view bar, or the account-check detail view) only on its OWN
@@ -960,6 +1048,8 @@ function connectActivity() {
       if (a.client === state.client) refreshFetchStatus();
     }
     refreshUnseenBadges(); // a completed fetch may have added unseen matches → update the sidebar NEW badges
+    if (a.phase !== "error") maybeNotify(a); // desktop notification when new matches land in the background
+    if (state.view === "system") loadSystem(); // refresh the run history if it's open
   });
 }
 // Dock open/close (app.js runs at end of body, so the elements exist)
@@ -1218,6 +1308,34 @@ function paintSpeed(v) {
 }
 $("setSpeed").querySelectorAll("button").forEach(b => b.onclick = () => paintSpeed(b.dataset.v));
 
+// Desktop notifications (free, browser-native) when a background fetch lands new matches.
+const NOTIFY_KEY = "se_notify";
+function paintNotifyGuide() {
+  const on = localStorage.getItem(NOTIFY_KEY) === "1";
+  const perm = ("Notification" in window) ? Notification.permission : "unsupported";
+  $("notifyGuide").innerHTML = perm === "unsupported" ? "Your browser doesn't support desktop notifications."
+    : perm === "denied" ? "Notifications are blocked in your browser settings — enable them there first."
+    : on ? "On. You'll get a popup when a fetch finds new matches while this tab is in the background." : "Off.";
+}
+$("setNotify").onchange = async () => {
+  if ($("setNotify").checked) {
+    if (!("Notification" in window)) { $("setNotify").checked = false; return paintNotifyGuide(); }
+    const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (perm !== "granted") { $("setNotify").checked = false; localStorage.setItem(NOTIFY_KEY, "0"); return paintNotifyGuide(); }
+    localStorage.setItem(NOTIFY_KEY, "1");
+  } else localStorage.setItem(NOTIFY_KEY, "0");
+  paintNotifyGuide();
+};
+function maybeNotify(a) {
+  if (localStorage.getItem(NOTIFY_KEY) !== "1" || !("Notification" in window) || Notification.permission !== "granted") return;
+  if (!document.hidden) return; // don't interrupt while you're looking at the app
+  const n = Number(a.matched || a.fresh || 0); if (!n) return;
+  try {
+    const note = new Notification("HyperSignal — new matches", { body: `"${a.client}": ${n} new match${n === 1 ? "" : "es"} found`, tag: a.key });
+    note.onclick = () => { window.focus(); try { jumpToFetch(a); } catch {} note.close(); };
+  } catch { /* notification failed — ignore */ }
+}
+
 async function refreshOldCount() {
   const days = Math.max(1, Number($("setRetDays").value) || 30);
   try {
@@ -1236,6 +1354,7 @@ async function openSettings() {
   $("setBatch").value = s.webhookBatchSize;
   paintRetMode(s.retentionMode);
   paintSpeed(s.fetchSpeed);
+  $("setNotify").checked = localStorage.getItem(NOTIFY_KEY) === "1"; paintNotifyGuide();
   $("settingsMsg").textContent = "";
   $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
 }
@@ -1609,7 +1728,7 @@ $("acRun").onclick = async () => {
 };
 
 // ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
-const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [] };
+const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [], sort: null, dir: "desc" };
 const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hcorg" ? "Account/domain" : s === "hiringcafe" ? "Companies" : s; };
 function admFilterObj() {
   const f = {
@@ -1623,6 +1742,7 @@ function admFilterObj() {
     seniority: adm.seniSel.length ? adm.seniSel.join(",") : undefined,
   };
   if (advHasConds(state.adv.admin)) f.adv = JSON.stringify(state.adv.admin);
+  if (adm.sort) { f.sort = adm.sort; f.dir = adm.dir || "desc"; }
   return f;
 }
 function admFilterParams() {
@@ -1639,6 +1759,8 @@ async function loadAdmin() {
   $("admEmpty").style.display = d.items.length ? "none" : "block";
   $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i)).join("");
   wireJdCells($("admRows"));
+  wireSortHeaders("#viewAdmin thead", "data-asort", () => adm.sort, () => adm.dir,
+    (k, d) => { adm.sort = k; adm.dir = d; adm.offset = 0; loadAdmin(); });
   $("admRows").querySelectorAll(".adm-cb").forEach(cb => cb.onchange = () => { cb.checked ? adm.sel.add(cb.dataset.id) : adm.sel.delete(cb.dataset.id); admPaintSel(); });
   $("admRows").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => admOpenEdit(b.dataset.edit));
   $("admRows").querySelectorAll("[data-del]").forEach(b => b.onclick = () => admDeleteOne(b.dataset.del, b.dataset.label));
@@ -1837,9 +1959,41 @@ function openBuilder(scope) {
   $("qbCase").checked = !!qbTree.caseSensitive;
   $("qbTitle").textContent = "Advanced filter — " + (qbScope === "admin" ? "Jobs database" : qbScope === "checking" ? "Account Checking" : state.kind === "watchlist" ? "Account Monitoring" : "Client Monitoring");
   renderBuilder();
+  renderPresetList();
   $("qbBg").classList.add("open"); $("qbDrawer").classList.add("open");
 }
 const closeBuilder = () => { $("qbBg").classList.remove("open"); $("qbDrawer").classList.remove("open"); };
+
+// ---- Saved filter presets (per builder scope, localStorage) ----
+const loadPresets = () => { try { return JSON.parse(localStorage.getItem("se_presets") || "{}"); } catch { return {}; } };
+const savePresets = (p) => localStorage.setItem("se_presets", JSON.stringify(p));
+function renderPresetList() {
+  const all = loadPresets()[qbScope] || {};
+  const names = Object.keys(all).sort();
+  $("qbPreset").innerHTML = '<option value="">Saved filters…</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  $("qbPresetDel").style.display = "none";
+}
+$("qbPreset").onchange = () => {
+  const name = $("qbPreset").value;
+  $("qbPresetDel").style.display = name ? "" : "none";
+  if (!name) return;
+  const preset = (loadPresets()[qbScope] || {})[name];
+  if (preset?.tree) { qbTree = structuredClone(preset.tree); $("qbCase").checked = !!qbTree.caseSensitive; renderBuilder(); }
+};
+$("qbPresetSave").onclick = async () => {
+  if (!countConds(qbTree)) return toast("Add at least one condition first", true);
+  const name = (await uiPrompt("Save this filter as…", { placeholder: "e.g. Senior US remote w/ salary" }))?.trim();
+  if (!name) return;
+  qbTree.caseSensitive = $("qbCase").checked;
+  const all = loadPresets(); all[qbScope] = all[qbScope] || {}; all[qbScope][name] = { tree: structuredClone(qbTree) };
+  savePresets(all); renderPresetList(); $("qbPreset").value = name; $("qbPresetDel").style.display = "";
+  toast(`Saved filter "${name}"`);
+};
+$("qbPresetDel").onclick = () => {
+  const name = $("qbPreset").value; if (!name) return;
+  const all = loadPresets(); if (all[qbScope]) { delete all[qbScope][name]; savePresets(all); }
+  renderPresetList(); toast(`Deleted "${name}"`);
+};
 function renderBuilder() { const r = $("qbRoot"); r.innerHTML = ""; r.appendChild(renderGroup(qbTree, null)); }
 
 function renderGroup(group, parent) {

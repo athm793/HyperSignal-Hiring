@@ -52,6 +52,10 @@
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
       <span class="si-label">Jobs database</span>
     </button>
+    <button class="side-item" data-view="system" title="System">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg></span>
+      <span class="si-label">System</span>
+    </button>
   </div>
   <div class="side-foot">
     <button class="side-mini" id="settingsBtn" title="Settings">
@@ -160,7 +164,7 @@
       <div class="tbl-scroll" id="tblScroll">
         <table>
           <thead><tr>
-            <th class="col-triage"></th><th class="col-client">Client</th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Salary</th><th>Location</th><th>State</th><th>Status</th><th>Posted</th><th>Found</th><th>Why</th>
+            <th class="col-triage"></th><th class="col-client">Client</th><th data-msort="company">Company</th><th data-msort="title">Role</th><th class="jd-h">Job description</th><th data-msort="salary">Salary</th><th data-msort="location">Location</th><th data-msort="state">State</th><th data-msort="status">Status</th><th data-msort="posted">Posted</th><th data-msort="matched">Found</th><th>Why</th>
           </tr></thead>
           <tbody id="rows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -385,7 +389,7 @@
         <div class="tbl-scroll" id="admScroll">
           <table>
             <thead><tr>
-              <th style="width:26px"></th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Salary</th><th>Location</th><th>Status</th><th>Source</th><th>Matches</th><th>Posted</th><th>Actions</th>
+              <th style="width:26px"></th><th data-asort="company">Company</th><th data-asort="title">Role</th><th class="jd-h">Job description</th><th data-asort="salary">Salary</th><th data-asort="location">Location</th><th data-asort="status">Status</th><th data-asort="source">Source</th><th data-asort="matches">Matches</th><th data-asort="posted">Posted</th><th>Actions</th>
             </tr></thead>
             <tbody id="admRows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
           </table>
@@ -399,6 +403,27 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+</section>
+
+<section class="view" id="viewSystem" hidden>
+  <div class="view-head"><h2>System</h2><p class="view-sub">Live health, fetch speed, and the history of every fetch and account check.</p></div>
+  <div id="sysHealth" class="sys-strip"></div>
+  <div class="panel" style="margin-top:16px">
+    <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
+    <div class="tbl-scroll">
+      <table>
+        <thead><tr>
+          <th data-rsort="started_at">When</th><th data-rsort="client">Source</th><th>Type</th><th data-rsort="fetched">Fetched</th><th data-rsort="fresh">New</th><th data-rsort="matched">Matched</th><th>Took</th><th>Result</th>
+        </tr></thead>
+        <tbody id="runsRows"><tr><td colspan="8" class="skel">Loading…</td></tr></tbody>
+      </table>
+      <div class="empty" id="runsEmpty" style="display:none">No fetches yet. Run one from Client or Account Monitoring.</div>
+    </div>
+    <div class="pager">
+      <span class="info" id="runsPageInfo"></span>
+      <div class="ctrls"><button id="runsPrev">‹ Prev</button><span class="page" id="runsPageNum"></span><button id="runsNext">Next ›</button></div>
     </div>
   </div>
 </section>
@@ -435,6 +460,12 @@
         <button type="button" data-v="aggressive">Aggressive</button>
       </div>
       <div class="guide" id="speedGuide"></div>
+    </div>
+
+    <div class="sec">Notifications</div>
+    <div class="field">
+      <label class="check"><input type="checkbox" id="setNotify" /> Desktop notification when a fetch finds new matches <span class="tip" data-tip="A free browser notification pops up when a background fetch lands new matches and you're on another tab or app. Nothing is sent anywhere.">i</span></label>
+      <div class="guide" id="notifyGuide"></div>
     </div>
 
     <div class="sec">Old jobs</div>
@@ -585,6 +616,11 @@
     <button class="x" id="qbCloseX" title="Close">&times;</button>
   </header>
   <div class="body">
+    <div class="qb-presets">
+      <select id="qbPreset"><option value="">Saved filters…</option></select>
+      <button class="linklike" id="qbPresetSave" type="button">Save current…</button>
+      <button class="linklike danger" id="qbPresetDel" type="button" style="display:none">Delete</button>
+    </div>
     <div class="guide">Build a precise filter across any field — stack conditions, group them with <b>ALL</b> (AND) / <b>ANY</b> (OR), and nest groups. Combines with the quick filters above.</div>
     <div id="qbRoot"></div>
   </div>

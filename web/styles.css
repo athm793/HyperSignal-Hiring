@@ -237,6 +237,20 @@
   .fd-label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
   @media (max-width: 1080px) { .fetch-dock { top: auto; bottom: 14px; right: 14px; } .fd-panel { bottom: calc(100% + 8px); top: auto; } }
 
+  /* System view — health strip + run history */
+  .sys-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  .sys-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .sys-l { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); }
+  .sys-v { font-size: 22px; font-weight: 700; color: var(--ink); margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+  .sys-s { font-size: 11.5px; color: var(--muted); }
+
+  /* Saved filter presets (builder drawer) */
+  .qb-presets { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .qb-presets select { flex: 0 1 auto; }
+  .cfm-input { width: 100%; margin-top: 12px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px;
+    font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); box-sizing: border-box; }
+  .cfm-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+
   /* Companies view — hot score heat pills + sortable headers */
   .co-row { cursor: pointer; }
   .co-row:hover { background: var(--line2); }

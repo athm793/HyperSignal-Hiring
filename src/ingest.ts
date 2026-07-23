@@ -1,5 +1,5 @@
 import { getAdapter } from "./sources/index.ts";
-import { db, upsertJob, upsertMatch, refreshCompanyRollup, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription } from "./db.ts";
+import { db, upsertJob, upsertMatch, refreshCompanyRollup, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
 import { deliver, isRealtime } from "./delivery.ts";
@@ -199,6 +199,7 @@ export async function runClientSources(
   const totalUnits = enabled.reduce((s, src) => s + unitsOf(src), 0);
   let fetched = 0, fresh = 0, matched = 0, completed = 0, doneUnits = 0;
   fetchStarted(key, { client: client.name, kind: client.kind ?? "search", total: totalUnits }); // → /api/activity feed (manual AND scheduled fetches both broadcast)
+  const runId = dbStartRun(key, client.name, client.kind ?? "search"); // run-history row (System panel)
   try {
     // Sources run through a bounded worker pool, not an unbounded Promise.all. A keyword search has a
     // handful of sources (runs them all at once, as before), but a chunked watchlist has hundreds — and
@@ -228,9 +229,11 @@ export async function runClientSources(
       catch (e) { console.error(`[deliver] ${client.name}: ${(e as Error).message} (matches saved; webhook will retry next run)`); }
     }
     fetchDone(key, { fetched, fresh, matched });
+    dbFinishRun(runId, { fetched, fresh, matched });
     return { fetched, fresh, matched, sources };
   } catch (e) {
     fetchDone(key, { fetched, fresh, matched }, (e as Error).message);
+    dbFinishRun(runId, { fetched, fresh, matched, error: (e as Error).message });
     throw e;
   }
 }

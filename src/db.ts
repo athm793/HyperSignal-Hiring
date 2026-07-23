@@ -1,7 +1,8 @@
 // SQLite via Node's built-in node:sqlite (no native build step).
 // Isolated here so it can be swapped for Postgres/Neon if ever hosted.
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
+const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
 import { extractDomain } from "./normalize.ts";
 import type { RawJob, Match } from "./types.ts";
@@ -48,6 +49,13 @@ db.exec(`
     delivered INTEGER DEFAULT 0,
     created_at TEXT DEFAULT (datetime('now')),
     UNIQUE(job_id, client)
+  );
+  CREATE TABLE IF NOT EXISTS fetch_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fetch_key TEXT, client TEXT, kind TEXT,
+    started_at TEXT DEFAULT (datetime('now')), finished_at TEXT,
+    fetched INTEGER DEFAULT 0, fresh INTEGER DEFAULT 0, matched INTEGER DEFAULT 0,
+    error TEXT
   );
   CREATE TABLE IF NOT EXISTS ats_boards (
     domain TEXT NOT NULL,
@@ -105,6 +113,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
+  CREATE INDEX IF NOT EXISTS idx_fetch_runs_started ON fetch_runs(started_at DESC);
 `);
 
 // A 'running' row can only be live in memory; after a restart there's no run behind it, so any
@@ -477,6 +486,53 @@ export function dbJobKnown(id: string): boolean {
   return jobKnownStmt.get(id) !== undefined;
 }
 
+// ---- Fetch-run history + health (the System panel) ----
+const insRun = db.prepare("INSERT INTO fetch_runs (fetch_key, client, kind) VALUES (?, ?, ?)");
+const finRun = db.prepare("UPDATE fetch_runs SET finished_at = datetime('now'), fetched = ?, fresh = ?, matched = ?, error = ? WHERE id = ?");
+/** Open a run row; returns its id to close with dbFinishRun. */
+export function dbStartRun(fetchKey: string, client: string, kind: string): number {
+  return Number(insRun.run(fetchKey, client, kind).lastInsertRowid);
+}
+export function dbFinishRun(id: number, r: { fetched: number; fresh: number; matched: number; error?: string | null }): void {
+  finRun.run(r.fetched, r.fresh, r.matched, r.error ?? null, id);
+}
+export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "asc" | "desc" = "desc"): { total: number; items: Array<Record<string, unknown>> } {
+  const SORTS: Record<string, string> = { started_at: "started_at", client: "LOWER(client)", fetched: "fetched", fresh: "fresh", matched: "matched" };
+  const col = SORTS[sort] ?? "started_at"; const d = dir === "asc" ? "ASC" : "DESC";
+  const total = (db.prepare("SELECT COUNT(*) c FROM fetch_runs").get() as { c: number }).c;
+  const items = db.prepare(
+    `SELECT id, fetch_key AS fetchKey, client, kind, started_at AS startedAt, finished_at AS finishedAt,
+            fetched, fresh, matched, error,
+            CAST((julianday(COALESCE(finished_at, datetime('now'))) - julianday(started_at)) * 86400 AS INTEGER) AS durationSec
+     FROM fetch_runs ORDER BY ${col} ${d}, id DESC LIMIT ${Math.min(limit, 200)} OFFSET ${Math.max(offset, 0)}`,
+  ).all() as Array<Record<string, unknown>>;
+  return { total, items };
+}
+/** Prune run history older than N days (daily maintenance). */
+export function dbPurgeRuns(days: number): number {
+  return Number(db.prepare("DELETE FROM fetch_runs WHERE started_at < datetime('now', ?)").run(`-${days} days`).changes);
+}
+/** DB + content stats for the System health strip. */
+export function dbHealth(): Record<string, unknown> {
+  const one = (sql: string) => (db.prepare(sql).get() as { c: number }).c;
+  const pragma = (name: string) => { const r = db.prepare(`PRAGMA ${name}`).get() as Record<string, number>; return Number(Object.values(r)[0] ?? 0); };
+  let dbBytes = 0, walBytes = 0;
+  try {
+    dbBytes = pragma("page_count") * pragma("page_size");
+    walBytes = statSize(DB_PATH + "-wal");
+  } catch { /* best-effort */ }
+  return {
+    jobs: one("SELECT COUNT(*) c FROM raw_jobs"),
+    matches: one("SELECT COUNT(*) c FROM matches WHERE dismissed = 0"),
+    starred: one("SELECT COUNT(*) c FROM raw_jobs WHERE starred = 1"),
+    clients: one("SELECT COUNT(*) c FROM clients"),
+    accountChecks: one("SELECT COUNT(*) c FROM account_searches"),
+    atsBoards: one("SELECT COUNT(*) c FROM ats_boards WHERE found = 1"),
+    runs: one("SELECT COUNT(*) c FROM fetch_runs"),
+    dbBytes, walBytes,
+  };
+}
+
 // ---- Triage: star a job (per-job flag) ----
 const setStar = db.prepare("UPDATE raw_jobs SET starred = ? WHERE id = ?");
 /** Set/clear a job's star. Returns the new state, or null if the job doesn't exist. */
@@ -772,7 +828,16 @@ export interface MatchFilter {
   newSince?: string;          // count/filter matches found after this ISO timestamp (unseen)
   query?: QueryGroup;         // advanced visual filter tree (compiled to SQL via compileQueryTree)
   grouped?: boolean;          // collapse to one row per job, aggregating clients (the "All" view)
+  sort?: string;              // column sort key (validated whitelist); starred always sorts first
+  dir?: "asc" | "desc";
 }
+// Sortable match columns → their SQL expression (whitelist; text folds case-insensitively, status by
+// lifecycle order not alphabetically, NULLs last). Starred always wins as the first tiebreak.
+const MATCH_SORTS: Record<string, string> = {
+  matched: "matchedAt", posted: "j.posted_at", company: "LOWER(j.company)", title: "LOWER(j.title)",
+  location: "LOWER(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
+  status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
+};
 
 function buildWhere(opts: MatchFilter): { clause: string; params: (string | number | bigint | null)[] } {
   const where: string[] = [];
@@ -866,6 +931,13 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   const { clause, params } = buildWhere(opts);
   const limit = Math.min(opts.limit ?? 50, 200);
   const offset = Math.max(opts.offset ?? 0, 0);
+  // Optional column sort (validated whitelist), always after the starred-first tiebreak. Grouped mode
+  // uses MAX(m.created_at) for the "matched" key.
+  const dir = opts.dir === "asc" ? "ASC" : "DESC";
+  const sortCol = opts.sort && MATCH_SORTS[opts.sort]
+    ? (opts.grouped && opts.sort === "matched" ? "MAX(m.created_at)" : MATCH_SORTS[opts.sort])
+    : null;
+  const orderBy = sortCol ? `ORDER BY j.starred DESC, ${sortCol} ${dir} NULLS LAST` : `ORDER BY j.starred DESC, ${opts.grouped ? "MAX(m.created_at)" : "m.created_at"} DESC`;
   const sql = opts.grouped
     ? `
     SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
@@ -874,7 +946,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     GROUP BY j.id
-    ORDER BY j.starred DESC, MAX(m.created_at) DESC
+    ${orderBy}
     LIMIT ${limit} OFFSET ${offset}`
     : `
     SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
@@ -882,7 +954,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
            j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
-    ORDER BY j.starred DESC, m.created_at DESC
+    ${orderBy}
     LIMIT ${limit} OFFSET ${offset}`;
   return db.prepare(sql).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
 }
@@ -946,6 +1018,7 @@ export interface AdminJobFilter {
   monitor?: string[];               // quick filter: jobs matched by these searches/watchlists (the run that produced them)
   hasDescription?: "yes" | "no";    // quick filter: has a job description or not
   query?: QueryGroup;               // advanced visual filter tree
+  sort?: string; dir?: "asc" | "desc"; // column sort (validated whitelist)
   limit?: number; offset?: number;
 }
 function adminWhere(f: AdminJobFilter): { clause: string; params: (string | number | bigint | null)[] } {
@@ -970,15 +1043,23 @@ export function dbAdminJobsCount(f: AdminJobFilter): number {
   const { clause, params } = adminWhere(f);
   return (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
 }
+const ADMIN_SORTS: Record<string, string> = {
+  seen: "j.seen_at", posted: "j.posted_at", company: "LOWER(j.company)", title: "LOWER(j.title)",
+  location: "LOWER(j.location)", status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
+  salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)", source: "j.source",
+  matches: "(SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id)",
+};
 export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
   const { clause, params } = adminWhere(f);
   const limit = Math.min(f.limit ?? 50, 200); const offset = Math.max(f.offset ?? 0, 0);
+  const col = f.sort && ADMIN_SORTS[f.sort] ? ADMIN_SORTS[f.sort] : "j.seen_at";
+  const dir = f.dir === "asc" ? "ASC" : "DESC";
   const rows = db.prepare(
     `SELECT j.id, j.source, j.external_id AS externalId, j.title, j.company, j.location, j.state, j.remote,
             j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.description AS description, ${FACET_COLS},
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
-     FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC LIMIT ${limit} OFFSET ${offset}`,
+     FROM raw_jobs j ${clause} ORDER BY ${col} ${dir} NULLS LAST LIMIT ${limit} OFFSET ${offset}`,
   ).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
   return rows;
 }

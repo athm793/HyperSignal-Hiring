@@ -6,7 +6,8 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
+  dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -134,10 +135,25 @@ export function startServer(port: number): void {
         q: q.q ? String(q.q) : undefined,
         seniority: parseList(q.seniority),
         starred: q.starred === "1" ? true : undefined,
+        sort: q.sort ? String(q.sort) : undefined,
+        dir: q.dir === "asc" ? "asc" : q.dir === "desc" ? "desc" : undefined,
         query: parseAdv(q.adv),
       };
       res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
+  });
+
+  // System health: live gate state + DB/content stats (the System panel's top strip).
+  app.get("/api/health", (_req, res) => {
+    res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()) });
+  });
+  // Fetch-run history (paginated + sortable) for the System panel.
+  app.get("/api/runs", (req, res) => {
+    const limit = numParam(req.query.limit, 15, 1, 200);
+    const offset = numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    const sort = req.query.sort ? String(req.query.sort) : "started_at";
+    const dir = req.query.dir === "asc" ? "asc" : "desc";
+    res.json({ limit, offset, ...dbListRuns(limit, offset, sort, dir) });
   });
 
   // Companies view: one row per hiring company in scope, with a hiring-signal score. Sorted + paginated.
@@ -370,7 +386,7 @@ export function startServer(port: number): void {
   });
 
   // ---- Admin: manage the jobs DB directly (filter / view / edit / delete / bulk) ----
-  const ADMIN_FILTER_KEYS = new Set(["q", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "monitor", "hasDescription", "adv"]);
+  const ADMIN_FILTER_KEYS = new Set(["q", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "monitor", "hasDescription", "adv", "sort", "dir"]);
   // strict=true (the bulk-delete / bulk-status / export bodies): an unknown key THROWS instead of
   // being ignored. A silently-ignored key here is catastrophic fail-open — a caller that spells a
   // filter wrong would bulk-delete a far broader set than intended (up to the whole table).
@@ -389,6 +405,8 @@ export function startServer(port: number): void {
       seniority: parseList(q.seniority),
       monitor: parseList(q.monitor),                        // filter by the search/watchlist that produced the jobs
       hasDescription: q.hasDescription === "yes" || q.hasDescription === "no" ? q.hasDescription : undefined,
+      sort: q.sort ? String(q.sort) : undefined,
+      dir: q.dir === "asc" ? "asc" : q.dir === "desc" ? "desc" : undefined,
       query: parseAdv(q.adv),
     };
   };
@@ -587,6 +605,7 @@ export function startServer(port: number): void {
     // Also publish to the shared fetch feed so this check shows in the top-right "active fetches" dock
     // (alongside Client/Account Monitoring fetches). Its prominent progress stays in the detail view.
     fetchStarted(acKey, { client: name, kind: "account-check", total: uniqueTotal });
+    const runId = dbStartRun(acKey, name, "account-check"); // run-history row (System panel)
     const acTotals = () => ({ fetched: lastP?.totalHits ?? run.hits.length, fresh: lastP?.totalHits ?? run.hits.length, matched: lastP?.found ?? 0 });
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
     (async () => {
@@ -607,12 +626,14 @@ export function startServer(port: number): void {
         dbFinishAccountSearch(id, status);
         broadcast("done", { status });
         fetchDone(acKey, acTotals());
+        dbFinishRun(runId, { fetched: acTotals().fetched, fresh: acTotals().fresh, matched: acTotals().matched });
       } catch (e) {
         // a shutdown that aborts in-flight scrapes lands here too — keep it resumable when pausing
         const status = run.control.paused ? "paused" : "error";
         dbFinishAccountSearch(id, status, status === "error" ? (e as Error).message : null);
         broadcast(status === "paused" ? "done" : "error", status === "paused" ? { status } : { message: (e as Error).message });
         fetchDone(acKey, acTotals(), status === "error" ? (e as Error).message : undefined);
+        dbFinishRun(runId, { fetched: acTotals().fetched, fresh: acTotals().fresh, matched: acTotals().matched, error: status === "error" ? (e as Error).message : null });
       } finally {
         acRuns.delete(id);
       }
