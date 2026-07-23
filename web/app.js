@@ -1201,6 +1201,35 @@ const NEW_DEFAULT = {
 const lines = (id) => $(id).value.split(/\n+/).map(s => s.trim()).filter(Boolean);
 const showMsg = (text, isErr) => { const m = $("drawerMsg"); m.textContent = text; m.className = "msg " + (isErr ? "err" : "ok"); };
 
+// Inline technology picker used inside the search + watchlist editors: a type-ahead over the 24k
+// dictionary that writes selected NAMES into `sel` (mutated in place, read on save). Always-visible
+// (search box + chips), unlike the toolbar pill's dropdown.
+function buildTechPicker(containerId, sel) {
+  const box = $(containerId); if (!box) return;
+  box.innerHTML = `<input type="search" class="tech-pick-input" placeholder="Type a technology — e.g. React, Kubernetes…" autocomplete="off"/>
+    <div class="tech-pick-chips"></div><div class="tech-pick-results"></div>`;
+  const input = box.querySelector('.tech-pick-input'), chips = box.querySelector('.tech-pick-chips'), results = box.querySelector('.tech-pick-results');
+  const paintChips = () => {
+    chips.innerHTML = sel.map(n => `<span class="tech-ms-chip">${esc(n)}<button type="button" data-rm="${esc(n)}" aria-label="Remove ${esc(n)}">${icon('x')}</button></span>`).join("");
+    chips.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { const i = sel.indexOf(b.dataset.rm); if (i >= 0) sel.splice(i, 1); paintChips(); });
+  };
+  const add = (name) => { if (!sel.includes(name)) sel.push(name); input.value = ""; results.innerHTML = ""; paintChips(); };
+  let t;
+  input.oninput = () => {
+    const q = input.value.trim(); clearTimeout(t);
+    if (q.length < 2) { results.innerHTML = ""; return; }
+    t = setTimeout(async () => {
+      let items = [];
+      try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
+      const shown = items.filter(it => !sel.includes(it.name));
+      results.innerHTML = shown.length ? shown.map(it => `<button type="button" class="tech-ms-opt" data-add="${esc(it.name)}"><span class="tech-ms-nm">${esc(it.name)}</span>${it.category ? `<span class="tech-ms-cat">${esc(it.category)}</span>` : ""}</button>`).join("") : `<div class="tech-ms-empty">No match in the dictionary.</div>`;
+      results.querySelectorAll('[data-add]').forEach(b => b.onclick = () => add(b.dataset.add));
+    }, 160);
+  };
+  paintChips();
+}
+let edTechSel = [], wlTechSel = []; // selected technologies for the search + watchlist editors (read on save)
+
 function fillForm(c) {
   const s = c.search || {};
   $("fName").value = c.name || "";
@@ -1208,6 +1237,7 @@ function fillForm(c) {
   $("fKeywords").value = (s.keywords || []).join("\n");
   $("fExclude").value = (s.exclude || []).join("\n");
   $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
+  edTechSel = (s.technologies || []).slice(); buildTechPicker("fTechPicker", edTechSel);
   $("fOrgDomains").value = (s.orgDomains || []).join("\n");
   $("fSearchDepth").value = s.searchDepth || "deep";
   $("fCadence").value = c.refreshCron || "0 * * * *";
@@ -1225,6 +1255,7 @@ function collectForm() {
     search: {
       keywords: lines("fKeywords"), exclude: lines("fExclude"),
       excludeCompanies: lines("fExcludeCompanies"),
+      technologies: edTechSel.slice(),
       orgDomains: lines("fOrgDomains"),
       includeOrgJobs: $("fIncludeOrg").checked,
       extraBoards: [...($("fBoardRemoteok").checked ? ["remoteok"] : []), ...($("fBoardWwr").checked ? ["wwr"] : [])],
@@ -1348,13 +1379,16 @@ async function openWatchlist(name) {
     $("wlDomains").value = (s.orgDomains || []).join("\n");
     $("wlKeywords").value = (s.keywords || []).join("\n");
     $("wlExclude").value = (s.exclude || []).join("\n");
+    wlTechSel = (s.technologies || []).slice();
     $("wlSince").value = String(s.datePostedDays || 0);
     $("wlCadence").value = c.refreshCron || "0 */6 * * *";
     $("wlWebhook").value = c.delivery?.webhook_url || "";
   } else {
     $("wlName").value = ""; $("wlDomains").value = ""; $("wlKeywords").value = ""; $("wlExclude").value = "";
+    wlTechSel = [];
     $("wlSince").value = "0"; $("wlCadence").value = "0 */6 * * *"; $("wlWebhook").value = ""; $("wlActive").checked = true;
   }
+  buildTechPicker("wlTechPicker", wlTechSel);
   wlUpdateCount();
   $("wlBg").classList.add("open"); $("wlDrawer").classList.add("open");
 }
@@ -1364,6 +1398,7 @@ function collectWatchlist() {
     name: $("wlName").value.trim(), active: $("wlActive").checked, kind: "watchlist",
     search: {
       keywords: lines("wlKeywords"), exclude: lines("wlExclude"),
+      technologies: wlTechSel.slice(),
       orgDomains: wlSplitDomains($("wlDomains").value),
       datePostedDays: Number($("wlSince").value) || 0, searchDepth: "deep",
     },

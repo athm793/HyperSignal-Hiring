@@ -357,6 +357,14 @@
   /* On mobile the pill dropdown is left-anchored to its trigger, so cap its width to stay in-viewport. */
   @media (max-width: 640px) { .ms-panel-tech { width: min(320px, calc(100vw - 80px)); } }
 
+  /* Inline technology picker (search + watchlist editors) */
+  .tech-pick-input { width: 100%; appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 12px; font-size: 13px; font-family: inherit; outline: none; }
+  .tech-pick-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .tech-pick-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .tech-pick-chips:not(:empty) { margin-top: 8px; }
+  .tech-pick-results:not(:empty) { margin-top: 6px; max-height: 200px; overflow-y: auto; border: 1px solid var(--line2); border-radius: 10px; padding: 4px; }
+
   /* On-design confirm / alert dialog (replaces native confirm()/alert()) */
   .cfm-bg { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 20px;
     background: rgba(16,24,40,.38); opacity: 0; transition: opacity .16s ease; }

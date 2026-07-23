@@ -257,6 +257,10 @@
       <textarea id="fExcludeCompanies" rows="2" placeholder="Robert Half&#10;Randstad"></textarea>
     </div>
     <div class="field">
+      <label>Required technologies <span class="hint">only match postings that mention any of these (detected in the job text)</span></label>
+      <div class="tech-pick" id="fTechPicker"></div>
+    </div>
+    <div class="field">
       <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <span class="tip" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</span></label>
       <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
     </div>
@@ -624,6 +628,10 @@
     <div class="field">
       <label>Exclude words <span class="hint">drop postings containing these</span></label>
       <textarea id="wlExclude" rows="2" placeholder="senior&#10;intern"></textarea>
+    </div>
+    <div class="field">
+      <label>Required technologies <span class="hint">only alert when a watched company hires for any of these (detected in the job text)</span></label>
+      <div class="tech-pick" id="wlTechPicker"></div>
     </div>
 
     <div class="sec">3 · Notify</div>
