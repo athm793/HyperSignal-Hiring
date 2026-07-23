@@ -217,7 +217,7 @@ function filterParams() {
   else p.set("kind", state.kind); // scope the "All" view to the active tab's kind
   if ($("state").value) p.set("state", $("state").value);
   if ($("status").value) p.set("status", $("status").value);
-  if ($("q").value) p.set("q", $("q").value);
+  if ($("q").value) { p.set("q", $("q").value); if ($("qFuzzy").checked) p.set("fuzzy", "1"); }
   if ($("since").value) p.set("postedWithinDays", $("since").value);
   if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
   if (state.seniSel.length) p.set("seniority", state.seniSel.join(","));
@@ -642,6 +642,7 @@ const scrollResultsTop = () => (onCompaniesTab() ? $("coScroll") : $("tblScroll"
 $("prev").onclick = () => { if (onCompaniesTab()) { coState.offset = Math.max(0, coState.offset - coState.limit); loadCompanies(); } else { state.offset = Math.max(0, state.offset - state.limit); loadMatches(); } scrollResultsTop(); };
 $("next").onclick = () => { if (onCompaniesTab()) { coState.offset += coState.limit; loadCompanies(); } else { state.offset += state.limit; loadMatches(); } scrollResultsTop(); };
 let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(resetAndLoad, 250); };
+$("qFuzzy").onchange = () => { if ($("q").value) resetAndLoad(); };
 
 // ---- multi-select dropdowns (sources + remote) ----
 const REMOTE_OPTS = [["remote", "Remote"], ["onsite", "On-site"]];
@@ -1733,6 +1734,7 @@ const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hc
 function admFilterObj() {
   const f = {
     q: $("admQ").value.trim() || undefined,
+    fuzzy: ($("admQ").value.trim() && $("admFuzzy").checked) ? "1" : undefined,
     source: $("admSource").value || undefined,
     status: $("admStatus").value || undefined,
     hasMatches: $("admMatches").value || undefined,
@@ -1792,6 +1794,7 @@ const admPaintSel = () => { $("admSelCount").textContent = adm.sel.size ? `${adm
 function admReset() { adm.offset = 0; adm.sel.clear(); loadAdmin(); }
 for (const id of ["admSource", "admStatus", "admMatches", "admSince"]) $(id).onchange = admReset;
 let admT; $("admQ").oninput = () => { clearTimeout(admT); admT = setTimeout(admReset, 250); };
+$("admFuzzy").onchange = () => { if ($("admQ").value) admReset(); };
 $("admPageSize").onchange = () => { adm.limit = Number($("admPageSize").value); adm.offset = 0; loadAdmin(); };
 $("admPrev").onclick = () => { adm.offset = Math.max(0, adm.offset - adm.limit); loadAdmin(); $("admScroll")?.scrollTo({ top: 0 }); };
 $("admNext").onclick = () => { adm.offset += adm.limit; loadAdmin(); $("admScroll")?.scrollTo({ top: 0 }); };
@@ -1913,6 +1916,7 @@ async function waitForReady() {
 // Mirrors src/db.ts FIELD_SQL + compileQueryTree. The SAME tree is sent to the server for the matches +
 // Jobs-database views (compiled to SQL) and evaluated client-side for Account Check results (evalQueryTree).
 const QB_FIELDS = [
+  { key: "anytext", label: "Any text (fuzzy)", type: "fts" },
   { key: "title", label: "Title", type: "text" },
   { key: "company", label: "Company", type: "text" },
   { key: "description", label: "Description", type: "text" },
@@ -1935,7 +1939,8 @@ const QB_FIELDS = [
 ];
 const QB_FIELD = (k) => QB_FIELDS.find((f) => f.key === k) || QB_FIELDS[0];
 const QB_OPS = {
-  text: [["contains", "contains"], ["ncontains", "does not contain"], ["eq", "equals"], ["neq", "does not equal"], ["empty", "is empty"], ["nempty", "is not empty"]],
+  fts: [["matches", "fuzzy matches"], ["nmatches", "does not fuzzy-match"]],
+  text: [["contains", "contains"], ["ncontains", "does not contain"], ["matches", "fuzzy matches"], ["nmatches", "does not fuzzy-match"], ["eq", "equals"], ["neq", "does not equal"], ["empty", "is empty"], ["nempty", "is not empty"]],
   enum: [["anyof", "is any of"], ["noneof", "is none of"], ["empty", "is empty"], ["nempty", "is not empty"]],
   bool: [["istrue", "is yes"], ["isfalse", "is no"]],
   date: [["withindays", "within last N days"], ["olderdays", "older than N days"]],
@@ -2094,6 +2099,7 @@ function evalQueryTree(node, hit, cs) {
 function hitField(hit, key) {
   const raw = hit._raw || {};
   const m = {
+    anytext: `${hit.title || ""} ${hit.matched_company || ""} ${hit.description || ""}`,
     title: hit.title, company: hit.matched_company, description: hit.description, location: hit.location,
     state: hit.state, status: hit.status, source: hit.source, seniority: hit.seniority, remote: hit.remote,
     posted: hit.posted_at, industry: hit.industry,
@@ -2126,6 +2132,14 @@ function evalCond(c, hit, cs) {
     case "between": { const [lo, hi] = Array.isArray(c.value) ? c.value : [c.value, c.value]; return v != null && Number(v) >= Number(lo) && Number(v) <= Number(hi); }
     case "has": return Array.isArray(v) && v.some((t) => norm(t) === norm(c.value));
     case "nhas": return !(Array.isArray(v) && v.some((t) => norm(t) === norm(c.value)));
+    // Client-side FTS approximation (account-check hits have no index): every non-operator word must
+    // appear (prefix-aware). Small parity gap vs the server's stemming — noted in the builder tooltip.
+    case "matches": case "nmatches": {
+      const hay = norm(v);
+      const words = String(c.value || "").trim().split(/\s+/).filter(w => !/^(and|or|not)$/i.test(w)).map(w => norm(w.replace(/\*$/, "")));
+      const hit = words.length > 0 && words.every(w => hay.includes(w));
+      return c.op === "matches" ? hit : !hit;
+    }
     case "withindays": case "olderdays": { const t = Date.parse(S(v)); if (isNaN(t)) return c.op === "withindays"; const days = (Date.now() - t) / 864e5; return c.op === "withindays" ? days <= Number(c.value) : days > Number(c.value); }
   }
   return true;

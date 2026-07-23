@@ -173,6 +173,35 @@ db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('
   if (!has("starred")) db.exec("ALTER TABLE raw_jobs ADD COLUMN starred INTEGER DEFAULT 0");
 }
 
+// Full-text search index (porter stemming + prefix): powers the "fuzzy" keyword search — `manage`
+// matches "managing", `salesf*` matches Salesforce, word-level so `java` doesn't hit "javascript".
+// Standalone (not external-content) so we control sync explicitly from the write paths below.
+let ftsReady = false;
+try {
+  db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(job_id UNINDEXED, title, company, description, tokenize='porter unicode61')");
+  ftsReady = true;
+  // one-time backfill when the index is empty but jobs exist
+  const ftsCount = (db.prepare("SELECT COUNT(*) c FROM jobs_fts").get() as { c: number }).c;
+  const jobCount = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
+  if (ftsCount === 0 && jobCount > 0) {
+    const rows = db.prepare("SELECT id, title, company, description FROM raw_jobs").all() as Array<{ id: string; title: string; company: string | null; description: string | null }>;
+    const ins = db.prepare("INSERT INTO jobs_fts (job_id, title, company, description) VALUES (?, ?, ?, ?)");
+    db.exec("BEGIN");
+    try { for (const r of rows) ins.run(r.id, r.title, r.company ?? "", r.description ?? ""); db.exec("COMMIT"); }
+    catch (e) { db.exec("ROLLBACK"); throw e; }
+    console.log(`[fts] backfilled ${rows.length} job(s) into the search index`);
+  }
+} catch (e) { console.warn(`[fts] unavailable (${(e as Error).message}) — fuzzy search disabled, LIKE fallback used`); }
+
+const ftsIns = ftsReady ? db.prepare("INSERT INTO jobs_fts (job_id, title, company, description) VALUES (?, ?, ?, ?)") : null;
+const ftsDel = ftsReady ? db.prepare("DELETE FROM jobs_fts WHERE job_id = ?") : null;
+/** Keep the FTS row for a job in sync (delete + re-insert). Called from every write path. */
+function ftsSync(jobId: string, title: string, company: string | null, description: string | null): void {
+  if (!ftsReady) return;
+  try { ftsDel!.run(jobId); ftsIns!.run(jobId, title ?? "", company ?? "", description ?? ""); } catch { /* best-effort */ }
+}
+export const dbFtsReady = () => ftsReady;
+
 // ---- Client config store (UI-editable; YAML seeds it once) ----
 export function dbGetAllClientConfigs(): Array<{ name: string; config: string }> {
   return db.prepare("SELECT name, config FROM clients ORDER BY name").all() as Array<{ name: string; config: string }>;
@@ -328,6 +357,9 @@ export function dbPurgeOldJobs(days: number): number {
   ).run(cutoff);
   db.prepare(
     "DELETE FROM job_origins WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
+  ).run(cutoff);
+  if (ftsReady) db.prepare(
+    "DELETE FROM jobs_fts WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
   ).run(cutoff);
   const res = db.prepare("DELETE FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)").run(cutoff);
   return Number(res.changes);
@@ -557,7 +589,7 @@ export function upsertJob(j: RawJob): boolean {
   const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
   if (canon) { // dupe of an existing posting → touch it, and let it learn a description it lacked
     (j.status === "closed" ? touchClosed : touchJob).run(canon.id);
-    if (desc) upgradeDesc.run(rawStr, desc, canon.id);
+    if (desc) { upgradeDesc.run(rawStr, desc, canon.id); ftsSyncFromRow(canon.id); }
     return false;
   }
   const res = insertJob.run(
@@ -567,8 +599,18 @@ export function upsertJob(j: RawJob): boolean {
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
     if (desc) upgradeDesc.run(rawStr, desc, j.id);
+    ftsSyncFromRow(j.id);
+  } else {
+    ftsSync(j.id, j.title, j.company ?? null, desc); // newly inserted → index it
   }
   return res.changes > 0;
+}
+// Re-read the stored row and refresh its FTS entry (used after a raw/description update).
+const ftsRowStmt = db.prepare("SELECT id, title, company, description FROM raw_jobs WHERE id = ?");
+function ftsSyncFromRow(id: string): void {
+  if (!ftsReady) return;
+  const r = ftsRowStmt.get(id) as { id: string; title: string; company: string | null; description: string | null } | undefined;
+  if (r) ftsSync(r.id, r.title, r.company, r.description);
 }
 
 const updJobRaw = db.prepare("UPDATE raw_jobs SET raw = ?, description = ? WHERE id = ?");
@@ -576,6 +618,7 @@ const updJobRaw = db.prepare("UPDATE raw_jobs SET raw = ?, description = ? WHERE
  *  Keeps the denormalized `description` column in sync (recomposed from the new raw). */
 export function dbUpdateJobRaw(id: string, rawJson: string): void {
   updJobRaw.run(rawJson, rawDescription(rawJson), id);
+  ftsSyncFromRow(id);
 }
 
 // Which one-off run inserted a job. Written by Account Checks (origin "ac:<check-id>") for the jobs
@@ -695,13 +738,37 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
 export type QueryOp =
   | "contains" | "ncontains" | "eq" | "neq" | "empty" | "nempty"
   | "is" | "isnot" | "anyof" | "noneof" | "istrue" | "isfalse" | "withindays" | "olderdays"
-  | "gte" | "lte" | "between" | "has" | "nhas";
+  | "gte" | "lte" | "between" | "has" | "nhas" | "matches" | "nmatches";
+
+// Sanitize a user string into a SAFE FTS5 MATCH query. FTS5 MATCH has its own syntax (AND/OR/NOT,
+// quotes, prefix `*`, column filters) — passing raw user text would let a stray quote or operator
+// break the query or change its meaning. We tokenize, keep OR/AND/NOT keywords, double-quote every
+// other word (neutralizing FTS operators inside it), and allow a trailing `*` for prefix matching.
+// Returns null when nothing searchable remains (→ the caller emits a never-match / always-match).
+export function sanitizeFts(input: string): string | null {
+  const toks = String(input ?? "").trim().split(/\s+/).filter(Boolean);
+  if (!toks.length) return null;
+  const out: string[] = [];
+  for (const t of toks) {
+    const up = t.toUpperCase();
+    if (up === "OR" || up === "AND" || up === "NOT") { out.push(up); continue; }
+    const prefix = t.endsWith("*");
+    const bare = t.replace(/[*"]/g, "").replace(/[^\p{L}\p{N}\-_]/gu, ""); // letters/numbers/-/_ only
+    if (!bare) continue;
+    out.push(`"${bare}"${prefix ? "*" : ""}`);
+  }
+  // Drop a dangling leading/trailing operator so the MATCH is always well-formed.
+  while (out.length && ["OR", "AND", "NOT"].includes(out[0]!)) out.shift();
+  while (out.length && ["OR", "AND", "NOT"].includes(out[out.length - 1]!)) out.pop();
+  return out.length ? out.join(" ") : null;
+}
 export interface QueryCond { field: string; op: QueryOp; value?: string | number | string[]; }
 export interface QueryGroup { combinator: "AND" | "OR"; children: Array<QueryCond | QueryGroup>; caseSensitive?: boolean; }
 
-type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list";
+type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list" | "fts";
 // json_extract expressions read the rich facet set stored on every hiring.cafe/ATS job's raw payload.
 const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
+  anytext: { expr: "", type: "fts" }, // full-text fuzzy across title+company+description (FTS5)
   title: { expr: "j.title", type: "text" }, company: { expr: "j.company", type: "text" },
   description: { expr: "j.description", type: "text" }, location: { expr: "j.location", type: "text" },
   status: { expr: "j.status", type: "enum" }, state: { expr: "j.state", type: "enum" },
@@ -719,14 +786,17 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
   monitor: { expr: "", type: "monitor" }, // special: compiles to an EXISTS over matches.client
 };
 const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
-  text: new Set(["contains", "ncontains", "eq", "neq", "empty", "nempty"]),
+  text: new Set(["contains", "ncontains", "eq", "neq", "empty", "nempty", "matches", "nmatches"]),
   enum: new Set(["is", "isnot", "anyof", "noneof", "empty", "nempty"]),
   bool: new Set(["istrue", "isfalse"]),
   date: new Set(["withindays", "olderdays"]),
   monitor: new Set(["is", "isnot", "anyof", "noneof"]),
   number: new Set(["gte", "lte", "between", "empty", "nempty"]),
   list: new Set(["has", "nhas", "empty", "nempty"]),
+  fts: new Set(["matches", "nmatches"]),
 };
+// FTS column filter for a given text field (which raw_jobs column the fuzzy match scopes to).
+const FTS_COLUMN: Record<string, string> = { title: "title", company: "company", description: "description" };
 const isGroup = (n: QueryCond | QueryGroup): n is QueryGroup => Array.isArray((n as QueryGroup).children);
 type P = (string | number | bigint | null)[];
 
@@ -758,6 +828,17 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     const vs = arr(c.value); if (!vs.length) return "1=1";
     const ex = monitorExists(vs, out);
     return (c.op === "isnot" || c.op === "noneof") ? `NOT ${ex}` : ex;
+  }
+  // Fuzzy full-text (FTS5): the `anytext` field matches all columns; a text field's matches/nmatches
+  // scopes to that column. Input is sanitized (never raw) before it reaches MATCH.
+  if (c.op === "matches" || c.op === "nmatches") {
+    if (!ftsReady) return c.op === "matches" ? "1=0" : "1=1"; // no index → matches nothing / excludes nothing
+    const q = sanitizeFts(String(c.value ?? ""));
+    if (!q) return c.op === "matches" ? "1=0" : "1=1";
+    const col = FTS_COLUMN[c.field]; // undefined for anytext → search all columns
+    out.push(col ? `${col} : (${q})` : q);
+    const ex = `j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)`;
+    return c.op === "matches" ? ex : `j.id NOT IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)`;
   }
   const E = def.expr;
   if (def.type === "number") {
@@ -823,6 +904,7 @@ export interface MatchFilter {
   sinceHours?: number; postedWithinDays?: number; q?: string; limit?: number; offset?: number;
   hideOlderThanDays?: number; // retention "hide" mode: drop jobs older than this (posted_at, else seen_at)
   status?: "open" | "closed"; // filter by job lifecycle
+  fuzzy?: boolean;            // route the quick search `q` through FTS5 (stemming + prefix) instead of LIKE
   seniority?: string[];       // quick filter: job seniority level(s) (raw.seniority)
   starred?: boolean;          // quick filter: starred jobs only
   newSince?: string;          // count/filter matches found after this ISO timestamp (unseen)
@@ -861,7 +943,10 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   if (opts.postedWithinDays) { where.push("(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))"); params.push(`-${opts.postedWithinDays} days`); }
   if (opts.hideOlderThanDays) { where.push("COALESCE(j.posted_at, j.seen_at) >= datetime('now', ?)"); params.push(`-${opts.hideOlderThanDays} days`); }
   if (opts.status) { where.push("j.status = ?"); params.push(opts.status); }
-  if (opts.q) { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
+  if (opts.q) {
+    if (opts.fuzzy && ftsReady) { const fq = sanitizeFts(opts.q); if (fq) { where.push("j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)"); params.push(fq); } }
+    else { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
+  }
   if (opts.seniority?.length) { where.push("json_extract(j.raw,'$.seniority') IN (" + opts.seniority.map(() => "?").join(",") + ")"); for (const s of opts.seniority) params.push(s); }
   if (opts.starred) where.push("j.starred = 1"); // quick "Starred only" filter
   if (opts.newSince) { where.push("m.created_at > ?"); params.push(opts.newSince); } // matches found after the given time (unseen)
@@ -1012,7 +1097,7 @@ export function dbCompaniesForExport(f: CompanyFilter): Array<Record<string, unk
 
 // ───────────────────────── Admin: direct raw_jobs management ─────────────────────────
 export interface AdminJobFilter {
-  q?: string; source?: string; status?: "open" | "closed"; state?: string;
+  q?: string; fuzzy?: boolean; source?: string; status?: "open" | "closed"; state?: string;
   remote?: boolean; postedWithinDays?: number; hasMatches?: "yes" | "no";
   seniority?: string[];              // quick filter: seniority level(s)
   monitor?: string[];               // quick filter: jobs matched by these searches/watchlists (the run that produced them)
@@ -1023,7 +1108,10 @@ export interface AdminJobFilter {
 }
 function adminWhere(f: AdminJobFilter): { clause: string; params: (string | number | bigint | null)[] } {
   const w: string[] = []; const p: (string | number | bigint | null)[] = [];
-  if (f.q) { w.push("(j.title LIKE ? OR j.company LIKE ? OR j.domain LIKE ? OR j.url LIKE ?)"); const t = `%${f.q}%`; p.push(t, t, t, t); }
+  if (f.q) {
+    if (f.fuzzy && ftsReady) { const fq = sanitizeFts(f.q); if (fq) { w.push("j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)"); p.push(fq); } }
+    else { w.push("(j.title LIKE ? OR j.company LIKE ? OR j.domain LIKE ? OR j.url LIKE ?)"); const t = `%${f.q}%`; p.push(t, t, t, t); }
+  }
   if (f.source) { w.push("j.source LIKE ?"); p.push(f.source + "%"); }
   if (f.status) { w.push("j.status = ?"); p.push(f.status); }
   if (f.state) { w.push("j.state = ?"); p.push(f.state); }
@@ -1100,7 +1188,9 @@ export function dbUpdateJob(id: string, fields: Record<string, unknown>): boolea
   }
   if (!sets.length) return false;
   vals.push(id);
-  return Number(db.prepare(`UPDATE raw_jobs SET ${sets.join(", ")} WHERE id = ?`).run(...vals).changes) > 0;
+  const changed = Number(db.prepare(`UPDATE raw_jobs SET ${sets.join(", ")} WHERE id = ?`).run(...vals).changes) > 0;
+  if (changed) ftsSyncFromRow(id); // keep the search index current with admin edits
+  return changed;
 }
 const clientsOfJob = db.prepare("SELECT DISTINCT client FROM matches WHERE job_id = ?");
 /** Delete one job + its matches; refresh affected company rollups. */
@@ -1108,6 +1198,7 @@ export function dbDeleteJob(id: string): boolean {
   const clients = (clientsOfJob.all(id) as { client: string }[]).map((r) => r.client);
   db.prepare("DELETE FROM matches WHERE job_id = ?").run(id);
   db.prepare("DELETE FROM job_origins WHERE job_id = ?").run(id);
+  if (ftsReady) ftsDel!.run(id);
   const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
   for (const c of clients) refreshCompanyRollup(c);
   return Number(res.changes) > 0;
@@ -1130,7 +1221,7 @@ export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter
   const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
   db.exec("BEGIN");
   try {
-    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delO.run(id); delJ.run(id); }
+    for (const id of ids) { for (const c of clientsOfJob.all(id) as { client: string }[]) touched.add(c.client); delM.run(id); delO.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   for (const c of touched) refreshCompanyRollup(c);

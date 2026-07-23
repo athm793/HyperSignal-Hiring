@@ -133,6 +133,7 @@ export function startServer(port: number): void {
         hideOlderThanDays: settings.retentionMode === "hide" ? settings.retentionDays : undefined,
         status: q.status === "open" || q.status === "closed" ? q.status : undefined,
         q: q.q ? String(q.q) : undefined,
+        fuzzy: q.fuzzy === "1" ? true : undefined,
         seniority: parseList(q.seniority),
         starred: q.starred === "1" ? true : undefined,
         sort: q.sort ? String(q.sort) : undefined,
@@ -386,7 +387,7 @@ export function startServer(port: number): void {
   });
 
   // ---- Admin: manage the jobs DB directly (filter / view / edit / delete / bulk) ----
-  const ADMIN_FILTER_KEYS = new Set(["q", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "monitor", "hasDescription", "adv", "sort", "dir"]);
+  const ADMIN_FILTER_KEYS = new Set(["q", "fuzzy", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "monitor", "hasDescription", "adv", "sort", "dir"]);
   // strict=true (the bulk-delete / bulk-status / export bodies): an unknown key THROWS instead of
   // being ignored. A silently-ignored key here is catastrophic fail-open — a caller that spells a
   // filter wrong would bulk-delete a far broader set than intended (up to the whole table).
@@ -396,6 +397,7 @@ export function startServer(port: number): void {
     }
     return {
       q: q.q ? String(q.q) : undefined,
+      fuzzy: q.fuzzy === "1" || q.fuzzy === true ? true : undefined,
       source: q.source ? String(q.source) : undefined,
       status: q.status === "open" || q.status === "closed" ? q.status : undefined,
       state: q.state ? String(q.state) : undefined,

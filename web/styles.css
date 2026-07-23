@@ -237,6 +237,9 @@
   .fd-label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
   @media (max-width: 1080px) { .fetch-dock { top: auto; bottom: 14px; right: 14px; } .fd-panel { bottom: calc(100% + 8px); top: auto; } }
 
+  .ftschk { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .ftschk input { margin-right: 4px; }
+
   /* System view — health strip + run history */
   .sys-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
   .sys-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }

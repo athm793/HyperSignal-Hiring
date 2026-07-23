@@ -140,6 +140,7 @@
       <div class="ms-panel" id="msSeniorityPanel"></div>
     </div>
     <input type="search" id="q" placeholder="Search role or company…" />
+    <label class="check ftschk" title="Fuzzy: matches word stems (manage→managing) and prefixes (salesf* → Salesforce); word-level so 'java' doesn't hit 'javascript'"><input type="checkbox" id="qFuzzy" /> Fuzzy</label>
     <button class="pill" id="starFilter" title="Show starred jobs only" aria-pressed="false">★ Starred</button>
     <button class="pill adv-btn" id="advBtn" data-scope="matches" title="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="advBadge" hidden>0</span></button>
   </div>
@@ -360,6 +361,7 @@
   <div class="wrap">
     <div class="toolbar">
       <input type="search" id="admQ" placeholder="Search role / company / domain / URL…" />
+      <label class="check ftschk" title="Fuzzy: matches word stems + prefixes, word-level"><input type="checkbox" id="admFuzzy" /> Fuzzy</label>
       <select id="admSource"><option value="">All sources</option><option value="hiringcafe">Companies</option><option value="hcorg">Account / domain</option><option value="craigslist">Craigslist</option><option value="simplyhired">SimplyHired</option></select>
       <select id="admStatus"><option value="">Open &amp; closed</option><option value="open">Open only</option><option value="closed">Closed only</option></select>
       <select id="admMatches"><option value="">Matched &amp; unmatched</option><option value="yes">Matched only</option><option value="no">Unmatched only</option></select>
