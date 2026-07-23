@@ -1,0 +1,101 @@
+// New-subdomain detection via certificate transparency (crt.sh — free public JSON, no key).
+// Every TLS cert ever issued for *.domain is public record; a NEW subdomain appearing
+// (app./shop./docs./api.) = a new product surface or tool rollout.
+// crt.sh is slow and rate-limits hard → strictly SERIAL (module-level gate), one retry, and a
+// 24h re-check TTL per domain (the _checked meta row). Diffs → subdomain-new (capped per scan).
+import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
+
+const TTL_HOURS = 24;
+const MAX_STORED = 400;      // infra-heavy domains can have thousands — keep the useful head
+const MAX_NEW_SIGNALS = 8;   // don't flood on a cert-batch day
+const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)";
+
+// Module-level serial gate: crt.sh tolerates one polite query at a time from one IP.
+let queue: Promise<unknown> = Promise.resolve();
+const serial = <T>(task: () => Promise<T>): Promise<T> => {
+  const r = queue.then(task, task);
+  queue = r.then(() => {}, () => {});
+  return r as Promise<T>;
+};
+
+// Normalize + filter one candidate DNS name into the sub set.
+function addName(subs: Set<string>, raw: string, domain: string): void {
+  const s = raw.trim().toLowerCase();
+  if (!s || s.startsWith("*") || s === domain || s === `www.${domain}`) return;
+  if (!s.endsWith(`.${domain}`)) return; // certs can carry unrelated SANs — keep only ours
+  if (subs.size < MAX_STORED) subs.add(s);
+}
+
+async function crtsh(domain: string): Promise<string[] | null> {
+  const res = await fetch(`https://crt.sh/?q=${encodeURIComponent("%." + domain)}&output=json`, {
+    headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(25000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const rows = await res.json() as Array<{ name_value?: string }>;
+  const subs = new Set<string>();
+  for (const r of rows) for (const line of String(r.name_value ?? "").split("\n")) addName(subs, line, domain);
+  return [...subs];
+}
+
+// Fallback CT source: Cert Spotter's free unauthenticated API (rate-limited but reliable) —
+// crt.sh is chronically overloaded and can time out for hours at a stretch.
+async function certspotter(domain: string): Promise<string[] | null> {
+  const res = await fetch(`https://api.certspotter.com/v1/issuances?domain=${encodeURIComponent(domain)}&include_subdomains=true&expand=dns_names`, {
+    headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(20000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const rows = await res.json() as Array<{ dns_names?: string[] }>;
+  const subs = new Set<string>();
+  for (const r of rows) for (const n of r.dns_names ?? []) addName(subs, n, domain);
+  return [...subs];
+}
+
+/** crt.sh first (fullest history), Cert Spotter fallback; null only when BOTH fail. */
+async function fetchSubdomains(domain: string): Promise<string[] | null> {
+  try { return await crtsh(domain); } catch { /* overloaded — try the fallback */ }
+  try { return await certspotter(domain); } catch { /* both down */ }
+  return null;
+}
+
+export const subdomainsProducer: SignalProducer = {
+  key: "subdomains",
+  label: "New subdomains",
+  description: "Certificate-transparency watch (crt.sh) — a new app./shop./docs. subdomain = a new product surface.",
+  async check(domain, ctx): Promise<ProducerResult> {
+    if (ctx.stop?.()) return { facts: {}, signals: [] };
+    const prior = dbGetDomainState(domain, "subdomains");
+    // 24h TTL: crt.sh is slow — within the window, answer from stored state without re-querying.
+    const checkedAt = prior.get("_checked");
+    if (checkedAt && Date.now() - new Date(checkedAt).getTime() < TTL_HOURS * 3600e3) {
+      const n = [...prior.keys()].filter((k) => k.startsWith("sub:")).length;
+      return { facts: { "Subdomains": `${n} known (checked <${TTL_HOURS}h ago)` }, signals: [] };
+    }
+    const subs = await serial(() => fetchSubdomains(domain));
+    if (subs == null) {
+      // both CT sources down/rate-limited: report + leave state untouched (no fake diffs, TTL not refreshed).
+      return { facts: { "Subdomains": "CT logs unavailable — will retry next scan" }, signals: [] };
+    }
+    const state: Record<string, string> = { _checked: new Date().toISOString() };
+    for (const s of subs) state[`sub:${s}`] = "1";
+    const facts: Record<string, string> = {
+      "Subdomains": String(subs.length),
+      ...(subs.length ? { "Sample": subs.slice(0, 5).map((s) => s.replace(`.${domain}`, "")).join(", ") } : {}),
+    };
+    const signals: SignalDraft[] = [];
+    const hadBaseline = [...prior.keys()].some((k) => k.startsWith("sub:") || k === "_checked");
+    if (hadBaseline) {
+      let fresh = 0;
+      for (const s of subs) {
+        if (prior.has(`sub:${s}`)) continue;
+        if (++fresh > MAX_NEW_SIGNALS) break;
+        signals.push({
+          dedupKey: `subdomain-new:${s}`, type: "subdomain-new",
+          title: `New subdomain: ${s}`, url: `https://${s}`, detail: { subdomain: s },
+        });
+      }
+    }
+    dbReplaceDomainState(domain, "subdomains", state);
+    return { facts, signals };
+  },
+};

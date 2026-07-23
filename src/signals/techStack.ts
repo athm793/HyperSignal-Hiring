@@ -1,0 +1,115 @@
+// Website tech-stack detection — fetch a domain's homepage ONCE (polite, ats.ts-style) and run the
+// cached webappanalyzer fingerprints over the static HTML + response headers: script srcs, HTML
+// patterns, meta tags, headers. No JS execution (a JS-rendered tool can hide; what we DO detect is
+// solid). The classic "they just installed X" play:
+//   facts  = the current detected stack;
+//   diffs  = tech-added / tech-removed vs domain_state (first scan is baseline-only).
+// A fetch failure NEVER touches stored state — an outage can't fabricate "tech removed" churn.
+import { readFileSync, existsSync } from "node:fs";
+import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
+
+const FP_PATH = process.env.WAPP_FP ?? "data/webappanalyzer-fingerprints.json";
+const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
+const HTML_CAP = 500_000;   // enough for any homepage's <head> + body markers
+const MAX_REMOVED_SIGNALS = 5; // a redesign can drop dozens of libs — don't flood
+
+interface Fp { name: string; category: string | null; scriptSrc: string[]; html: string[]; meta: Record<string, string>; headers: Record<string, string> }
+interface CompiledFp { name: string; category: string | null; scriptSrc: RegExp[]; html: RegExp[]; meta: Array<[string, RegExp | null]>; headers: Array<[string, RegExp | null]> }
+
+let compiled: CompiledFp[] | null = null;
+function fingerprints(): CompiledFp[] {
+  if (compiled) return compiled;
+  compiled = [];
+  if (!existsSync(FP_PATH)) {
+    console.warn(`[techstack] no fingerprint cache at ${FP_PATH} — run: npm run cache:webappanalyzer`);
+    return compiled;
+  }
+  const rows = JSON.parse(readFileSync(FP_PATH, "utf8")) as Fp[];
+  const rx = (p: string): RegExp | null => { try { return new RegExp(p, "i"); } catch { return null; } };
+  for (const r of rows) {
+    const c: CompiledFp = {
+      name: r.name, category: r.category,
+      scriptSrc: r.scriptSrc.map(rx).filter((x): x is RegExp => !!x),
+      html: r.html.map(rx).filter((x): x is RegExp => !!x),
+      meta: Object.entries(r.meta).map(([k, v]) => [k, v ? rx(v) : null] as [string, RegExp | null]),
+      headers: Object.entries(r.headers).map(([k, v]) => [k, v ? rx(v) : null] as [string, RegExp | null]),
+    };
+    if (c.scriptSrc.length || c.html.length || c.meta.length || c.headers.length) compiled.push(c);
+  }
+  console.log(`[techstack] compiled ${compiled.length} fingerprints`);
+  return compiled;
+}
+
+/** Run every fingerprint over one page's statics. Exported for reuse (and testability). */
+export function detectFromPage(html: string, headers: Record<string, string>): Array<{ name: string; category: string | null }> {
+  const fps = fingerprints();
+  if (!fps.length) return [];
+  const scriptSrcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => m[1]!);
+  const metas = new Map<string, string>();
+  for (const m of html.matchAll(/<meta[^>]+name=["']([^"']+)["'][^>]+content=["']([^"']*)["']/gi)) metas.set(m[1]!.toLowerCase(), m[2]!);
+  for (const m of html.matchAll(/<meta[^>]+content=["']([^"']*)["'][^>]+name=["']([^"']+)["']/gi)) metas.set(m[2]!.toLowerCase(), m[1]!);
+  const found: Array<{ name: string; category: string | null }> = [];
+  for (const fp of fps) {
+    let hit = false;
+    for (const rx of fp.scriptSrc) { if (scriptSrcs.some((s) => rx.test(s))) { hit = true; break; } }
+    if (!hit) for (const rx of fp.html) { if (rx.test(html)) { hit = true; break; } }
+    if (!hit) for (const [k, rx] of fp.meta) { const v = metas.get(k); if (v != null && (!rx || rx.test(v))) { hit = true; break; } }
+    if (!hit) for (const [k, rx] of fp.headers) { const v = headers[k]; if (v != null && (!rx || rx.test(v))) { hit = true; break; } }
+    if (hit) found.push({ name: fp.name, category: fp.category });
+  }
+  return found;
+}
+
+export const techStackProducer: SignalProducer = {
+  key: "tech",
+  label: "Website tech stack",
+  description: "Fingerprints the homepage (webappanalyzer patterns) — detects the tools a site runs and alerts on adds/removals.",
+  async check(domain, ctx): Promise<ProducerResult> {
+    if (ctx.stop?.()) return { facts: {}, signals: [] };
+    let html = "", headers: Record<string, string> = {};
+    try {
+      const res = await fetch(`https://${domain}`, {
+        headers: { "User-Agent": UA, Accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(10000),
+      });
+      res.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+      html = (await res.text()).slice(0, HTML_CAP);
+    } catch {
+      // Unreachable site: report + leave stored state UNTOUCHED (no fake removals).
+      return { facts: { Website: "unreachable" }, signals: [] };
+    }
+    const found = detectFromPage(html, headers);
+    const facts: Record<string, string> = {
+      "Detected": found.length ? found.slice(0, 12).map((f) => f.name).join(", ") + (found.length > 12 ? ` +${found.length - 12}` : "") : "nothing detectable",
+      "Tech count": String(found.length),
+    };
+    const state: Record<string, string> = {};
+    for (const f of found) state[`tech:${f.name}`] = f.category ?? "1";
+
+    const prior = dbGetDomainState(domain, "tech");
+    const signals: SignalDraft[] = [];
+    if (prior.size > 0) {
+      for (const f of found) {
+        if (!prior.has(`tech:${f.name}`)) {
+          signals.push({
+            dedupKey: `tech-added:${domain}:${f.name}`, type: "tech-added",
+            title: `Added to their site: ${f.name}${f.category ? ` (${f.category})` : ""}`,
+            detail: { technology: f.name, category: f.category },
+          });
+        }
+      }
+      let removed = 0;
+      for (const key of prior.keys()) {
+        if (!key.startsWith("tech:") || key in state) continue;
+        if (++removed > MAX_REMOVED_SIGNALS) break; // site redesign — don't flood
+        const name = key.slice(5);
+        signals.push({
+          dedupKey: `tech-removed:${domain}:${name}:${new Date().toISOString().slice(0, 7)}`, type: "tech-removed",
+          title: `Removed from their site: ${name} — possible churn`, detail: { technology: name },
+        });
+      }
+    }
+    dbReplaceDomainState(domain, "tech", state);
+    return { facts, signals };
+  },
+};

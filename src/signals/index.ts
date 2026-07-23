@@ -7,6 +7,8 @@ import { dnsProducer } from "./dns.ts";
 import { atsSwitchProducer } from "./atsSwitch.ts";
 import { edgarProducer } from "./edgar.ts";
 import { appPresenceProducer } from "./appPresence.ts";
+import { techStackProducer } from "./techStack.ts";
+import { subdomainsProducer } from "./subdomains.ts";
 import { resolveCompanyName } from "./company.ts";
 import type { SignalProducer } from "./types.ts";
 import type { ClientConfig } from "../types.ts";
@@ -16,6 +18,8 @@ export const SIGNAL_PRODUCERS: SignalProducer[] = [
   velocityProducer,
   dnsProducer,
   atsSwitchProducer,
+  techStackProducer,
+  subdomainsProducer,
   edgarProducer,
   appPresenceProducer,
 ];
