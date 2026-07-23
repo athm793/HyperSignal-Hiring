@@ -6,6 +6,7 @@
 // S-1/S-1/A = IPO prep. US filers only; the matched CIK + name land in the facts so a wrong
 // name-match is visible, never silent. New filings (vs domain_state) → signals; first scan baseline.
 import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import { companyNameMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)"; // SEC fair-access policy: identify yourself
@@ -29,13 +30,16 @@ async function ftsFilings(company: string): Promise<FtsFiling[]> {
   if (!res.ok) return [];
   const data = await res.json() as { hits?: { hits?: Array<{ _source?: Record<string, unknown> }> } };
   const out: FtsFiling[] = [];
-  const q = company.toLowerCase();
   for (const h of data.hits?.hits ?? []) {
     const s = h._source ?? {};
     const display = (Array.isArray(s.display_names) ? s.display_names : []).map(String);
-    // display_names look like "Notion Labs, Inc.  (CIK 0001781814)" — require a loose name match so a
-    // full-text hit on some unrelated filing that merely MENTIONS the company can't masquerade as it.
-    const mine = display.find((d) => { const n = d.toLowerCase(); return n.includes(q) || q.includes(n.replace(/\s*\(cik.*$/i, "").trim()); });
+    // display_names look like "Notion Labs, Inc.  (CIK 0001781814)" — require a WHOLE-WORD name match
+    // (shared companyNameMatches, as used by news/WARN/PH) so a full-text hit on an unrelated filing that
+    // merely mentions the company, or a short/common name, can't masquerade as it.
+    const mine = display.find((d) => {
+      const filerName = d.replace(/\s*\(cik.*$/i, "").trim();
+      return companyNameMatches(company, filerName) || companyNameMatches(filerName, company);
+    });
     if (!mine) continue;
     const cik = /\(cik\s+(\d+)\)/i.exec(mine)?.[1] ?? "";
     const name = mine.replace(/\s*\(cik.*$/i, "").trim();

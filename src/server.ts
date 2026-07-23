@@ -797,7 +797,9 @@ export function startServer(port: number): void {
         dbFinishRun(runId, totals());
         // "One-off checks can POST too": deliver this check's new signals to its webhook (resume reads it back).
         if (status === "done") {
-          const hook = webhook ?? (() => { try { return JSON.parse(String((dbGetSignalCheck(id) as { params?: string })?.params ?? "{}")).webhook; } catch { return ""; } })();
+          // On resume, `webhook` arg is undefined — read it off the stored params, which dbGetSignalCheck
+          // returns ALREADY PARSED (an object), so index it directly (a JSON.parse(String(obj)) would break).
+          const hook = webhook ?? ((dbGetSignalCheck(id)?.params as { webhook?: string } | undefined)?.webhook ?? "");
           if (hook) { try { const n = await deliverCheckSignals(id, hook); if (n) console.log(`[deliver-signals:check ${id.slice(0, 8)}] sent ${n}`); } catch (e) { console.warn(`[deliver-signals:check] ${(e as Error).message}`); } }
         }
       } catch (e) {

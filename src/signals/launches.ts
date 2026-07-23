@@ -64,9 +64,9 @@ export const launchesProducer: SignalProducer = {
       company: ctx.company ?? null, url: h.url || null, observedAt: h.published || null,
       detail: { entry: h.title },
     }));
-    // PH feed is only the current window, so a hit is genuine "launching now"; a miss isn't proof they
-    // never launched, so don't assert hit:false — leave the flag untouched when they're not in the feed.
-    const flag = hits.length ? { hit: true, summary: `On Product Hunt: ${hits[0]!.title.slice(0, 50)}` } : undefined;
-    return { facts, signals, flag };
+    // No current-state flag: PH is a one-day-window EVENT, not a lasting state. A "hit" could never
+    // transition back to false (the company drops out of the window next day), so a domain_flags entry
+    // would be permanently stale. PH stays a diff-signal (ph-launch) only, not a filterable flag.
+    return { facts, signals };
   },
 };
