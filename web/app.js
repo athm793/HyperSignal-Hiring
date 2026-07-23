@@ -519,6 +519,14 @@ const SIGNAL_TYPES = [
   ["filing-s1", "IPO prep (S-1)"],
   ["app-published", "App published"],
   ["app-stale", "App gone stale"],
+  ["news-leadership", "Leadership change"],
+  ["news-funding", "Funding (news)"],
+  ["news-layoffs", "Layoffs (news)"],
+  ["news-expansion", "Expansion"],
+  ["news-partnership", "Partnership"],
+  ["news-launch", "Product launch (news)"],
+  ["warn-layoff", "WARN layoff notice"],
+  ["ph-launch", "Product Hunt launch"],
 ];
 const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
 const sigFamily = (type) => String(type).split("-")[0];

@@ -9,6 +9,9 @@ import { edgarProducer } from "./edgar.ts";
 import { appPresenceProducer } from "./appPresence.ts";
 import { techStackProducer } from "./techStack.ts";
 import { subdomainsProducer } from "./subdomains.ts";
+import { newsProducer } from "./news.ts";
+import { warnProducer } from "./warn.ts";
+import { launchesProducer } from "./launches.ts";
 import { resolveCompanyName } from "./company.ts";
 import type { SignalProducer } from "./types.ts";
 import type { ClientConfig } from "../types.ts";
@@ -22,6 +25,9 @@ export const SIGNAL_PRODUCERS: SignalProducer[] = [
   subdomainsProducer,
   edgarProducer,
   appPresenceProducer,
+  newsProducer,
+  warnProducer,
+  launchesProducer,
 ];
 
 export const producerByKey = (key: string): SignalProducer | undefined => SIGNAL_PRODUCERS.find((p) => p.key === key);
