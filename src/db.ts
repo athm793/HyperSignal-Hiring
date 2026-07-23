@@ -1525,36 +1525,72 @@ export function dbDeleteJob(id: string): boolean {
   const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
   return Number(res.changes) > 0;
 }
-function resolveAdminIds(opts: { ids?: string[]; filter?: AdminJobFilter }): string[] {
-  if (opts.ids?.length) return opts.ids;
-  if (opts.filter) {
-    const { clause, params } = adminWhere(opts.filter);
-    return (db.prepare(`SELECT j.id FROM raw_jobs j ${clause}`).all(...params) as { id: string }[]).map((r) => r.id);
-  }
-  return [];
-}
-/** Bulk-delete jobs (+ their matches) by explicit ids OR by a filter. Returns count removed. */
+/** Bulk-delete jobs (+ their matches / origins / tech / FTS rows) by explicit ids OR by a filter.
+ *  Returns count removed.
+ *
+ *  A filter (incl. "delete everything") deletes SET-BASED — one DELETE per child table — instead of
+ *  looping per id. node:sqlite is synchronous and single-connection, so a per-row loop over 200k+ jobs
+ *  (5 statements each = ~1M executions) blocks the event loop for minutes and freezes the whole UI.
+ *  One statement per table clears the same rows in well under a second. Children + FTS go first (their
+ *  subquery still resolves against raw_jobs), raw_jobs last. */
 export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter }): number {
-  const ids = resolveAdminIds(opts);
-  if (!ids.length) return 0;
-  const delM = db.prepare("DELETE FROM matches WHERE job_id = ?");
-  const delO = db.prepare("DELETE FROM job_origins WHERE job_id = ?");
-  const delT = db.prepare("DELETE FROM job_technologies WHERE job_id = ?");
-  const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
+  // Explicit id selection (a bounded page / multi-select) → per-row loop is fine and keeps the exact count.
+  if (opts.ids?.length) {
+    const ids = opts.ids;
+    const delM = db.prepare("DELETE FROM matches WHERE job_id = ?");
+    const delO = db.prepare("DELETE FROM job_origins WHERE job_id = ?");
+    const delT = db.prepare("DELETE FROM job_technologies WHERE job_id = ?");
+    const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
+    db.exec("BEGIN");
+    try {
+      for (const id of ids) { delM.run(id); delO.run(id); delT.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+    return ids.length;
+  }
+  if (!opts.filter) return 0;
+  const { clause, params } = adminWhere(opts.filter);
+  const n = (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
+  if (!n) return 0;
   db.exec("BEGIN");
   try {
-    for (const id of ids) { delM.run(id); delO.run(id); delT.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
+    if (!clause) {
+      // Delete-all fast path: whole-table clears, no subquery needed.
+      db.exec("DELETE FROM matches; DELETE FROM job_origins; DELETE FROM job_technologies;");
+      if (ftsReady) db.exec("DELETE FROM jobs_fts;");
+      db.exec("DELETE FROM raw_jobs;");
+    } else {
+      const sub = `SELECT j.id FROM raw_jobs j ${clause}`;
+      db.prepare(`DELETE FROM matches WHERE job_id IN (${sub})`).run(...params);
+      db.prepare(`DELETE FROM job_origins WHERE job_id IN (${sub})`).run(...params);
+      db.prepare(`DELETE FROM job_technologies WHERE job_id IN (${sub})`).run(...params);
+      if (ftsReady) db.prepare(`DELETE FROM jobs_fts WHERE job_id IN (${sub})`).run(...params);
+      db.prepare(`DELETE FROM raw_jobs WHERE id IN (${sub})`).run(...params);
+    }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
-  return ids.length;
+  return n;
 }
-/** Bulk set open/closed status by ids OR filter. Returns count changed. */
+/** Bulk set open/closed status by ids OR filter. Returns count changed. A filter updates SET-BASED
+ *  (one UPDATE) rather than looping per id — see dbBulkDeleteJobs for why the loop freezes the UI. */
 export function dbBulkSetStatus(status: "open" | "closed", opts: { ids?: string[]; filter?: AdminJobFilter }): number {
-  const ids = resolveAdminIds(opts);
-  if (!ids.length) return 0;
-  const upd = db.prepare("UPDATE raw_jobs SET status = ?, closed_at = CASE WHEN ? = 'closed' THEN COALESCE(closed_at, datetime('now')) ELSE NULL END WHERE id = ?");
+  const setClose = "closed_at = CASE WHEN ? = 'closed' THEN COALESCE(closed_at, datetime('now')) ELSE NULL END";
+  if (opts.ids?.length) {
+    const ids = opts.ids;
+    const upd = db.prepare(`UPDATE raw_jobs SET status = ?, ${setClose} WHERE id = ?`);
+    db.exec("BEGIN");
+    try { for (const id of ids) upd.run(status, status, id); db.exec("COMMIT"); }
+    catch (e) { db.exec("ROLLBACK"); throw e; }
+    return ids.length;
+  }
+  if (!opts.filter) return 0;
+  const { clause, params } = adminWhere(opts.filter);
+  const n = (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
+  if (!n) return 0;
+  // Scope the UPDATE by the same predicate via id-subquery (adminWhere is written for the `j` alias).
+  const sub = `SELECT j.id FROM raw_jobs j ${clause}`;
   db.exec("BEGIN");
-  try { for (const id of ids) upd.run(status, status, id); db.exec("COMMIT"); }
+  try { db.prepare(`UPDATE raw_jobs SET status = ?, ${setClose} WHERE id IN (${sub})`).run(status, status, ...params); db.exec("COMMIT"); }
   catch (e) { db.exec("ROLLBACK"); throw e; }
-  return ids.length;
+  return n;
 }
