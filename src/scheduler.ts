@@ -5,7 +5,70 @@ import { runClientSignals } from "./signals/index.ts";
 import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
-let tasks: cron.ScheduledTask[] = [];
+/** Anything the scheduler holds that can be torn down on reload (cron task, interval, or timeout). */
+type Stoppable = { stop: () => void };
+let tasks: Stoppable[] = [];
+
+const MAX_TIMEOUT = 2 ** 31 - 1; // setTimeout ceiling (~24.8 days) — chain for further-out one-offs
+const MIN_INTERVAL_MS = 60_000;  // floor arbitrary intervals at 1 min so a typo can't hammer the sources
+
+/** Turn a client's `schedule` (or the legacy `refreshCron` fallback) into concrete timers that call
+ *  `onFire`. Returns the stoppables so a reload can tear them down. Fully covers the three modes the
+ *  UI offers — arbitrary interval, recurring times-on-days, and a one-off exact date-time — plus a raw
+ *  cron passthrough. Nothing fires at boot; the first run is at the next scheduled moment. */
+function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[] {
+  const sched = client.schedule;
+  const log = (desc: string) => console.log(`[scheduler] ${client.name} ${desc}`);
+
+  if (!sched) { // legacy / unset → single cron (default hourly)
+    const expr = client.refreshCron && cron.validate(client.refreshCron) ? client.refreshCron : "0 * * * *";
+    log(`refreshes "${expr}"`);
+    return [cron.schedule(expr, onFire)];
+  }
+
+  if (sched.mode === "cron") {
+    if (!cron.validate(sched.expr)) { console.warn(`[scheduler] ${client.name} invalid cron "${sched.expr}" — skipped`); return []; }
+    log(`cron "${sched.expr}"`);
+    return [cron.schedule(sched.expr, onFire)];
+  }
+
+  if (sched.mode === "interval") {
+    const unitMs = sched.unit === "minute" ? 60_000 : sched.unit === "hour" ? 3_600_000 : 86_400_000;
+    const ms = Math.max(MIN_INTERVAL_MS, Math.round(sched.every * unitMs));
+    log(`every ${sched.every} ${sched.unit}(s)`);
+    const t = setInterval(onFire, ms);
+    return [{ stop: () => clearInterval(t) }];
+  }
+
+  if (sched.mode === "once") {
+    const at = new Date(sched.at).getTime();
+    if (!isFinite(at)) { console.warn(`[scheduler] ${client.name} invalid one-off date "${sched.at}"`); return []; }
+    const delay = at - Date.now();
+    if (delay <= 0) { log(`one-off ${sched.at} already passed — skipped`); return []; } // never fire a stale one-off late
+    let handle: ReturnType<typeof setTimeout>;
+    const arm = (remaining: number) => { // chain across the setTimeout ceiling for far-future dates
+      handle = setTimeout(() => { if (remaining > MAX_TIMEOUT) arm(remaining - MAX_TIMEOUT); else onFire(); }, Math.min(remaining, MAX_TIMEOUT));
+    };
+    arm(delay);
+    log(`one-off at ${sched.at}`);
+    return [{ stop: () => clearTimeout(handle) }];
+  }
+
+  // recurring: one cron per time-of-day; days is either a preset, specific weekdays, or days-of-month.
+  const dowField = sched.daysOfWeek?.length ? sched.daysOfWeek.join(",")
+    : sched.days === "weekdays" ? "1-5" : sched.days === "weekends" ? "0,6" : "*";
+  const domField = sched.daysOfMonth?.length ? sched.daysOfMonth.join(",") : "*";
+  const out: Stoppable[] = [];
+  for (const time of sched.times) {
+    const [h, m] = time.split(":").map(Number);
+    if (!isFinite(h!) || !isFinite(m!) || h! > 23 || m! > 59) continue;
+    const expr = `${m} ${h} ${domField} * ${dowField}`;
+    if (!cron.validate(expr)) continue;
+    out.push(cron.schedule(expr, onFire));
+    log(`recurring "${expr}"`);
+  }
+  return out;
+}
 
 /** Daily 3am maintenance: close expired/disappeared jobs, then (if enabled) hard-purge old ones. */
 function startMaintenance(): void {
@@ -30,11 +93,10 @@ export function startSchedules(clients: ClientConfig[]): number {
   startMaintenance(); // daily retention purge (no-op unless retentionMode = delete)
   for (const client of clients) {
     if (!client.active) continue;
-    const refresh = client.refreshCron && cron.validate(client.refreshCron) ? client.refreshCron : "0 * * * *";
 
-    tasks.push(cron.schedule(refresh, async () => {
+    const fire = async () => {
       // Never let a failed scheduled fetch escape as an unhandled rejection — log and let the next
-      // cron fire try again. (The manual route has its own .catch; this is the cron equivalent.)
+      // firing try again. (The manual route has its own .catch; this is the scheduled equivalent.)
       try { await runClientSources(client, clients, undefined, { scheduled: true }); }
       catch (e) { console.error(`[scheduler] ${client.name} fetch failed: ${(e as Error).message}`); }
       // Non-hiring signals (velocity, tech changes, …) for clients that enabled them: run the
@@ -45,9 +107,11 @@ export function startSchedules(clients: ClientConfig[]): number {
           if (fresh && isRealtime(client)) await deliverSignals(client);
         } catch (e) { console.error(`[scheduler] ${client.name} signals failed: ${(e as Error).message}`); }
       }
-    }));
-    n++;
-    console.log(`[scheduler] ${client.name} refreshes "${refresh}"`);
+    };
+
+    const timers = buildFetchTimers(client, () => { void fire(); });
+    tasks.push(...timers);
+    n += timers.length;
 
     if (!isRealtime(client) && client.delivery?.schedule && cron.validate(client.delivery.schedule)) {
       tasks.push(cron.schedule(client.delivery.schedule, async () => {

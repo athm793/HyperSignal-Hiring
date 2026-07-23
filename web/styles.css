@@ -640,6 +640,35 @@
   .od-opt[aria-selected="true"] .od-ck { opacity: 1; }
   @media (prefers-reduced-motion: reduce) { .od-btn .od-caret, .od-panel { transition: none; } }
 
+  /* ── Fetch-schedule builder (interval / recurring / once) ── */
+  .sched { display: flex; flex-direction: column; gap: 9px; }
+  .sched-modes { display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-md); }
+  .sched-modes button { border: none; background: transparent; padding: 5px 12px; border-radius: 6px; font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer; transition: background var(--dur-fast), color var(--dur-fast); }
+  .sched-modes button:hover { color: var(--ink); }
+  .sched-modes button.active { background: var(--card); color: var(--accent); font-weight: 600; box-shadow: var(--elev-1, 0 1px 2px rgba(16,24,40,.06)); }
+  .sched-panel { display: none; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .sched-panel.show { display: flex; }
+  .sched-lab { font-size: 12.5px; color: var(--muted); }
+  .sched input[type=number], .sched input[type=time], .sched input[type=datetime-local] {
+    background: #fff; border: 1px solid var(--line); border-radius: var(--r-md); padding: 6px 10px; font: inherit; font-size: 12.5px; color: var(--ink); outline: none; transition: border-color .12s, box-shadow .12s; }
+  .sched input[type=number]:focus, .sched input[type=time]:focus, .sched input[type=datetime-local]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .sched-num { width: 66px; text-align: center; }
+  .sched-times { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+  .sched-timerow { display: inline-flex; align-items: center; gap: 6px; }
+  .sched-x { border: 1px solid var(--line); background: #fff; border-radius: 7px; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--faint); cursor: pointer; }
+  .sched-x .ic { width: 14px; height: 14px; }
+  .sched-x:hover { color: var(--danger); border-color: var(--danger-line); background: var(--danger-soft); }
+  .sched-add { font-size: 12px; color: var(--accent); cursor: pointer; align-self: flex-start; }
+  .sched-dayrow { display: inline-flex; align-items: center; gap: 8px; width: 100%; flex-wrap: wrap; }
+  .sched-dow { display: none; flex-wrap: wrap; gap: 5px; }
+  .sched-dow.show { display: flex; }
+  .sched-chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; min-width: 36px; height: 30px; padding: 0 8px; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast); }
+  .sched-chip:hover { border-color: var(--line-strong); }
+  .sched-chip.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
+  .sched-dom { display: none; width: 100%; max-width: 260px; }
+  .sched-dom.show { display: block; }
+  .sched-next { font-size: 12px; color: var(--accent-strong); background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 8px; padding: 6px 10px; align-self: flex-start; font-variant-numeric: tabular-nums; }
+
   /* per-source structured editor */
   .src-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #fcfcfd; }
   .src-head { display: flex; gap: 8px; align-items: center; margin-bottom: 11px; }

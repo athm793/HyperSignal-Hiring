@@ -1973,7 +1973,7 @@ function fillForm(c) {
   edTechSel = (s.technologies || []).slice(); buildTechPicker("fTechPicker", edTechSel);
   $("fOrgDomains").value = (s.orgDomains || []).join("\n");
   $("fSearchDepth").value = s.searchDepth || "deep";
-  $("fCadence").value = c.refreshCron || "0 * * * *";
+  renderScheduleBuilder("fSchedule", c.schedule || cronToSchedule(c.refreshCron));
   $("fIncludeOrg").checked = !!s.includeOrgJobs;
   const boards = s.extraBoards || [];
   $("fBoardRemoteok").checked = boards.includes("remoteok");
@@ -1995,9 +1995,154 @@ function collectForm() {
       searchDepth: $("fSearchDepth").value || "deep",
       ...collectHcFilters("f"),
     },
-    refreshCron: $("fCadence").value || "0 * * * *",
+    schedule: readScheduleBuilder("fSchedule"),
     delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
   };
+}
+
+// ── Full-control fetch schedule builder ─────────────────────────────────────────────────────────────
+// Three modes the user asked for: any interval (every N min/hr/day), recurring times-on-days, and a
+// one-off exact date-time. Renders into a host div; readScheduleBuilder() returns the FetchSchedule the
+// backend (src/scheduler.ts) compiles into timers. cronToSchedule() maps a legacy refreshCron for display.
+const SCHED_DOW = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+function cronToSchedule(cronStr) {
+  const c = (cronStr || "0 * * * *").trim().split(/\s+/);
+  if (c.length === 5) {
+    const [mi, hr, dom, , dow] = c; let m;
+    if (dom === "*" && dow === "*") {
+      if (hr === "*" && mi === "0") return { mode: "interval", every: 1, unit: "hour" };
+      if ((m = /^\*\/(\d+)$/.exec(hr)) && mi === "0") return { mode: "interval", every: +m[1], unit: "hour" };
+      if ((m = /^\*\/(\d+)$/.exec(mi)) && hr === "*") return { mode: "interval", every: +m[1], unit: "minute" };
+      if (/^\d+$/.test(hr) && /^\d+$/.test(mi)) return { mode: "recurring", times: [`${hr.padStart(2, "0")}:${mi.padStart(2, "0")}`], days: "everyday" };
+    }
+  }
+  return { mode: "interval", every: 6, unit: "hour" };
+}
+function scheduleNextRun(s) {
+  const now = new Date();
+  if (!s) return null;
+  if (s.mode === "interval") { const u = s.unit === "minute" ? 60000 : s.unit === "hour" ? 3600000 : 86400000; return new Date(now.getTime() + Math.max(60000, s.every * u)); }
+  if (s.mode === "once") { const d = new Date(s.at); return isNaN(d) ? null : d; }
+  if (s.mode === "recurring") {
+    const times = (s.times || []).map((t) => t.split(":").map(Number)).filter((a) => a.length === 2 && a[0] < 24 && a[1] < 60).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (!times.length) return null;
+    const dayOk = (d) => { const dw = d.getDay(), dm = d.getDate();
+      if (s.daysOfWeek?.length) return s.daysOfWeek.includes(dw);
+      if (s.daysOfMonth?.length) return s.daysOfMonth.includes(dm);
+      if (s.days === "weekdays") return dw >= 1 && dw <= 5;
+      if (s.days === "weekends") return dw === 0 || dw === 6;
+      return true; };
+    for (let i = 0; i < 400; i++) {
+      const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+      if (!dayOk(day)) continue;
+      for (const [h, m] of times) { const cand = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m); if (cand > now) return cand; }
+    }
+  }
+  return null;
+}
+function fmtNextRun(s) {
+  if (s?.mode === "once") { const d = new Date(s.at); if (!s.at || isNaN(d)) return "Pick a date and time."; if (d <= new Date()) return "⚠ That time has already passed — it won't run."; }
+  const d = scheduleNextRun(s);
+  if (!d) return "—";
+  const diff = d - new Date(), mins = Math.round(diff / 60000);
+  const rel = mins < 60 ? `in ${mins} min` : mins < 1440 ? `in ${Math.round(mins / 60)} h` : `in ${Math.round(mins / 1440)} d`;
+  const abs = d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `Next run: ${abs} · ${rel}`;
+}
+function pad2(n) { return String(n).padStart(2, "0"); }
+function localDatetimeValue(d) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+
+function renderScheduleBuilder(hostId, sched) {
+  const host = $(hostId);
+  const s = sched && sched.mode ? sched : cronToSchedule(sched);
+  const mode = ["interval", "recurring", "once"].includes(s.mode) ? s.mode : "interval";
+  host.innerHTML = `
+    <div class="sched-modes">
+      <button type="button" data-m="interval">Every…</button>
+      <button type="button" data-m="recurring">At set times</button>
+      <button type="button" data-m="once">Once</button>
+    </div>
+    <div class="sched-panel" data-panel="interval">
+      <span class="sched-lab">Run every</span>
+      <input type="number" class="sched-num" min="1" max="999" value="${mode === "interval" ? s.every : 6}">
+      <select class="sched-unit"><option value="minute">minute(s)</option><option value="hour">hour(s)</option><option value="day">day(s)</option></select>
+    </div>
+    <div class="sched-panel" data-panel="recurring">
+      <div class="sched-times"></div>
+      <a class="sched-add">+ add a time</a>
+      <div class="sched-dayrow"><span class="sched-lab">on</span>
+        <select class="sched-daymode">
+          <option value="everyday">every day</option><option value="weekdays">weekdays (Mon–Fri)</option>
+          <option value="weekends">weekends</option><option value="dow">specific weekdays…</option>
+          <option value="dom">specific days of month…</option>
+        </select></div>
+      <div class="sched-dow"></div>
+      <input class="sched-dom" placeholder="days of month, e.g. 1, 15, 28">
+    </div>
+    <div class="sched-panel" data-panel="once">
+      <span class="sched-lab">Run once at</span>
+      <input type="datetime-local" class="sched-at">
+    </div>
+    <div class="sched-next"></div>`;
+
+  const q = (sel) => host.querySelector(sel);
+  const setMode = (m) => {
+    host.querySelectorAll(".sched-modes button").forEach((b) => b.classList.toggle("active", b.dataset.m === m));
+    host.querySelectorAll(".sched-panel").forEach((p) => p.classList.toggle("show", p.dataset.panel === m));
+    preview();
+  };
+  const preview = () => { q(".sched-next").textContent = fmtNextRun(readScheduleBuilder(hostId)); };
+
+  // interval
+  q(".sched-unit").value = mode === "interval" ? s.unit : "hour";
+  q(".sched-num").addEventListener("input", preview);
+  q(".sched-unit").addEventListener("change", preview);
+
+  // recurring — times
+  const addTime = (val) => {
+    const row = document.createElement("div"); row.className = "sched-timerow";
+    row.innerHTML = `<input type="time" class="sched-time" value="${val || "09:00"}"><button type="button" class="sched-x" title="Remove">${icon("x") || "✕"}</button>`;
+    row.querySelector(".sched-time").addEventListener("input", preview);
+    row.querySelector(".sched-x").addEventListener("click", () => { if (host.querySelectorAll(".sched-time").length > 1) { row.remove(); preview(); } });
+    q(".sched-times").appendChild(row);
+  };
+  (mode === "recurring" && s.times?.length ? s.times : ["09:00"]).forEach(addTime);
+  q(".sched-add").addEventListener("click", () => { addTime("12:00"); preview(); });
+
+  // recurring — day mode + weekday chips + day-of-month
+  const dowWrap = q(".sched-dow");
+  SCHED_DOW.forEach((lbl, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "sched-chip"; b.dataset.d = i; b.textContent = lbl;
+    b.addEventListener("click", () => { b.classList.toggle("on"); preview(); }); dowWrap.appendChild(b); });
+  const daymode = q(".sched-daymode");
+  const syncDayMode = () => { dowWrap.classList.toggle("show", daymode.value === "dow"); q(".sched-dom").classList.toggle("show", daymode.value === "dom"); preview(); };
+  daymode.addEventListener("change", syncDayMode);
+  q(".sched-dom").addEventListener("input", preview);
+  if (mode === "recurring") {
+    if (s.daysOfWeek?.length) { daymode.value = "dow"; s.daysOfWeek.forEach((d) => dowWrap.querySelector(`[data-d="${d}"]`)?.classList.add("on")); }
+    else if (s.daysOfMonth?.length) { daymode.value = "dom"; q(".sched-dom").value = s.daysOfMonth.join(", "); }
+    else daymode.value = s.days || "everyday";
+  }
+
+  // once
+  q(".sched-at").value = mode === "once" && s.at ? s.at.slice(0, 16) : localDatetimeValue(new Date(Date.now() + 3600000));
+  q(".sched-at").addEventListener("input", preview);
+
+  host.querySelectorAll(".sched-modes button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.m)));
+  syncDayMode();
+  setMode(mode);
+}
+function readScheduleBuilder(hostId) {
+  const host = $(hostId); if (!host) return { mode: "interval", every: 6, unit: "hour" };
+  const mode = host.querySelector(".sched-modes button.active")?.dataset.m || "interval";
+  if (mode === "interval") return { mode: "interval", every: Math.max(1, Math.min(999, +host.querySelector(".sched-num").value || 1)), unit: host.querySelector(".sched-unit").value };
+  if (mode === "once") { const at = host.querySelector(".sched-at").value; return at ? { mode: "once", at } : { mode: "interval", every: 6, unit: "hour" }; }
+  const times = [...host.querySelectorAll(".sched-time")].map((i) => i.value).filter(Boolean);
+  const out = { mode: "recurring", times: times.length ? times : ["09:00"] };
+  const dm = host.querySelector(".sched-daymode").value;
+  if (dm === "dow") { const days = [...host.querySelectorAll(".sched-chip.on")].map((c) => +c.dataset.d); if (days.length) out.daysOfWeek = days; else out.days = "everyday"; }
+  else if (dm === "dom") { const days = (host.querySelector(".sched-dom").value.match(/\d+/g) || []).map(Number).filter((n) => n >= 1 && n <= 31); if (days.length) out.daysOfMonth = days; else out.days = "everyday"; }
+  else out.days = dm;
+  return out;
 }
 
 async function openEditor(name) {
@@ -2138,13 +2283,13 @@ async function openWatchlist(name) {
     wlTechSel = (s.technologies || []).slice();
     wlSignalsSel = (c.signals || []).slice();
     $("wlSince").value = String(s.datePostedDays || 0);
-    $("wlCadence").value = c.refreshCron || "0 */6 * * *";
+    renderScheduleBuilder("wlSchedule", c.schedule || cronToSchedule(c.refreshCron || "0 */6 * * *"));
     $("wlWebhook").value = c.delivery?.webhook_url || "";
     renderWlSigRoutes(c.signal_webhooks);
   } else {
     $("wlName").value = ""; $("wlDomains").value = ""; $("wlKeywords").value = ""; $("wlExclude").value = "";
     wlTechSel = [];
-    $("wlSince").value = "0"; $("wlCadence").value = "0 */6 * * *"; $("wlWebhook").value = ""; $("wlActive").checked = true;
+    $("wlSince").value = "0"; renderScheduleBuilder("wlSchedule", { mode: "interval", every: 6, unit: "hour" }); $("wlWebhook").value = ""; $("wlActive").checked = true;
     renderWlSigRoutes({});
   }
   buildTechPicker("wlTechPicker", wlTechSel);
@@ -2162,7 +2307,7 @@ function collectWatchlist() {
       orgDomains: wlSplitDomains($("wlDomains").value),
       datePostedDays: Number($("wlSince").value) || 0, searchDepth: "deep",
     },
-    refreshCron: $("wlCadence").value,
+    schedule: readScheduleBuilder("wlSchedule"),
     signals: wlSelectedSignals(),
     delivery: { webhook_url: $("wlWebhook").value.trim(), mode: "realtime" },
     signal_webhooks: collectSigWebhooks(),

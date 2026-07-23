@@ -110,6 +110,19 @@ export interface SearchSpec {
   searchDepth?: "quick" | "standard" | "deep"; // per-keyword pagination ceiling
 }
 
+/** Full-control fetch schedule (replaces the fixed cron presets). One of:
+ *   - interval:  run every N minute|hour|day (arbitrary N — cron can't express e.g. "every 90 min").
+ *   - recurring: at specific time(s)-of-day on chosen days (every day / weekdays / weekends / specific
+ *                weekdays / specific days-of-month). Compiles to one cron per time.
+ *   - once:      a single run at an exact local date-time, then done (a past `at` is skipped on boot).
+ *   - cron:      raw cron expression (advanced / legacy passthrough).
+ * `refreshCron` stays as the back-compat fallback when `schedule` is absent. */
+export type FetchSchedule =
+  | { mode: "interval"; every: number; unit: "minute" | "hour" | "day" }
+  | { mode: "recurring"; times: string[]; days?: "everyday" | "weekdays" | "weekends"; daysOfWeek?: number[]; daysOfMonth?: number[] }
+  | { mode: "once"; at: string }
+  | { mode: "cron"; expr: string };
+
 export interface ClientConfig {
   name: string;
   active: boolean;
@@ -118,7 +131,8 @@ export interface ClientConfig {
    *  Absent = "search" (back-compat). */
   kind?: "search" | "watchlist";
   search: SearchSpec;
-  refreshCron?: string;                     // one schedule per client (default hourly)
+  refreshCron?: string;                     // legacy fixed schedule (fallback when `schedule` is absent)
+  schedule?: FetchSchedule;                 // full-control fetch schedule (interval / recurring / once / cron)
   /** Enabled signal-producer keys (src/signals) — run over orgDomains after each scheduled fetch. */
   signals?: string[];
   company_signals?: CompanySignalRules;

@@ -44,6 +44,15 @@ const clientSchema = z.object({
     searchDepth: z.enum(["quick", "standard", "deep"]).optional(),
   }).nullish().transform((v) => v ?? { keywords: [] }),
   refreshCron: z.string().optional(),
+  schedule: z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("interval"), every: z.number().int().positive(), unit: z.enum(["minute", "hour", "day"]) }),
+    z.object({ mode: z.literal("recurring"), times: z.array(z.string().regex(/^\d{1,2}:\d{2}$/)).min(1),
+      days: z.enum(["everyday", "weekdays", "weekends"]).optional(),
+      daysOfWeek: z.array(z.number().int().min(0).max(6)).optional(),
+      daysOfMonth: z.array(z.number().int().min(1).max(31)).optional() }),
+    z.object({ mode: z.literal("once"), at: z.string().min(1) }),
+    z.object({ mode: z.literal("cron"), expr: z.string().min(1) }),
+  ]).nullish(),
   signals: z.array(z.string()).optional(),  // enabled signal-producer keys (watchlist monitoring)
   company_signals: z.object({ min_open_roles: z.number().optional(), flag_repeat_postings: z.boolean().optional() }).nullish(),
   delivery: z.object({

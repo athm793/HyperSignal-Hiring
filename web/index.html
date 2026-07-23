@@ -235,14 +235,8 @@
       <select id="fSearchDepth"><option value="deep">All pages (most thorough)</option><option value="standard">Balanced</option><option value="quick">Fast</option></select>
     </div>
     <div class="field">
-      <label>Check for new jobs <span class="hint">how often this search auto-fetches in the background</span></label>
-      <select id="fCadence">
-        <option value="0 * * * *">Every hour</option>
-        <option value="0 */3 * * *">Every 3 hours</option>
-        <option value="0 */6 * * *">Every 6 hours</option>
-        <option value="0 */12 * * *">Every 12 hours</option>
-        <option value="0 9 * * *">Once a day (9am)</option>
-      </select>
+      <label>Check for new jobs <span class="hint">when this search auto-fetches in the background</span></label>
+      <div class="sched" id="fSchedule"></div>
     </div>
     <!-- shared hiring.cafe filter panel (rendered by renderHcFilters) -->
     <div id="fFilters"></div>
@@ -792,15 +786,10 @@
           <option value="60">60 days</option>
         </select>
       </div>
-      <div class="field" style="margin-bottom:0">
-        <label>Check every</label>
-        <select id="wlCadence">
-          <option value="0 * * * *">Hour</option>
-          <option value="0 */6 * * *" selected>6 hours</option>
-          <option value="0 */12 * * *">12 hours</option>
-          <option value="0 9 * * *">Day (9am)</option>
-        </select>
-      </div>
+    </div>
+    <div class="field">
+      <label>Check schedule <span class="hint">when this watchlist auto-fetches</span></label>
+      <div class="sched" id="wlSchedule"></div>
     </div>
     <div class="field">
       <label>Exclude words <span class="hint">drop postings containing these</span></label>
