@@ -719,6 +719,18 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
 export function dbDismissSignal(id: number, dismissed = true): boolean {
   return Number(db.prepare("UPDATE signals SET dismissed = ? WHERE id = ?").run(dismissed ? 1 : 0, id).changes) > 0;
 }
+/** Feed KPI strip: totals in scope. Same scoping as dbListSignals (watchlist client, else all). */
+export function dbSignalStats(f: { client?: string }): { total: number; last24h: number; companies: number; topType: { type: string; c: number } | null } {
+  const w: string[] = ["dismissed = 0"]; const p: (string | number)[] = [];
+  if (f.client) { w.push("client = ?"); p.push(f.client); }
+  const clause = `WHERE ${w.join(" AND ")}`;
+  const one = (sql: string) => (db.prepare(sql).get(...p) as { c: number }).c;
+  const total = one(`SELECT COUNT(*) c FROM signals ${clause}`);
+  const last24h = one(`SELECT COUNT(*) c FROM signals ${clause} AND created_at >= datetime('now','-1 day')`);
+  const companies = one(`SELECT COUNT(DISTINCT COALESCE(company, domain)) c FROM signals ${clause}`);
+  const top = db.prepare(`SELECT type, COUNT(*) c FROM signals ${clause} GROUP BY type ORDER BY c DESC LIMIT 1`).get(...p) as { type: string; c: number } | undefined;
+  return { total, last24h, companies, topType: top ?? null };
+}
 /** Current snapshot for one (domain, producer) as a key→value map. Empty map = never scanned (baseline). */
 export function dbGetDomainState(domain: string, producer: string): Map<string, string> {
   const rows = db.prepare("SELECT key, value FROM domain_state WHERE domain = ? AND producer = ?").all(domain, producer) as Array<{ key: string; value: string | null }>;

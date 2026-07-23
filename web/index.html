@@ -491,6 +491,7 @@
         <button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button>
       </div>
     </div>
+    <div class="stats" id="sigStats"></div>
     <div class="panel">
       <div class="panel-head"><h2>Signal feed</h2><span class="meta" id="sigMeta"></span></div>
       <div class="tbl-scroll">
@@ -713,6 +714,20 @@
     <button class="x" id="jdCloseX" title="Close">&times;</button>
   </header>
   <div class="body" id="jdBody"></div>
+</aside>
+
+<!-- Signal detail drawer: full facts + source link + attribution (opens on a signal-row click) -->
+<div class="drawer-bg" id="sigBg"></div>
+<aside class="drawer" id="sigDrawer" aria-hidden="true">
+  <header>
+    <h2 id="sigDTitle">Signal</h2>
+    <button class="x" id="sigDCloseX" title="Close">&times;</button>
+  </header>
+  <div class="body" id="sigDBody"></div>
+  <footer>
+    <button class="btn danger" id="sigDDismiss" type="button">Dismiss signal</button>
+    <a class="btn primary" id="sigDOpen" target="_blank" rel="noopener" style="display:none">Open source</a>
+  </footer>
 </aside>
 
 <!-- Account Monitoring: watchlist editor (domains + role filter + cadence + webhook) -->

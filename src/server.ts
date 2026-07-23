@@ -9,7 +9,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
-  dbListSignals, dbDismissSignal,
+  dbListSignals, dbDismissSignal, dbSignalStats,
   dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals } from "./signals/index.ts";
@@ -199,6 +199,9 @@ export function startServer(port: number): void {
       limit: Math.min(Number(q.limit) || 15, 200),
       offset: Math.max(Number(q.offset) || 0, 0),
     }));
+  });
+  app.get("/api/signals/stats", (req, res) => {
+    res.json(dbSignalStats({ client: req.query.client ? String(req.query.client) : undefined }));
   });
   app.post("/api/signals/:id/dismiss", (req, res) => {
     const ok = dbDismissSignal(Number(req.params.id), req.body?.dismissed !== false);

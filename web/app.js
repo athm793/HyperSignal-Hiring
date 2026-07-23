@@ -533,10 +533,26 @@ const SIGNAL_TYPES = [
 const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
 const sigFamily = (type) => String(type).split("-")[0];
 const sigLabel = (type) => (SIGNAL_TYPES.find(([v]) => v === type) || [null, type])[1];
-let sigWired = false;
+let sigWired = false, sigRowsById = {};
+const sigParseDetail = (s) => { try { return s.detail ? (typeof s.detail === "string" ? JSON.parse(s.detail) : s.detail) : null; } catch { return null; } };
+
+async function loadSignalStats() {
+  const box = $("sigStats"); if (!box) return;
+  let s;
+  try { s = await fjson("/api/signals/stats" + (sigState.client ? "?client=" + encodeURIComponent(sigState.client) : "")); }
+  catch { return; } // keep last values
+  const cards = [
+    ["Signals", fmtNum(s.total)],
+    ["New (24h)", fmtNum(s.last24h)],
+    ["Companies", fmtNum(s.companies)],
+    ["Top signal", s.topType ? `${sigLabel(s.topType.type)}` : "—", s.topType ? `${fmtNum(s.topType.c)} of ${fmtNum(s.total)}` : ""],
+  ];
+  box.innerHTML = cards.map(([l, n, sub]) => `<div class="stat"><div class="n" style="${String(n).length > 10 ? "font-size:15px" : ""}">${esc(String(n))}</div><div class="l">${esc(l)}${sub ? ` · ${esc(sub)}` : ""}</div></div>`).join("");
+}
 
 async function loadSignals() {
   showTableSkeleton("sigRows", 6, sigState.limit);
+  loadSignalStats();
   const p = new URLSearchParams();
   if (sigState.client) p.set("client", sigState.client);
   if (sigState.typeSel.length) p.set("types", sigState.typeSel.join(","));
@@ -546,21 +562,25 @@ async function loadSignals() {
   try { d = await fjson("/api/signals?" + p); }
   catch { $("sigRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("signals", loadSignals); return; }
   sigState.total = d.total;
+  sigRowsById = {};
+  for (const r of d.items) sigRowsById[r.id] = r;
   $("sigEmpty").style.display = d.items.length ? "none" : "block";
   $("sigMeta").textContent = `${fmtNum(d.total)} signal${d.total === 1 ? "" : "s"}`;
   $("sigRows").innerHTML = d.items.map((s, i) => {
-    let detail = null; try { detail = s.detail ? JSON.parse(s.detail) : null; } catch { /* opaque */ }
+    const detail = sigParseDetail(s);
     const sub = detail && typeof detail === "object"
-      ? Object.entries(detail).slice(0, 3).map(([k, v]) => `${esc(k)}: ${esc(String(v))}`).join(" · ") : "";
+      ? Object.entries(detail).filter(([, v]) => v != null && v !== "").slice(0, 2).map(([k, v]) => esc(String(v))).join(" · ") : "";
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
+      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<span class="dom">${esc(s.domain)}</span>` : ""}</td>
       <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" title="${esc(s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${esc(s.title)}</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
-      <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : '<span style="color:var(--faint)">—</span>'}</td>
+      <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : (s.checkId ? '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">check</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" title="Dismiss this signal">${icon('x')}</button></td>
     </tr>`;
   }).join("");
+  // whole row → detail drawer; the dismiss button stops propagation
+  $("sigRows").querySelectorAll(".sig-row").forEach((tr) => tr.onclick = () => openSignalDrawer(sigRowsById[tr.dataset.id]));
   $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     try { await fetch(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
@@ -571,6 +591,42 @@ async function loadSignals() {
   $("sigPageNum").textContent = `Page ${Math.floor(sigState.offset / sigState.limit) + 1} of ${Math.max(1, Math.ceil(d.total / sigState.limit))}`;
   $("sigPrev").disabled = sigState.offset === 0; $("sigNext").disabled = end >= d.total;
 }
+
+// Signal detail drawer — mirrors the job drawer: title + type pill, facts grid, attribution, source link.
+const closeSigDrawer = () => { $("sigBg").classList.remove("open"); $("sigDrawer").classList.remove("open"); };
+function openSignalDrawer(s) {
+  if (!s) return;
+  const detail = sigParseDetail(s);
+  $("sigDTitle").textContent = sigLabel(s.type);
+  const factRows = detail && typeof detail === "object"
+    ? Object.entries(detail).filter(([, v]) => v != null && v !== "" && typeof v !== "object")
+        .map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${esc(String(v))}</span></div>`).join("")
+    : "";
+  const when = fmtTime(s.observedAt || s.createdAt);
+  $("sigDBody").innerHTML = `
+    <div class="jd-head">
+      <span class="sig-pill sig-${esc(sigFamily(s.type))}">${esc(sigLabel(s.type))}</span>
+      <div class="sig-drawer-title">${esc(s.title)}</div>
+      <div class="jd-co">${s.company ? esc(s.company) : ""}${s.domain ? ` · <a href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</div>
+    </div>
+    ${factRows ? `<div class="jd-sec">Details</div><div class="jd-facts">${factRows}</div>` : ""}
+    <div class="jd-sec">Attribution</div>
+    <div class="jd-facts">
+      <div class="jd-fact"><span class="jd-fk">Signal type</span><span class="jd-fv">${esc(s.type)}</span></div>
+      <div class="jd-fact"><span class="jd-fk">Source</span><span class="jd-fv">${s.client ? "Watchlist · " + esc(s.client) : s.checkId ? "One-off check" : "—"}</span></div>
+      <div class="jd-fact"><span class="jd-fk">When</span><span class="jd-fv">${esc(when)}</span></div>
+      ${s.observedAt && s.observedAt !== s.createdAt ? `<div class="jd-fact"><span class="jd-fk">Recorded</span><span class="jd-fv">${esc(fmtTime(s.createdAt))}</span></div>` : ""}
+    </div>`;
+  const open = $("sigDOpen");
+  if (s.url) { open.href = s.url; open.style.display = ""; } else open.style.display = "none";
+  $("sigDDismiss").onclick = async () => {
+    try { await fetch(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
+    closeSigDrawer(); loadSignals();
+  };
+  $("sigBg").classList.add("open"); $("sigDrawer").classList.add("open");
+}
+$("sigDCloseX") && ($("sigDCloseX").onclick = closeSigDrawer);
+$("sigBg") && ($("sigBg").onclick = closeSigDrawer);
 
 function sigRenderScanBtn() {
   // "Scan now" only makes sense for ONE monitor that actually has signal types enabled.
