@@ -5,3 +5,4 @@ data/
 *.log
 start-test.mjs
 data/theirstack-technologies.csv
+.buggie/
