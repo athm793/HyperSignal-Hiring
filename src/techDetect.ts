@@ -12,6 +12,7 @@ interface TechEntry { id: number; names: string[] }
 //              original casing to avoid false positives on lowercased prose.
 let longMap = new Map<string, number>();
 let shortMap = new Map<string, number>();
+let idToCanonical = new Map<number, string>(); // tech id → canonical lowercased name (for name-based detection)
 let maxWords = 1;          // longest tech name in words (bounds the n-gram window)
 let ready = false;
 
@@ -19,9 +20,10 @@ const isShortAlpha = (s: string) => s.length <= 2 && /^[A-Za-z]+$/.test(s);
 
 /** (Re)build the detection maps from the technologies table. Call after import + at boot. */
 export function rebuildTechIndex(): void {
-  longMap = new Map(); shortMap = new Map(); maxWords = 1;
+  longMap = new Map(); shortMap = new Map(); idToCanonical = new Map(); maxWords = 1;
   const rows = db.prepare("SELECT id, name, aliases FROM technologies").all() as Array<{ id: number; name: string; aliases: string | null }>;
   for (const r of rows) {
+    idToCanonical.set(r.id, r.name.trim().toLowerCase());
     let names: string[] = [r.name];
     if (r.aliases) { try { const a = JSON.parse(r.aliases); if (Array.isArray(a)) names = names.concat(a.filter((x) => typeof x === "string")); } catch { /* ignore */ } }
     for (const raw of names) {
@@ -77,6 +79,14 @@ export function detectTechIds(text: string): Set<number> {
     }
   }
   return found;
+}
+
+/** Detect technologies in a text and return their canonical lowercased NAMES (for the matcher's
+ *  monitor-time technology gate — lets a search/watchlist require any of a set of technologies). */
+export function detectedTechNames(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const id of detectTechIds(text)) { const n = idToCanonical.get(id); if (n) names.add(n); }
+  return names;
 }
 
 const delJobTech = db.prepare("DELETE FROM job_technologies WHERE job_id = ?");

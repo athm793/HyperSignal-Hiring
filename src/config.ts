@@ -18,6 +18,7 @@ const clientSchema = z.object({
     keywords: z.array(z.string()).default([]),
     exclude: strArr,
     excludeCompanies: strArr,
+    technologies: strArr,                            // local detected-technology gate (match only postings mentioning ANY of these)
     sourceMode: z.enum(["corporate", "corporate_local"]).optional(),
     orgDomains: strArr,                              // hiring.cafe /org/<domain> deterministic monitoring
     includeOrgJobs: z.boolean().optional(),          // search-only: also match org rows fetched by other monitors/account-checks

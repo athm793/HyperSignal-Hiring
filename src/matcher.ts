@@ -1,6 +1,7 @@
 import type { ClientConfig, HcPlace, Match, RawJob } from "./types.ts";
 import { getFilters } from "./materialize.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
+import { detectedTechNames } from "./techDetect.ts";
 
 // Keyword haystack: title + company + location + description text (the stored/composed JD, when the
 // caller provides it). Including the description makes local keyword refinement behave like the
@@ -55,6 +56,16 @@ export function evaluate(
   if (job.company) {
     const co = job.company.toLowerCase();
     if ((f.excludeCompanies ?? []).some((c) => c && co.includes(c.toLowerCase()))) return null;
+  }
+
+  // Technology gate (all sources — detection is our own layer, never done server-side): when a search
+  // or watchlist requires technologies, the posting must MENTION at least one of them. This is the
+  // monitor-time equivalent of the Technology quick filter — "only alert me when these companies hire
+  // for React", as a standing signal + webhook, not a manual re-filter.
+  if (f.technologies.length) {
+    const want = f.technologies.map((t) => t.toLowerCase());
+    const found = detectedTechNames(`${job.title} ${job.description ?? ""}`); // same text as ingest-time tagging
+    if (!want.some((w) => found.has(w))) return null;
   }
 
   const isHiringCafe = job.source === "hiringcafe"; // exact: org pages ("hcorg") are NOT pre-filtered

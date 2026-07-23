@@ -76,6 +76,7 @@ export interface SearchSpec {
   keywords: string[];                       // searchQuery (one query per keyword, unioned)
   exclude?: string[];                       // words that drop a posting (local)
   excludeCompanies?: string[];              // company names to drop (local)
+  technologies?: string[];                  // detected-technology gate (local): a posting must mention ANY of these to match
   sourceMode?: "corporate" | "corporate_local"; // corporate = hiring.cafe only; +local adds Craigslist/SimplyHired
   orgDomains?: string[];                    // deterministic per-company monitoring via hiring.cafe /org/<domain>
   includeOrgJobs?: boolean;                 // search-only opt-in: also match org-domain rows fetched by OTHER monitors / account-checks (default off = only this search's own fetches). Ignored for watchlists.

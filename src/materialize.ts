@@ -103,13 +103,14 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
  *  local-only filters (exclude words/companies) apply to them; the keyword/date refinement is used
  *  for Craigslist/SimplyHired results (see src/matcher.ts, which switches on the job source). */
 export function getFilters(client: ClientConfig): {
-  include_keywords: string[]; exclude_keywords: string[]; excludeCompanies: string[]; datePostedDays: number;
+  include_keywords: string[]; exclude_keywords: string[]; excludeCompanies: string[]; technologies: string[]; datePostedDays: number;
 } {
   const s = client.search ?? { keywords: [] };
   return {
     include_keywords: (s.keywords ?? []).filter(Boolean),
     exclude_keywords: s.exclude ?? [],
     excludeCompanies: s.excludeCompanies ?? [],
+    technologies: (s.technologies ?? []).filter(Boolean),
     datePostedDays: s.datePostedDays || 0,
   };
 }
