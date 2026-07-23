@@ -1,0 +1,36 @@
+// Shared shapes for the multi-signal engine (sales signals beyond job posts).
+//
+// Every producer answers one question about ONE domain, in BOTH modes:
+//   • One-off check on an uploaded list → `facts` (current state, enrichment-style).
+//   • Continuous watchlist monitoring   → `signals` (DIFFS vs the stored domain_state snapshot).
+// A producer's first-ever scan of a domain is baseline-only: it writes the snapshot and emits no
+// signals (same "no historical flood" principle as the job-backfill webhook rule). dedup_key makes
+// every emission idempotent — a re-scan can never double-fire.
+
+/** A signal a producer wants to emit — attribution (client / check id) is added by the runner. */
+export interface SignalDraft {
+  dedupKey: string;          // globally unique per real-world event, e.g. "dns-tool-added:acme.com:outreach.io"
+  type: string;              // e.g. "velocity-spike" | "tech-added" | "dns-mx-changed"
+  title: string;             // human-readable one-liner shown in the feed
+  detail?: unknown;          // JSON facts backing the signal
+  url?: string | null;
+  company?: string | null;
+  observedAt?: string | null; // ISO — when the underlying event happened, best-known
+}
+
+export interface ProducerResult {
+  facts: Record<string, string>; // current state for the check grid ("Open roles" → "12")
+  signals: SignalDraft[];
+}
+
+export interface ProducerCtx {
+  stop?: () => boolean;          // cooperative cancellation (signal checks)
+  company?: string | null;       // resolved company name, for name-keyed producers
+}
+
+export interface SignalProducer {
+  key: string;                   // stable id stored in configs, e.g. "velocity"
+  label: string;                 // UI checkbox label
+  description: string;           // UI hint
+  check(domain: string, ctx: ProducerCtx): Promise<ProducerResult>;
+}

@@ -44,6 +44,7 @@ const clientSchema = z.object({
     searchDepth: z.enum(["quick", "standard", "deep"]).optional(),
   }).nullish().transform((v) => v ?? { keywords: [] }),
   refreshCron: z.string().optional(),
+  signals: z.array(z.string()).optional(),  // enabled signal-producer keys (watchlist monitoring)
   company_signals: z.object({ min_open_roles: z.number().optional(), flag_repeat_postings: z.boolean().optional() }).nullish(),
   delivery: z.object({
     webhook_url: z.union([z.string().url(), z.literal("")]).optional(),

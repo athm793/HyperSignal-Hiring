@@ -124,6 +124,38 @@ db.exec(`
     updated_at TEXT DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_account_searches_created ON account_searches(created_at DESC);
+  -- Generic sales signals beyond hiring (funding, tech changes, DNS tools, news, …). One table for
+  -- every producer; dedup_key makes emission idempotent (a re-scan can never double-fire).
+  CREATE TABLE IF NOT EXISTS signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_key TEXT NOT NULL UNIQUE,
+    domain TEXT NOT NULL DEFAULT '',
+    company TEXT,
+    type TEXT NOT NULL,                   -- producer-defined, e.g. velocity-spike | tech-added | dns-tool-added
+    title TEXT NOT NULL,                  -- human-readable one-liner
+    detail TEXT,                          -- JSON facts backing the signal
+    url TEXT,
+    client TEXT,                          -- watchlist attribution (continuous monitoring)
+    check_id TEXT,                        -- one-off signal-check attribution
+    observed_at TEXT,                     -- when the underlying event happened (best-known)
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    delivered INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_signals_created ON signals(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_signals_client ON signals(client);
+  CREATE INDEX IF NOT EXISTS idx_signals_domain ON signals(domain);
+  -- Per-domain snapshot state for change detection: a signal = a DIFF between scans. First scan of a
+  -- (domain, producer) is baseline-only (rows written, no signals) so history never floods webhooks.
+  CREATE TABLE IF NOT EXISTS domain_state (
+    domain TEXT NOT NULL,
+    producer TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT,
+    first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (domain, producer, key)
+  );
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
@@ -628,6 +660,79 @@ export function dbTechList(limit = 100, offset = 0): { total: number; items: Arr
      FROM technologies ORDER BY companies_count DESC, jobs_count DESC, name ASC LIMIT ? OFFSET ?`,
   ).all(Math.min(limit, 500), Math.max(offset, 0)) as Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }>;
   return { total, items };
+}
+
+// ───────────────────────── Signals: generic sales-signal store + snapshot state ─────────────────────────
+export interface SignalRow {
+  dedupKey: string; domain: string; company?: string | null; type: string; title: string;
+  detail?: unknown; url?: string | null; client?: string | null; checkId?: string | null; observedAt?: string | null;
+}
+const insSignal = db.prepare(`
+  INSERT INTO signals (dedup_key, domain, company, type, title, detail, url, client, check_id, observed_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(dedup_key) DO NOTHING
+`);
+/** Record a signal. Idempotent by dedup_key — returns true only when the signal is NEW. */
+export function dbInsertSignal(s: SignalRow): boolean {
+  const r = insSignal.run(
+    s.dedupKey, s.domain, s.company ?? null, s.type, s.title,
+    s.detail == null ? null : JSON.stringify(s.detail), s.url ?? null,
+    s.client ?? null, s.checkId ?? null, s.observedAt ?? null,
+  );
+  return Number(r.changes) > 0;
+}
+export interface SignalFilter { client?: string; clients?: string[]; checkId?: string; types?: string[]; q?: string; limit?: number; offset?: number }
+/** Paginated signal feed, newest first. Scope by watchlist client(s) or a one-off check. */
+export function dbListSignals(f: SignalFilter): { total: number; items: Array<Record<string, unknown>> } {
+  const w: string[] = ["dismissed = 0"]; const p: (string | number)[] = [];
+  if (f.client) { w.push("client = ?"); p.push(f.client); }
+  else if (f.clients) { if (!f.clients.length) w.push("1=0"); else { w.push(`client IN (${f.clients.map(() => "?").join(",")})`); p.push(...f.clients); } }
+  if (f.checkId) { w.push("check_id = ?"); p.push(f.checkId); }
+  if (f.types?.length) { w.push(`type IN (${f.types.map(() => "?").join(",")})`); p.push(...f.types); }
+  if (f.q) { w.push("(company LIKE ? OR domain LIKE ? OR title LIKE ?)"); const like = `%${f.q}%`; p.push(like, like, like); }
+  const clause = `WHERE ${w.join(" AND ")}`;
+  const total = (db.prepare(`SELECT COUNT(*) c FROM signals ${clause}`).get(...p) as { c: number }).c;
+  const items = db.prepare(
+    `SELECT id, domain, company, type, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
+     FROM signals ${clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+  ).all(...p, Math.min(f.limit ?? 15, 200), Math.max(f.offset ?? 0, 0)) as Array<Record<string, unknown>>;
+  return { total, items };
+}
+export function dbDismissSignal(id: number, dismissed = true): boolean {
+  return Number(db.prepare("UPDATE signals SET dismissed = ? WHERE id = ?").run(dismissed ? 1 : 0, id).changes) > 0;
+}
+/** Current snapshot for one (domain, producer) as a key→value map. Empty map = never scanned (baseline). */
+export function dbGetDomainState(domain: string, producer: string): Map<string, string> {
+  const rows = db.prepare("SELECT key, value FROM domain_state WHERE domain = ? AND producer = ?").all(domain, producer) as Array<{ key: string; value: string | null }>;
+  return new Map(rows.map((r) => [r.key, r.value ?? ""]));
+}
+const upsertState = db.prepare(`
+  INSERT INTO domain_state (domain, producer, key, value) VALUES (?, ?, ?, ?)
+  ON CONFLICT(domain, producer, key) DO UPDATE SET value = excluded.value, last_seen = datetime('now')
+`);
+/** Replace one (domain, producer)'s snapshot: upsert current keys (first_seen preserved), drop vanished ones. */
+export function dbReplaceDomainState(domain: string, producer: string, entries: Record<string, string>): void {
+  const keys = Object.keys(entries);
+  db.exec("BEGIN");
+  try {
+    if (keys.length) {
+      db.prepare(`DELETE FROM domain_state WHERE domain = ? AND producer = ? AND key NOT IN (${keys.map(() => "?").join(",")})`).run(domain, producer, ...keys);
+    } else {
+      db.prepare("DELETE FROM domain_state WHERE domain = ? AND producer = ?").run(domain, producer);
+    }
+    for (const k of keys) upsertState.run(domain, producer, k, entries[k] ?? "");
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+}
+// Webhook delivery for signals — mirrors the matches path (2xx-gated, batched, stop-on-failure).
+export function getUndeliveredSignals(client: string): Array<Record<string, unknown>> {
+  return db.prepare(
+    `SELECT id, domain, company, type, title, detail, url, observed_at, created_at
+     FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0 ORDER BY created_at ASC`,
+  ).all(client) as Array<Record<string, unknown>>;
+}
+export function markSignalDelivered(id: number): void {
+  db.prepare("UPDATE signals SET delivered = 1 WHERE id = ?").run(id);
 }
 
 // ---- Triage: star a job (per-job flag) ----

@@ -48,6 +48,10 @@
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span>
       <span class="si-label">Account Checking</span>
     </button>
+    <button class="side-item" data-view="signals" title="Signals">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
+      <span class="si-label">Signals</span>
+    </button>
     <button class="side-item" data-view="admin" title="Jobs database">
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
       <span class="si-label">Jobs database</span>
@@ -460,6 +464,47 @@
   </div>
 </section>
 
+<section class="view" id="viewSignals" hidden>
+  <div class="view-head">
+    <h2>Signals</h2>
+    <p class="view-sub">Sales signals beyond job posts — hiring velocity, tech changes, and more, per watched company.</p>
+  </div>
+  <div class="wrap">
+    <div class="ctrlbar">
+      <label class="client-sel" title="Scope to one monitor">
+        <span class="cs-ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
+        <select id="sigClient" aria-label="Monitor"></select>
+      </label>
+      <div class="ms" id="msSigType">
+        <button class="pill ms-btn" id="msSigTypeBtn">Signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+        <div class="ms-panel" id="msSigTypePanel"></div>
+      </div>
+      <input type="search" id="sigQ" placeholder="Search company, domain, or signal…" />
+      <div class="cb-actions">
+        <button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Signal feed</h2><span class="meta" id="sigMeta"></span></div>
+      <div class="tbl-scroll">
+        <table>
+          <thead><tr>
+            <th style="width:90px">When</th><th>Company</th><th style="width:150px">Signal</th><th>What happened</th><th style="width:60px">Monitor</th><th style="width:56px"></th>
+          </tr></thead>
+          <tbody id="sigRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
+        </table>
+        <div class="empty" id="sigEmpty" style="display:none">
+          No signals yet. Enable signal types on a watchlist (Account Monitoring → Edit → “Signals to monitor”), then fetch — or run a scan from here with a monitor selected.
+        </div>
+      </div>
+      <div class="pager">
+        <span class="info" id="sigPageInfo"></span>
+        <div class="ctrls"><button id="sigPrev">‹ Prev</button><span class="page" id="sigPageNum"></span><button id="sigNext">Next ›</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section class="view" id="viewTechnologies" hidden>
   <div class="view-head">
     <h2>Technologies</h2>
@@ -656,6 +701,9 @@
       <label>Required technologies <span class="hint">only alert when a watched company hires for any of these (detected in the job text)</span></label>
       <div class="tech-pick" id="wlTechPicker"></div>
     </div>
+
+    <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <span class="tip" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</span></div>
+    <div class="field"><div class="chkrow" id="wlSignals"><span class="hint">Loading signal types…</span></div></div>
 
     <div class="sec">3 · Notify</div>
     <div class="field">

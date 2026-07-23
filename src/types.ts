@@ -119,6 +119,8 @@ export interface ClientConfig {
   kind?: "search" | "watchlist";
   search: SearchSpec;
   refreshCron?: string;                     // one schedule per client (default hourly)
+  /** Enabled signal-producer keys (src/signals) — run over orgDomains after each scheduled fetch. */
+  signals?: string[];
   company_signals?: CompanySignalRules;
   delivery?: {
     webhook_url?: string;

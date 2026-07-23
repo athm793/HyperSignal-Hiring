@@ -1,6 +1,7 @@
 import cron from "node-cron";
 import { runClientSources } from "./ingest.ts";
-import { deliver, isRealtime } from "./delivery.ts";
+import { deliver, deliverSignals, isRealtime } from "./delivery.ts";
+import { runClientSignals } from "./signals/index.ts";
 import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
@@ -36,6 +37,14 @@ export function startSchedules(clients: ClientConfig[]): number {
       // cron fire try again. (The manual route has its own .catch; this is the cron equivalent.)
       try { await runClientSources(client, clients, undefined, { scheduled: true }); }
       catch (e) { console.error(`[scheduler] ${client.name} fetch failed: ${(e as Error).message}`); }
+      // Non-hiring signals (velocity, tech changes, …) for clients that enabled them: run the
+      // producers over the client's domains, then deliver new signals through the same webhook.
+      if (client.signals?.length) {
+        try {
+          const fresh = await runClientSignals(client);
+          if (fresh && isRealtime(client)) await deliverSignals(client);
+        } catch (e) { console.error(`[scheduler] ${client.name} signals failed: ${(e as Error).message}`); }
+      }
     }));
     n++;
     console.log(`[scheduler] ${client.name} refreshes "${refresh}"`);
@@ -44,7 +53,8 @@ export function startSchedules(clients: ClientConfig[]): number {
       tasks.push(cron.schedule(client.delivery.schedule, async () => {
         try {
           const sent = await deliver(client);
-          if (sent) console.log(`[deliver] ${client.name}: ${sent} signals (scheduled digest)`);
+          const sentSig = client.signals?.length ? await deliverSignals(client) : 0;
+          if (sent || sentSig) console.log(`[deliver] ${client.name}: ${sent} matches + ${sentSig} signals (scheduled digest)`);
         } catch (e) { console.error(`[deliver] ${client.name} digest failed: ${(e as Error).message}`); }
       }));
       n++;

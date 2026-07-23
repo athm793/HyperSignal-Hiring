@@ -404,6 +404,30 @@
   .tech-ms-cat { font-size: 11px; color: var(--faint); white-space: nowrap; }
   .tech-ms-empty { padding: 10px 9px; font-size: 12.5px; color: var(--faint); }
 
+  /* Signals view */
+  #viewSignals .wrap { overflow-y: auto; }
+  /* Signal feed — solid per-family type pills (family = the type's first segment) */
+  .sig-pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 9px;
+    font-size: 11px; font-weight: 700; color: #fff; white-space: nowrap; background: #475569; }
+  .sig-velocity { background: #2563eb; }
+  .sig-tech { background: var(--accent); }
+  .sig-dns { background: #0e7490; }
+  .sig-ats { background: #4d7c0f; }
+  .sig-funding, .sig-filing { background: #15803d; }
+  .sig-news { background: #b45309; }
+  .sig-warn { background: #b91c1c; }
+  .sig-app { background: #334155; }
+  .sig-subdomain { background: #a16207; }
+  .sig-ads { background: #be185d; }
+  .sig-ph { background: #ea580c; }
+  .sig-dismiss { border: none; background: none; cursor: pointer; color: var(--faint); padding: 3px; border-radius: 6px; display: inline-flex; opacity: 0; transition: opacity var(--dur-fast), color var(--dur-fast), background var(--dur-fast); }
+  .sig-row:hover .sig-dismiss { opacity: 1; }
+  .sig-dismiss:hover { background: var(--danger-soft); color: var(--danger); }
+  .sig-dismiss .ic { width: 14px; height: 14px; }
+  @media (pointer: coarse) { .sig-dismiss { opacity: .55; } }
+  .sig-title { color: var(--ink); }
+  .sig-detail { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+
   /* Technologies view (dedicated tab) */
   #viewTechnologies .wrap { overflow-y: auto; }
   .tech-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 18px; align-items: start; }

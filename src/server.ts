@@ -8,7 +8,10 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
-  dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
+  dbListSignals, dbDismissSignal, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+import { SIGNAL_PRODUCERS, runClientSignals } from "./signals/index.ts";
+import { deliverSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
@@ -178,6 +181,40 @@ export function startServer(port: number): void {
     } catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
 
+  // ---- Signals: the multi-signal feed (non-hiring sales signals) + producer catalog ----
+  app.get("/api/signals/producers", (_req, res) => {
+    res.json({ items: SIGNAL_PRODUCERS.map((p) => ({ key: p.key, label: p.label, description: p.description })) });
+  });
+  app.get("/api/signals", (req, res) => {
+    const q = req.query;
+    const parseList = (v: unknown) => (v == null || v === "" ? undefined : String(v).split(",").map((s) => s.trim()).filter(Boolean));
+    res.json(dbListSignals({
+      client: q.client ? String(q.client) : undefined,
+      checkId: q.check ? String(q.check) : undefined,
+      types: parseList(q.types),
+      q: q.q ? String(q.q) : undefined,
+      limit: Math.min(Number(q.limit) || 15, 200),
+      offset: Math.max(Number(q.offset) || 0, 0),
+    }));
+  });
+  app.post("/api/signals/:id/dismiss", (req, res) => {
+    const ok = dbDismissSignal(Number(req.params.id), req.body?.dismissed !== false);
+    if (!ok) return res.status(404).json({ error: "signal not found" });
+    res.json({ ok: true });
+  });
+  // Run a client's enabled producers NOW (the Feed's "Scan now" button) — responds immediately,
+  // runs in the background, and delivers new signals through the client's webhook.
+  app.post("/api/signals/run/:client", (req, res) => {
+    const client = getClients().find((c) => c.name === req.params.client);
+    if (!client) return res.status(404).json({ error: "client not found" });
+    if (!client.signals?.length) return res.status(400).json({ error: "no signals enabled on this monitor" });
+    res.json({ started: true });
+    setImmediate(async () => {
+      try { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }
+      catch (e) { console.warn(`[signals:${client.name}] manual run failed: ${(e as Error).message}`); }
+    });
+  });
+
   // System health: live gate state + DB/content stats (the System panel's top strip).
   app.get("/api/health", (_req, res) => {
     res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()) });
@@ -308,6 +345,7 @@ export function startServer(port: number): void {
         searchDepth: s.searchDepth ?? "deep",
         hasWebhook: !!c.delivery?.webhook_url, deliveryMode: c.delivery?.mode ?? "realtime",
         deliverySchedule: c.delivery?.schedule ?? null,
+        signalsEnabled: (c.signals ?? []).length > 0,
         matches: cmap.get(c.name) ?? 0,
       };
     }));
@@ -591,7 +629,15 @@ export function startServer(port: number): void {
     const rem = cooldownRemaining(name);
     if (rem > 0 && req.query.override !== "1") return res.json({ started: false, cooldown: true, cooldownMs: rem });
     lastManualFetch.set(name, Date.now());
-    runClientSources(client, getClients()).catch((e) => console.warn(`[fetch:${name}] ${(e as Error).message}`));
+    runClientSources(client, getClients())
+      .then(async () => {
+        // Non-hiring signals after a manual fetch too (same as the scheduled path) — fail-soft.
+        if (client.signals?.length) {
+          try { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }
+          catch (e) { console.warn(`[signals:${name}] ${(e as Error).message}`); }
+        }
+      })
+      .catch((e) => console.warn(`[fetch:${name}] ${(e as Error).message}`));
     res.json({ started: true });
   });
 

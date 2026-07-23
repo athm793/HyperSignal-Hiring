@@ -161,10 +161,12 @@ function showView(view) {
   $("viewAdmin").hidden = (view !== "admin");
   $("viewSystem").hidden = (view !== "system");
   $("viewTechnologies").hidden = (view !== "technologies");
+  $("viewSignals").hidden = (view !== "signals");
   if (view === "checking") { renderProminentFetch(); renderFetchDock(); ensureMeta(); acCloseStream(); acShow("list"); acLoadList(); return; }
   if (view === "admin") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadAdmin(); return; }
   if (view === "system") { renderProminentFetch(); renderFetchDock(); loadSystem(); return; }
   if (view === "technologies") { renderProminentFetch(); renderFetchDock(); loadTechnologiesView(); return; }
+  if (view === "signals") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadSignalsView(); return; }
   const newKind = KIND_OF_VIEW[view] || "search";
   if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
   state.kind = newKind;
@@ -497,6 +499,93 @@ function loadTechnologiesView() {
       loadTechViewLeaderboard();
     });
   }
+}
+
+// ---- Signals view: the non-hiring sales-signal feed (velocity, tech changes, …) ----
+const SIGNAL_TYPES = [
+  ["velocity-first-hire", "First hire in a function"],
+  ["velocity-spike", "Hiring spike"],
+  ["velocity-location", "New hiring location"],
+  ["velocity-repost", "Chronic repost"],
+];
+const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
+const sigFamily = (type) => String(type).split("-")[0];
+const sigLabel = (type) => (SIGNAL_TYPES.find(([v]) => v === type) || [null, type])[1];
+let sigWired = false;
+
+async function loadSignals() {
+  showTableSkeleton("sigRows", 6, sigState.limit);
+  const p = new URLSearchParams();
+  if (sigState.client) p.set("client", sigState.client);
+  if (sigState.typeSel.length) p.set("types", sigState.typeSel.join(","));
+  if (sigState.q) p.set("q", sigState.q);
+  p.set("limit", sigState.limit); p.set("offset", sigState.offset);
+  let d;
+  try { d = await fjson("/api/signals?" + p); }
+  catch { $("sigRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("signals", loadSignals); return; }
+  sigState.total = d.total;
+  $("sigEmpty").style.display = d.items.length ? "none" : "block";
+  $("sigMeta").textContent = `${fmtNum(d.total)} signal${d.total === 1 ? "" : "s"}`;
+  $("sigRows").innerHTML = d.items.map((s, i) => {
+    let detail = null; try { detail = s.detail ? JSON.parse(s.detail) : null; } catch { /* opaque */ }
+    const sub = detail && typeof detail === "object"
+      ? Object.entries(detail).slice(0, 3).map(([k, v]) => `${esc(k)}: ${esc(String(v))}`).join(" · ") : "";
+    return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
+      <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
+      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
+      <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" title="${esc(s.type)}">${esc(sigLabel(s.type))}</span></td>
+      <td><div class="sig-title">${esc(s.title)}</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
+      <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : '<span style="color:var(--faint)">—</span>'}</td>
+      <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" title="Dismiss this signal">${icon('x')}</button></td>
+    </tr>`;
+  }).join("");
+  $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
+    try { await fetch(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
+    loadSignals();
+  });
+  const start = d.total ? sigState.offset + 1 : 0, end = Math.min(sigState.offset + sigState.limit, d.total);
+  $("sigPageInfo").textContent = d.total ? `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(d.total)}` : "";
+  $("sigPageNum").textContent = `Page ${Math.floor(sigState.offset / sigState.limit) + 1} of ${Math.max(1, Math.ceil(d.total / sigState.limit))}`;
+  $("sigPrev").disabled = sigState.offset === 0; $("sigNext").disabled = end >= d.total;
+}
+
+function sigRenderScanBtn() {
+  // "Scan now" only makes sense for ONE monitor that actually has signal types enabled.
+  const c = CONFIGS.find((x) => x.name === sigState.client);
+  $("sigScanBtn").style.display = (c && c.signalsEnabled) ? "" : "none";
+}
+async function loadSignalsView() {
+  if (!CONFIGS.length) await loadConfig(); // booting straight into this view (persisted tab)
+  // Monitor dropdown: every configured monitor (signals are attributed to the watchlist that found them).
+  const sel = $("sigClient");
+  sel.innerHTML = '<option value="">All monitors</option>'
+    + CONFIGS.map((c) => `<option value="${esc(c.name)}">${(c.kind === "watchlist" ? "[Account] " : "[Client] ") + esc(c.name)}</option>`).join("");
+  sel.value = sigState.client;
+  if (sel.value !== sigState.client) { sigState.client = ""; sel.value = ""; } // monitor was deleted
+  sigRenderScanBtn();
+  if (!sigWired) {
+    sigWired = true;
+    sel.onchange = () => { sigState.client = sel.value; sigState.offset = 0; sigRenderScanBtn(); loadSignals(); };
+    buildMultiselect("msSigTypePanel", "msSigTypeBtn", SIGNAL_TYPES, sigState.typeSel, "Signal", () => {
+      $("msSigTypeBtn").innerHTML = `Signal: ${sigState.typeSel.length ? sigState.typeSel.length + " selected" : "any"} <span class="caret">${icon('chevron')}</span>`;
+      sigState.offset = 0; loadSignals();
+    });
+    let sq; $("sigQ").oninput = () => { clearTimeout(sq); sq = setTimeout(() => { sigState.q = $("sigQ").value.trim(); sigState.offset = 0; loadSignals(); }, 250); };
+    $("sigPrev").onclick = () => { sigState.offset = Math.max(0, sigState.offset - sigState.limit); loadSignals(); };
+    $("sigNext").onclick = () => { sigState.offset += sigState.limit; loadSignals(); };
+    $("sigScanBtn").onclick = async () => {
+      setBtnLoading("sigScanBtn", true, "Scanning…");
+      try {
+        const r = await fetch("/api/signals/run/" + encodeURIComponent(sigState.client), { method: "POST" });
+        const d = await r.json();
+        if (!r.ok) toast(d.error || "Couldn't start the scan", true);
+        else { toast("Scanning — new signals will appear shortly"); setTimeout(loadSignals, 2500); }
+      } catch { toast("Couldn't start the scan", true); }
+      finally { setBtnLoading("sigScanBtn", false); }
+    };
+  }
+  loadSignals();
 }
 
 // ---- Companies view (hiring-signal rollup + score + GTM export) ----
@@ -1489,12 +1578,30 @@ $("wlFile").onchange = async () => {
   $("wlDrop").innerHTML = `${icon('file')} <b>${esc(f.name)}</b> — ${domains.length} domain${domains.length === 1 ? "" : "s"} · click to replace`;
   wlUpdateCount();
 };
+// Signal-producer catalog (for the watchlist editor's checkboxes + the Signals view) — cached.
+let SIG_PRODUCERS = null;
+async function sigProducers() {
+  if (!SIG_PRODUCERS) {
+    try { SIG_PRODUCERS = (await fjson("/api/signals/producers")).items || []; } catch { return []; }
+  }
+  return SIG_PRODUCERS;
+}
+async function renderWlSignals(selected) {
+  const box = $("wlSignals"); if (!box) return;
+  const items = await sigProducers();
+  box.innerHTML = items.length
+    ? items.map((p) => `<label title="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" ${selected.includes(p.key) ? "checked" : ""}/> ${esc(p.label)}</label>`).join("")
+    : '<span class="hint">No signal types available.</span>';
+}
+const wlSelectedSignals = () => [...document.querySelectorAll('#wlSignals input[data-sig]:checked')].map((i) => i.dataset.sig);
+
 async function openWatchlist(name) {
   wlEditing = name;
   $("wlTitle").textContent = name ? "Edit watchlist · " + name : "New watchlist";
   $("wlDelete").style.display = name ? "inline-flex" : "none";
   $("wlMsg").textContent = "";
   $("wlDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span>';
+  let wlSignalsSel = [];
   if (name) {
     const c = await (await fetch("/api/clients/" + encodeURIComponent(name))).json();
     const s = c.search || {};
@@ -1504,6 +1611,7 @@ async function openWatchlist(name) {
     $("wlKeywords").value = (s.keywords || []).join("\n");
     $("wlExclude").value = (s.exclude || []).join("\n");
     wlTechSel = (s.technologies || []).slice();
+    wlSignalsSel = (c.signals || []).slice();
     $("wlSince").value = String(s.datePostedDays || 0);
     $("wlCadence").value = c.refreshCron || "0 */6 * * *";
     $("wlWebhook").value = c.delivery?.webhook_url || "";
@@ -1513,6 +1621,7 @@ async function openWatchlist(name) {
     $("wlSince").value = "0"; $("wlCadence").value = "0 */6 * * *"; $("wlWebhook").value = ""; $("wlActive").checked = true;
   }
   buildTechPicker("wlTechPicker", wlTechSel);
+  renderWlSignals(wlSignalsSel);
   wlUpdateCount();
   $("wlBg").classList.add("open"); $("wlDrawer").classList.add("open");
 }
@@ -1527,6 +1636,7 @@ function collectWatchlist() {
       datePostedDays: Number($("wlSince").value) || 0, searchDepth: "deep",
     },
     refreshCron: $("wlCadence").value,
+    signals: wlSelectedSignals(),
     delivery: { webhook_url: $("wlWebhook").value.trim(), mode: "realtime" },
   };
 }
