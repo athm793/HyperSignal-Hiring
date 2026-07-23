@@ -5,6 +5,7 @@ import type { RawJob, SourceConfig } from "../types.ts";
 import { craigslistAdapter } from "./craigslist.ts";
 import { hiringCafeAdapter, hiringCafeOrgAdapter } from "./hiringcafe.ts";
 import { simplyHiredAdapter } from "./simplyhired.ts";
+import { atsAdapter } from "./ats.ts";
 
 type Adapter = (cfg: SourceConfig) => Promise<RawJob[]>;
 
@@ -13,6 +14,7 @@ const registry: Record<string, Adapter> = {
   hcorg: hiringCafeOrgAdapter,
   craigslist: craigslistAdapter,
   simplyhired: simplyHiredAdapter,
+  ats: atsAdapter,               // direct Greenhouse/Lever/Ashby boards (free public JSON)
 };
 
 export function getAdapter(type: string): Adapter | undefined {

@@ -49,6 +49,14 @@ db.exec(`
     created_at TEXT DEFAULT (datetime('now')),
     UNIQUE(job_id, client)
   );
+  CREATE TABLE IF NOT EXISTS ats_boards (
+    domain TEXT NOT NULL,
+    vendor TEXT NOT NULL,               -- greenhouse | lever | ashby
+    slug TEXT,                          -- the board slug (null when no board found)
+    found INTEGER NOT NULL DEFAULT 0,   -- 1 = a live board exists, 0 = probed, none found
+    checked_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (domain, vendor)
+  );
   CREATE TABLE IF NOT EXISTS job_origins (
     job_id TEXT NOT NULL REFERENCES raw_jobs(id),
     origin TEXT NOT NULL,               -- "ac:<check-id>": the Account Check whose run inserted the job
@@ -425,6 +433,29 @@ const touchJob = db.prepare(`
 const touchClosed = db.prepare(`
   UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'closed', closed_at = COALESCE(closed_at, datetime('now')) WHERE id = ?
 `);
+
+// ---- ATS board discovery cache (domain → which Greenhouse/Lever/Ashby boards it publishes) ----
+// Positive results re-verify after ~24h; negative (no board found) results are trusted ~7 days so we
+// don't re-probe a domain that has no ATS on every fetch.
+const ATS_POS_TTL = "-1 day";
+const ATS_NEG_TTL = "-7 days";
+export interface AtsBoardRow { domain: string; vendor: string; slug: string | null; found: number }
+const atsFresh = db.prepare(
+  `SELECT domain, vendor, slug, found FROM ats_boards
+   WHERE domain = ? AND ((found = 1 AND checked_at > datetime('now', ?)) OR (found = 0 AND checked_at > datetime('now', ?)))`);
+const atsUpsert = db.prepare(
+  `INSERT INTO ats_boards (domain, vendor, slug, found, checked_at) VALUES (?, ?, ?, ?, datetime('now'))
+   ON CONFLICT(domain, vendor) DO UPDATE SET slug = excluded.slug, found = excluded.found, checked_at = excluded.checked_at`);
+/** Cached board rows for a domain that are still within TTL (empty → needs a fresh probe). */
+export function dbGetAtsBoards(domain: string): AtsBoardRow[] {
+  return atsFresh.all(domain, ATS_POS_TTL, ATS_NEG_TTL) as unknown as AtsBoardRow[];
+}
+/** Persist a probe result set: the found boards, plus negative markers for vendors that returned nothing. */
+export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; slug: string }>): void {
+  const hitV = new Set(found.map((f) => f.vendor));
+  for (const f of found) atsUpsert.run(domain, f.vendor, f.slug, 1);
+  for (const v of ["greenhouse", "lever", "ashby"]) if (!hitV.has(v)) atsUpsert.run(domain, v, null, 0);
+}
 
 // Fast id-existence probe for the scrapers' incremental early-stop (a page of already-stored jobs
 // on a newest-first listing means everything deeper is stored too — stop paginating).

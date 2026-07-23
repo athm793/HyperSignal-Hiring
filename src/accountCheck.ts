@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { Semaphore } from "./sources/browser.ts";
 import { hcCooldownWait, gateDescConcurrency } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
+import { discoverAndCacheAts, atsAdapter } from "./sources/ats.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin } from "./db.ts";
 import { evaluate } from "./matcher.ts";
@@ -25,19 +26,31 @@ const descConcurrency = () => process.env.ACCOUNT_DESC_CONCURRENCY
   ? Math.max(1, Number(process.env.ACCOUNT_DESC_CONCURRENCY)) : gateDescConcurrency();
 const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
 
-/** Fetch ALL of one company's jobs via hiring.cafe's /org/<domain> route, through the adaptive gate
- *  (shared concurrency + cooldown). Deterministic — no name matching. */
+/** Fetch ALL of one company's jobs: hiring.cafe /org/<domain> PLUS any direct ATS boards
+ *  (Greenhouse/Lever/Ashby) the domain publishes (full descriptions, free). Deterministic — no name
+ *  matching. The two sources are merged; dedup by URL happens in record(). */
 async function fetchOrgJobs(domain: string, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
-  for (let attempt = 0; ; attempt++) {
-    if (shouldStop?.()) return [];
-    try {
-      return await scrapeHiringCafeOrg(domain, maxPages, { shouldStop });
-    } catch (e) {
-      const blocked = String((e as Error)?.message ?? e).includes("blocked");
-      if (blocked && attempt < MAX_RETRIES) { await hcCooldownWait(); continue; }
-      return [];
+  const hc = (async () => {
+    for (let attempt = 0; ; attempt++) {
+      if (shouldStop?.()) return [] as RawJob[];
+      try { return await scrapeHiringCafeOrg(domain, maxPages, { shouldStop }); }
+      catch (e) {
+        const blocked = String((e as Error)?.message ?? e).includes("blocked");
+        if (blocked && attempt < MAX_RETRIES) { await hcCooldownWait(); continue; }
+        return [] as RawJob[];
+      }
     }
-  }
+  })();
+  const ats = (async () => {
+    if (shouldStop?.()) return [] as RawJob[];
+    try {
+      const boards = await discoverAndCacheAts(domain);
+      const lists = await Promise.all(boards.map((b) => atsAdapter({ type: "ats", interval: "", vendor: b.vendor, slug: b.slug, domain, maxPages })));
+      return lists.flat();
+    } catch { return [] as RawJob[]; }
+  })();
+  const [a, b] = await Promise.all([hc, ats]);
+  return [...a, ...b];
 }
 
 export interface AccountHit {

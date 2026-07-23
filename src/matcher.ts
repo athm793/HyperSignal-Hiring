@@ -58,7 +58,10 @@ export function evaluate(
   }
 
   const isHiringCafe = job.source === "hiringcafe"; // exact: org pages ("hcorg") are NOT pre-filtered
-  const isOrg = job.source === "hcorg";
+  // Org-style rows are domain-scoped and UNFILTERED: hiring.cafe /org/ scans ("hcorg") AND direct ATS
+  // boards ("ats:<vendor>:<slug>"). Both belong to whoever watches that domain and get local
+  // keyword/date/geo refinement — never a cross-client leak.
+  const isOrg = job.source === "hcorg" || job.source.startsWith("ats:");
   const isWatchlist = client.kind === "watchlist";
 
   // A watchlist only ever matches jobs at the domains it explicitly watches — never a job another

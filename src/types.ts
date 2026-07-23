@@ -45,7 +45,7 @@ export interface CompanySignalRules {
 }
 
 export interface SourceConfig {
-  type: "hiringcafe" | "hcorg" | "craigslist" | "simplyhired";
+  type: "hiringcafe" | "hcorg" | "craigslist" | "simplyhired" | "ats";
   interval: string;          // cron expression
   enabled?: boolean;         // default true
   /** Scheduled re-fetch: sort newest-first and stop paginating once a whole page is already stored.
@@ -79,6 +79,8 @@ export interface SearchSpec {
   sourceMode?: "corporate" | "corporate_local"; // corporate = hiring.cafe only; +local adds Craigslist/SimplyHired
   orgDomains?: string[];                    // deterministic per-company monitoring via hiring.cafe /org/<domain>
   includeOrgJobs?: boolean;                 // search-only opt-in: also match org-domain rows fetched by OTHER monitors / account-checks (default off = only this search's own fetches). Ignored for watchlists.
+  useAts?: boolean;                         // default true: also pull each watched domain's Greenhouse/Lever/Ashby board directly. Set false to disable ATS discovery for this client.
+  extraBoards?: string[];                   // opt-in free remote boards for keyword searches (e.g. ["remoteok","wwr"])
   locations?: HcPlace[];                    // structured (hiring.cafe) — also drives local-source location
 
   // hiring.cafe filters (sent server-side, 1:1) — see src/hiringcafeFilters.ts for value vocabularies
