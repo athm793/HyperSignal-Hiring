@@ -527,6 +527,8 @@ const SIGNAL_TYPES = [
   ["news-launch", "Product launch (news)"],
   ["warn-layoff", "WARN layoff notice"],
   ["ph-launch", "Product Hunt launch"],
+  ["ads-started", "Started Meta ads"],
+  ["ads-stopped", "Stopped Meta ads"],
 ];
 const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
 const sigFamily = (type) => String(type).split("-")[0];

@@ -12,6 +12,7 @@ import { subdomainsProducer } from "./subdomains.ts";
 import { newsProducer } from "./news.ts";
 import { warnProducer } from "./warn.ts";
 import { launchesProducer } from "./launches.ts";
+import { adActivityProducer } from "./adActivity.ts";
 import { resolveCompanyName } from "./company.ts";
 import type { SignalProducer } from "./types.ts";
 import type { ClientConfig } from "../types.ts";
@@ -28,6 +29,7 @@ export const SIGNAL_PRODUCERS: SignalProducer[] = [
   newsProducer,
   warnProducer,
   launchesProducer,
+  adActivityProducer,
 ];
 
 export const producerByKey = (key: string): SignalProducer | undefined => SIGNAL_PRODUCERS.find((p) => p.key === key);

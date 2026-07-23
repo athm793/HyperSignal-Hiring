@@ -1,10 +1,37 @@
 # HyperSignal-Hiring
 
-**Find hiring signals for free.** Local, multi-tenant **hiring-signal radar** built on
-**hiring.cafe** (which aggregates 40+ ATS and job boards). Filters work **1:1 with
-hiring.cafe — same options, same server-side filtering** — across the dashboard search and
-the Account Check. Matches surface on a local dashboard and POST to per-search webhooks. No
-logins, no API keys, no proxies.
+**Find sales signals for free.** Local, multi-tenant **signal radar**: hiring signals built on
+**hiring.cafe** (which aggregates 40+ ATS and job boards) **plus a multi-signal engine** —
+funding filings, website tech-stack changes, DNS/email-tool detection, ATS switches, new
+subdomains, company news, WARN layoff notices, app-store presence, Product Hunt launches, and
+Meta ad activity — every source a free public one. Signals surface on a local dashboard and
+POST to per-monitor webhooks. No logins, no API keys, no proxies.
+
+## The multi-signal engine (v3)
+
+Beyond job posts, **11 signal producers** answer "what changed at this company?" — each works in
+**two modes**: a **one-off Signal Check** on an uploaded CSV of domains (current-state facts grid,
+enrichment-style, exportable) and **continuous watchlist monitoring** (diff vs the last scan →
+signals feed + `signals.new` webhooks). First scan of a domain is baseline-only — history never
+floods a webhook; every emission is idempotent by dedup key.
+
+| Producer | Source (all free, no keys) | Signals |
+|---|---|---|
+| Hiring velocity | your own jobs DB (no fetching) | first hire in a function, posting spike, new location, chronic repost |
+| DNS / email tools | plain DNS (MX + SPF + DMARC) | provider switch, sending tool added/removed (Klaviyo, Outreach, HubSpot…) |
+| ATS in use | existing Greenhouse/Lever/Ashby probes | ATS switched |
+| Website tech stack | homepage + webappanalyzer fingerprints | tech added / removed |
+| New subdomains | certificate transparency (crt.sh → Cert Spotter fallback) | new product surfaces |
+| SEC filings | official EDGAR full-text search API | Form D raise, 8-K, S-1 (IPO prep) |
+| Mobile apps | official iTunes Search API + public Play probe | app published, app gone stale |
+| Company news | Google News RSS, keyword-classified | leadership, funding, layoffs, expansion, partnership, launch |
+| WARN notices | state layoff filings (NY today, pluggable) | warn-layoff |
+| Product Hunt | tokenless public feed | ph-launch |
+| Meta ad activity | the public Ad Library page (fingerprinted browser, no account) | ads started / stopped |
+
+The **Signals** view has a filterable **Feed** (per-monitor, per-type, searchable, dismissible)
+and **Checks** (saved multi-signal runs with a live domain × signal grid + CSV export). Watchlists
+pick which producers run after every fetch via "Signals to monitor".
 
 Built for signals like Hiring4Less's: a business posting a fresh listing for an
 **outsourceable role** (customer support, data entry, VA, bookkeeping, receptionist…)
