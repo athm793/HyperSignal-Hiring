@@ -43,19 +43,26 @@ A large batch of capability + quality-of-life work landed after v1, all still **
 
 ### Technology detection
 
-HyperSignal scans each job's **title + description** against a dictionary of **~24k
-technologies** (seeded from a TheirStack export, extensible via import) and records which ones
-each posting mentions. Detection is **local, free, and millisecond-fast** per job via a
-word-boundary **n-gram matcher** — correct by construction: `java` never matches inside
-`javascript`, and short names like **R / Go / C** only match as standalone, exact-case tokens.
-Jobs are tagged at ingest and via a one-time backfill; re-importing the list re-scans every job.
+HyperSignal scans each job's **title + description** against a dictionary of **~29k
+technologies** (a TheirStack export merged with the maintained **webappanalyzer** / Wappalyzer
+fork — `npm run merge:webappanalyzer`, free from GitHub raw; extensible via Settings import) and
+records which ones each posting mentions. Detection is **local, free, and millisecond-fast** per
+job via a word-boundary **n-gram matcher** — correct by construction: `java` never matches inside
+`javascript`, names ending a sentence (`React.` / `.NET.`) and leading-symbol names (`.NET`)
+still resolve, and short names like **R / Go / C** only match as standalone tokens (guarded
+against `R&D`-style false positives). Jobs are tagged at ingest and via a one-time backfill
+(streamed in batches so it scales to hundreds of thousands of jobs); re-importing re-scans everything.
 
+- **Monitor-time filter (most powerful):** a search or watchlist can require technologies — it then
+  only matches (and webhooks) postings that mention any of them. "Alert me whenever these companies
+  hire for React" becomes a standing signal, set via the **Required technologies** picker in the
+  search + watchlist editors, enforced in the matcher next to the keyword/exclude gates.
 - **Filter (prominent):** a **"Technology" quick-filter pill** on the main toolbar of Client
   Monitoring, Account Monitoring, and the Jobs database — type-ahead over the dictionary,
   multi-select, filters instantly (any-of the picked technologies). Also available as a
   **"Technology (detected)"** field in the Advanced-filter builder (`includes` / `does not
   include` / `has any` / `has none`) when you need it combined with AND/OR logic.
-- **Technologies view:** a dedicated sidebar tab to **search the whole 24k dictionary** and see
+- **Technologies view:** a dedicated sidebar tab to **search the whole dictionary** and see
   the **in-scope leaderboard**; clicking any technology drills into the Jobs database filtered by it.
 - **Drawer chips:** the job detail drawer lists the technologies detected on that posting
   (distinct from the posting's own self-declared tool tags).
