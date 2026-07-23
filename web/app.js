@@ -584,6 +584,40 @@ async function loadSignalStats() {
     ["Top signal", s.topType ? `${sigLabel(s.topType.type)}` : "—", s.topType ? `${fmtNum(s.topType.c)} of ${fmtNum(s.total)}` : ""],
   ];
   box.innerHTML = cards.map(([l, n, sub]) => `<div class="stat"><div class="n" style="${String(n).length > 10 ? "font-size:15px" : ""}">${esc(String(n))}</div><div class="l">${esc(l)}${sub ? ` · ${esc(sub)}` : ""}</div></div>`).join("");
+  renderSigBreakdown(s.byType || []);
+}
+
+// Per-signal-type breakdown grid under the KPI cards: one clickable cell per type found.
+// Cell = family-colored dot + label (truncated) + count (24h sub-line). Click filters the feed to that type.
+function renderSigBreakdown(byType) {
+  const box = $("sigBreakdown"); if (!box) return;
+  if (!byType.length) { box.style.display = "none"; box.innerHTML = ""; return; }
+  box.style.display = "grid";
+  box.innerHTML = byType.map((t) => {
+    const active = sigState.typeSel.length === 1 && sigState.typeSel[0] === t.type;
+    const fresh = t.last24h > 0 ? `<span class="sb-new">+${fmtNum(t.last24h)} today</span>` : "";
+    return `<button class="sb-cell${active ? " on" : ""}" data-type="${esc(t.type)}" title="${esc(sigExplain(t.type) || sigLabel(t.type))}">
+      <span class="sb-dot sig-${sigFamily(t.type)}"></span>
+      <span class="sb-label">${esc(sigLabel(t.type))}</span>
+      <span class="sb-meta">${fresh}<span class="sb-count">${fmtNum(t.c)}</span></span>
+    </button>`;
+  }).join("");
+  box.querySelectorAll(".sb-cell").forEach((el) => {
+    el.onclick = () => {
+      const type = el.getAttribute("data-type");
+      // Toggle: clicking the already-filtered type clears the filter.
+      sigState.typeSel = (sigState.typeSel.length === 1 && sigState.typeSel[0] === type) ? [] : [type];
+      syncSigTypeBtn();
+      sigState.offset = 0; loadSignals();
+    };
+  });
+}
+// Keep the "Signal" multiselect button label in sync when the breakdown changes the filter.
+function syncSigTypeBtn() {
+  const btn = $("msSigTypeBtn"); if (!btn) return;
+  btn.innerHTML = `Signal: ${sigState.typeSel.length ? sigState.typeSel.length + " selected" : "any"} <span class="caret">${icon('chevron')}</span>`;
+  const panel = $("msSigTypePanel");
+  if (panel) panel.querySelectorAll("input[type=checkbox]").forEach((cb) => { cb.checked = sigState.typeSel.includes(cb.value); });
 }
 
 async function loadSignals() {

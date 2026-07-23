@@ -421,6 +421,26 @@
   .sig-subdomain { background: #a16207; }
   .sig-ads { background: #be185d; }
   .sig-ph { background: #ea580c; }
+  /* Per-signal-type breakdown — divider-trick grid (1px gap over a hairline), each cell on --card.
+     Label left, count right-pinned (no dead space); a family-colored dot signals the type. */
+  .sig-breakdown { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg);
+    overflow: hidden; margin-bottom: 12px; }
+  .sb-cell { display: flex; align-items: center; gap: 8px; background: var(--card); border: none;
+    padding: 7px 12px; cursor: pointer; font: inherit; text-align: left; color: var(--ink);
+    transition: background var(--dur-fast); }
+  .sb-cell:hover { background: var(--row-hover); }
+  .sb-cell:active { transform: translateY(.5px); }
+  .sb-cell.on { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+  /* No background declared here on purpose: the family class (.sig-velocity/.sig-ads/…) supplies the
+     color and must win. Declaring background on .sb-dot would override it (equal specificity, later
+     source order). Every signal family has a .sig-* color, so the dot is always colored. */
+  .sb-dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; }
+  .sb-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 12.5px; font-weight: 550; }
+  .sb-meta { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; }
+  .sb-new { font-size: 10.5px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .sb-count { min-width: 22px; text-align: right; font-size: 13px; font-weight: 720; letter-spacing: -.01em; }
   .sig-dismiss { border: none; background: none; cursor: pointer; color: var(--faint); padding: 3px; border-radius: 6px; display: inline-flex; opacity: 0; transition: opacity var(--dur-fast), color var(--dur-fast), background var(--dur-fast); }
   .sig-row:hover .sig-dismiss { opacity: 1; }
   .sig-dismiss:hover { background: var(--danger-soft); color: var(--danger); }

@@ -173,6 +173,18 @@ db.exec(`
     updated_at TEXT DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_signal_checks_created ON signal_checks(created_at DESC);
+  -- Current-state flag per (domain, producer): "does this company show signal X right now?" — powers
+  -- the job-finder signal filters + the on-demand per-company check. Unlike the diff-based signals
+  -- feed (baseline-suppressed), this captures present state (e.g. "running ads", "raised", "uses X").
+  CREATE TABLE IF NOT EXISTS domain_flags (
+    domain TEXT NOT NULL,
+    producer TEXT NOT NULL,
+    hit INTEGER NOT NULL DEFAULT 0,        -- 1 = this producer flagged something noteworthy for the domain
+    summary TEXT,                          -- short human string ("1,240 active ads", "raised — Form D 2026-03")
+    checked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (domain, producer)
+  );
+  CREATE INDEX IF NOT EXISTS idx_domain_flags_producer_hit ON domain_flags(producer, hit);
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
@@ -720,7 +732,11 @@ export function dbDismissSignal(id: number, dismissed = true): boolean {
   return Number(db.prepare("UPDATE signals SET dismissed = ? WHERE id = ?").run(dismissed ? 1 : 0, id).changes) > 0;
 }
 /** Feed KPI strip: totals in scope. Same scoping as dbListSignals (watchlist client, else all). */
-export function dbSignalStats(f: { client?: string }): { total: number; last24h: number; companies: number; topType: { type: string; c: number } | null } {
+export function dbSignalStats(f: { client?: string }): {
+  total: number; last24h: number; companies: number;
+  topType: { type: string; c: number } | null;
+  byType: Array<{ type: string; c: number; last24h: number }>;
+} {
   const w: string[] = ["dismissed = 0"]; const p: (string | number)[] = [];
   if (f.client) { w.push("client = ?"); p.push(f.client); }
   const clause = `WHERE ${w.join(" AND ")}`;
@@ -728,8 +744,14 @@ export function dbSignalStats(f: { client?: string }): { total: number; last24h:
   const total = one(`SELECT COUNT(*) c FROM signals ${clause}`);
   const last24h = one(`SELECT COUNT(*) c FROM signals ${clause} AND created_at >= datetime('now','-1 day')`);
   const companies = one(`SELECT COUNT(DISTINCT COALESCE(company, domain)) c FROM signals ${clause}`);
-  const top = db.prepare(`SELECT type, COUNT(*) c FROM signals ${clause} GROUP BY type ORDER BY c DESC LIMIT 1`).get(...p) as { type: string; c: number } | undefined;
-  return { total, last24h, companies, topType: top ?? null };
+  // Per-signal-type breakdown: total + last-24h count for every type that has at least one live signal.
+  const byType = db.prepare(
+    `SELECT type,
+            COUNT(*) c,
+            SUM(CASE WHEN created_at >= datetime('now','-1 day') THEN 1 ELSE 0 END) last24h
+       FROM signals ${clause} GROUP BY type ORDER BY c DESC, type ASC`
+  ).all(...p) as Array<{ type: string; c: number; last24h: number }>;
+  return { total, last24h, companies, topType: byType[0] ?? null, byType };
 }
 /** Current snapshot for one (domain, producer) as a key→value map. Empty map = never scanned (baseline). */
 export function dbGetDomainState(domain: string, producer: string): Map<string, string> {
