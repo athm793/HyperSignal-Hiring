@@ -191,7 +191,9 @@ async function ensureMeta() {
 
 async function loadStats() {
   const p = state.client ? "?client=" + encodeURIComponent(state.client) : "?kind=" + state.kind;
-  const s = await (await fetch("/api/stats" + p)).json();
+  let s;
+  try { s = await fjson("/api/stats" + p); }
+  catch { retrySoon("stats", loadStats); return; } // stats keep their last values; retry quietly
   $("stats").innerHTML = [
     ["Jobs found", fmtNum(s.totalFound)],
     [state.client ? "Matches (this client)" : "Total matches", fmtNum(s.totalMatches)],
@@ -262,11 +264,28 @@ function setBtnLoading(id, loading, label) {
   else { b.disabled = false; if (b.dataset.orig != null) { b.innerHTML = b.dataset.orig; delete b.dataset.orig; } }
 }
 
+// Resilient JSON fetch for the view loaders: 20s timeout + one retry. The server is single-threaded
+// (synchronous SQLite) and a heavy fetch can briefly monopolize it — without a timeout the browser
+// waits forever and the skeleton shimmers indefinitely. One retry rides out a transient stall; a
+// second failure surfaces the "still working" fallback instead of an endless shimmer.
+async function fjson(url) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await (await fetch(url, { signal: AbortSignal.timeout(20000) })).json(); }
+    catch (e) { if (attempt >= 1) throw e; await new Promise((r) => setTimeout(r, 800)); }
+  }
+}
+const BUSY_MSG = "Still working — a background fetch may be hogging the engine. Retrying in a moment…";
+// One pending auto-retry per loader (keyed), so failures self-heal without stacking timers.
+const retryTimers = {};
+function retrySoon(key, fn, ms = 8000) { clearTimeout(retryTimers[key]); retryTimers[key] = setTimeout(fn, ms); }
+
 async function loadMatches() {
   showTableSkeleton("rows", 12, state.limit);
   const p = filterParams();
   p.set("limit", state.limit); p.set("offset", state.offset);
-  const data = await (await fetch("/api/matches?" + p)).json();
+  let data;
+  try { data = await fjson("/api/matches?" + p); }
+  catch { $("rows").innerHTML = `<tr><td colspan="12" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("matches", loadMatches); return; }
   state.total = data.total;
   matchRowsById = {};
   for (const r of data.items) matchRowsById[r.id] = r;
@@ -322,7 +341,7 @@ async function loadSystem() {
 async function loadRuns() {
   showTableSkeleton("runsRows", 8, runs.limit);
   const p = new URLSearchParams({ limit: runs.limit, offset: runs.offset, sort: runs.sort, dir: runs.dir });
-  let d; try { d = await (await fetch("/api/runs?" + p)).json(); } catch { $("runsRows").innerHTML = `<tr><td colspan="8" class="skel">Couldn't load.</td></tr>`; return; }
+  let d; try { d = await fjson("/api/runs?" + p); } catch { $("runsRows").innerHTML = `<tr><td colspan="8" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("runs", loadRuns); return; }
   runs.total = d.total;
   $("runsEmpty").style.display = d.items.length ? "none" : "block";
   const kindLabel = (k) => k === "watchlist" ? "Account Monitoring" : k === "account-check" ? "Account Check" : "Client Monitoring";
@@ -352,7 +371,7 @@ $("runsNext").onclick = () => { runs.offset += runs.limit; loadRuns(); };
 let techLbScope = "search";
 async function loadTechLeaderboard() {
   const box = $("techLb"); if (!box) return;
-  let d; try { d = await (await fetch("/api/technologies/leaderboard?kind=" + encodeURIComponent(techLbScope))).json(); } catch { box.innerHTML = '<div class="skel" style="padding:14px">Couldn\'t load.</div>'; return; }
+  let d; try { d = await fjson("/api/technologies/leaderboard?kind=" + encodeURIComponent(techLbScope)); } catch { box.innerHTML = `<div class="skel" style="padding:14px">${BUSY_MSG}</div>`; retrySoon("techLb", loadTechLeaderboard); return; }
   box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
 }
 $("techLbScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
@@ -386,7 +405,7 @@ const wireTechLbClicks = (box) => box.querySelectorAll('[data-tech]').forEach(b 
 let techViewScope = "search";
 async function loadTechViewLeaderboard() {
   const box = $("techViewLb"); if (!box) return;
-  let d; try { d = await (await fetch("/api/technologies/leaderboard?kind=" + encodeURIComponent(techViewScope))).json(); } catch { box.innerHTML = '<div class="skel" style="padding:14px">Couldn\'t load.</div>'; return; }
+  let d; try { d = await fjson("/api/technologies/leaderboard?kind=" + encodeURIComponent(techViewScope)); } catch { box.innerHTML = `<div class="skel" style="padding:14px">${BUSY_MSG}</div>`; retrySoon("techViewLb", loadTechViewLeaderboard); return; }
   box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
 }
 let techViewSearchWired = false, techViewWired = false, techViewT;
@@ -420,7 +439,8 @@ async function techViewBrowse() {
   techState.mode = "browse";
   showTableSkeleton("techViewRows", 2, 12);
   let items = [], total = 0;
-  try { const d = await (await fetch(`/api/technologies?limit=${techState.limit}&offset=${techState.offset}`)).json(); items = d.items || []; total = d.total || d.count || items.length; } catch { /* best-effort */ }
+  try { const d = await fjson(`/api/technologies?limit=${techState.limit}&offset=${techState.offset}`); items = d.items || []; total = d.total || d.count || items.length; }
+  catch { $("techViewRows").innerHTML = `<tr><td colspan="2" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("techBrowse", techViewBrowse); return; }
   techState.total = total;
   const cnt = $("techViewCount"); if (cnt) cnt.textContent = total ? `${fmtNum(total)} technologies` : "";
   const guide = $("techViewGuide");
@@ -522,8 +542,8 @@ function coScopeParams() {
 async function loadCompanies() {
   showTableSkeleton("coRows", 7, coState.limit);
   const p = coScopeParams(); p.set("limit", coState.limit); p.set("offset", coState.offset);
-  let d; try { d = await (await fetch("/api/companies?" + p)).json(); }
-  catch { $("coRows").innerHTML = `<tr><td colspan="7" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
+  let d; try { d = await fjson("/api/companies?" + p); }
+  catch { $("coRows").innerHTML = `<tr><td colspan="7" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("companies", loadCompanies); return; }
   coState.total = d.total;
   $("coEmpty").style.display = d.items.length ? "none" : "block";
   $("coRows").innerHTML = d.items.map((c, i) => {
@@ -2056,8 +2076,8 @@ async function loadAdmin() {
   showTableSkeleton("admRows", 11, adm.limit);
   const p = admFilterParams(); p.set("limit", adm.limit); p.set("offset", adm.offset);
   let d;
-  try { d = await (await fetch("/api/admin/jobs?" + p)).json(); }
-  catch { $("admRows").innerHTML = `<tr><td colspan="11" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
+  try { d = await fjson("/api/admin/jobs?" + p); }
+  catch { $("admRows").innerHTML = `<tr><td colspan="11" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("admin", loadAdmin); return; }
   adm.total = d.total;
   $("admEmpty").style.display = d.items.length ? "none" : "block";
   $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i)).join("");

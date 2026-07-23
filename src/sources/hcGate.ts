@@ -47,8 +47,11 @@ export function setGateProfile(p: GateProfile): void {
   admit(); // a raised ceiling may free queued waiters immediately
 }
 export const gateProfile = (): GateProfile => profile;
-/** Pages fetched concurrently per wave by the scrapers (search pagination without a known total). */
-export const gateWave = (): number => cfg().wave;
+/** Pages fetched concurrently per wave by the scrapers (search pagination without a known total).
+ *  While the gate is cooling down or heavily backed off (requests flowing through the slow browser
+ *  lane), waves shrink to 2 — firing 4-6 pages at a struggling site just queues 25s browser stalls. */
+export const gateWave = (): number =>
+  (Date.now() < cooldownUntil || limit <= 2) ? Math.min(cfg().wave, 2) : cfg().wave;
 /** Inter-wave jitter range (ms) — the only sleep left in pagination; the gate does the real pacing. */
 export const gateWaveJitter = (): [number, number] => [cfg().jitterMin, cfg().jitterMax];
 /** Concurrency for full-JD detail scrapes (ingest + account checks). Env override wins. */
@@ -86,6 +89,43 @@ function releaseHttp(r: LaneResult): void { inflight--; onResult(r); admit(); }
 
 // ── browser lane: small fixed pool (the fallback) ──
 const browserLane = new Semaphore(BROWSER_MAX);
+// Browser page-load timeout. The old 45s meant every blocked/stuck deep page burned a dead 45s before
+// failing; a page that hasn't painted DOM in 25s is effectively blocked — failing fast + cooling down
+// beats waiting. Retried once (shorter) before giving up.
+const BROWSER_TIMEOUT_MS = Math.max(5000, Number(process.env.HC_BROWSER_TIMEOUT_MS ?? 25000));
+let browserTimeouts = 0; // CONSECUTIVE goto-timeouts across the lane — 2+ in a row reads as a block
+const isTimeout = (e: unknown) => /timeout/i.test(String((e as Error)?.message ?? e));
+
+/** Browser fallback with timeout resilience: respects the global cooldown, retries a timed-out page
+ *  once (shorter timeout, brief backoff), and converts REPEATED timeouts into one coordinated gate
+ *  cooldown instead of serially burning the full timeout on every remaining page. */
+async function browserFetch(url: string): Promise<string> {
+  await hcCooldownWait(); // a site that's stalling browser pages needs a pause, not more pages
+  return browserLane.run(async () => {
+    try {
+      const html = await fetchViaBrowser(url, BROWSER_TIMEOUT_MS);
+      browserTimeouts = 0;
+      return html;
+    } catch (e) {
+      if (!isTimeout(e)) throw e; // block/other → caller handles (partial-keep semantics unchanged)
+      await sleep(1500 + Math.random() * 1000); // brief backoff, then one fast retry
+      try {
+        const html = await fetchViaBrowser(url, Math.round(BROWSER_TIMEOUT_MS * 0.8));
+        browserTimeouts = 0;
+        return html;
+      } catch (e2) {
+        if (isTimeout(e2) && ++browserTimeouts >= 2) {
+          const cd = cooldownMs();
+          cooldownUntil = Math.max(cooldownUntil, Date.now() + cd);
+          browserTimeouts = 0;
+          console.warn(`[hcgate] repeated browser page timeouts → treating as a block, cooling down ${cd}ms`);
+          if (cd) setTimeout(admit, cd + 10);
+        }
+        throw e2;
+      }
+    }
+  });
+}
 
 /** Fetch a hiring.cafe URL's HTML: HTTP-first under the adaptive gate, falling back to the fingerprinted
  *  browser on a block/failure. Throws only if BOTH lanes fail (or the active single lane fails). */
@@ -103,7 +143,7 @@ export async function hcFetchHtml(url: string): Promise<string> {
       // fall through to the browser fallback
     }
   }
-  return browserLane.run(() => fetchViaBrowser(url));
+  return browserFetch(url);
 }
 
 /** Wait out any active global cooldown WITHOUT taking a slot — for caller-managed retry loops. */

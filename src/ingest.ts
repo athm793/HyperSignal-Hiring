@@ -130,21 +130,37 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
     const jobs = await adapter(scheduled ? { ...source, incremental: true } : source);
     fetched = jobs.length;
     const matchedNew: RawJob[] = [];
-    for (const job of jobs) {
-      if (!upsertJob(job)) continue; // dupe
-      fresh++;
-      // Give the matcher the same description text upsertJob just stored, so OTHER clients' keyword
-      // refinement can see the posting body (title-only phrase matching is too brittle).
-      if (job.description == null) job.description = rawDescription(JSON.stringify(job.raw ?? null));
-      let matchedAny = false;
-      for (const client of clients) {
-        if (!client.active) continue;
-        // Only the client whose search fetched this source may trust hiring.cafe's server-side
-        // filtering; every other client applies its own keyword/geo refinement (no cross-client leaks).
-        const m = evaluate(job, client, { serverFiltered: client.name === owner });
-        if (m && upsertMatch(m)) { matched++; touched.add(client.name); matchedAny = true; }
-      }
-      if (matchedAny) matchedNew.push(job);
+    // Process in CHUNKS: each chunk runs inside one transaction (one fsync instead of one per job —
+    // upsertJob does tech-tagging + FTS sync, so a 4k-job source used to autocommit 4k times), and we
+    // YIELD the event loop between chunks so queued HTTP requests (the dashboard) get served instead of
+    // starving behind a long synchronous burst — the "every page shows an infinite skeleton while a
+    // fetch runs" bug. node:sqlite is synchronous; this is the only way to share the single thread.
+    // 50 keeps commits ~50× rarer than per-job autocommit while yielding often enough that even
+    // 8 parallel source workers can't stack multi-second synchronous stretches between yields.
+    const CHUNK = 50;
+    for (let c = 0; c < jobs.length; c += CHUNK) {
+      const slice = jobs.slice(c, c + CHUNK);
+      db.exec("BEGIN");
+      try {
+        for (const job of slice) {
+          if (!upsertJob(job)) continue; // dupe
+          fresh++;
+          // Give the matcher the same description text upsertJob just stored, so OTHER clients' keyword
+          // refinement can see the posting body (title-only phrase matching is too brittle).
+          if (job.description == null) job.description = rawDescription(JSON.stringify(job.raw ?? null));
+          let matchedAny = false;
+          for (const client of clients) {
+            if (!client.active) continue;
+            // Only the client whose search fetched this source may trust hiring.cafe's server-side
+            // filtering; every other client applies its own keyword/geo refinement (no cross-client leaks).
+            const m = evaluate(job, client, { serverFiltered: client.name === owner });
+            if (m && upsertMatch(m)) { matched++; touched.add(client.name); matchedAny = true; }
+          }
+          if (matchedAny) matchedNew.push(job);
+        }
+        db.exec("COMMIT");
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+      if (c + CHUNK < jobs.length) await new Promise((r) => setImmediate(r)); // let the dashboard breathe
     }
     await enrichJobDescriptions(matchedNew); // full JDs for new matches → dashboard + webhook
     for (const name of touched) refreshCompanyRollup(name);
