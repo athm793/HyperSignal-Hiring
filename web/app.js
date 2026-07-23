@@ -505,12 +505,14 @@ function wireJobRows(root, onOpen) {
 }
 
 // ---- Job detail drawer: full description + rich facts + links (from a matched-row click) ----
+let jdReqSeq = 0; // bumps on every drawer open; async fetches check it so a late response can't paint a re-opened drawer
 function openJobDrawer(r) {
   if (!r) return;
+  const myReq = ++jdReqSeq;
   $("jdTitle").textContent = r.title || "Job";
   const facts = [];
   const sal = fmtSalary(r); if (!sal.includes("—")) facts.push(["Salary", sal]);
-  if (r.yoe != null) facts.push(["Experience", `${r.yoe}+ yrs`]);
+  if (r.yoe != null) facts.push(["Experience", `${esc(String(r.yoe))}+ yrs`]);
   if (r.employees != null) facts.push(["Company size", `${Number(r.employees).toLocaleString()} employees`]);
   if (r.seniority) facts.push(["Seniority", esc(r.seniority)]);
   if (r.industry) facts.push(["Industry", esc(r.industry)]);
@@ -533,7 +535,7 @@ function openJobDrawer(r) {
     <div class="jd-desc">${r.description ? esc(r.description) : '<span style="color:var(--faint)">No description captured for this posting.</span>'}</div>
     <div class="jd-links">
       <a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener">Open posting ↗</a>
-      <button class="btn ghost" id="jdStar">${Number(r.starred) ? "★ Starred" : "☆ Star"}</button>
+      <button class="btn ghost" id="jdStar">${Number(r.starred) ? icon('starFill') + " Starred" : icon('star') + " Star"}</button>
       <button class="btn ghost" id="jdHide">Not interested</button>
     </div>
     <div class="jd-dates">
@@ -542,6 +544,7 @@ function openJobDrawer(r) {
   $("jdBg").classList.add("open"); $("jobDrawer").classList.add("open");
   // Detected technologies (async — the n-gram detections stored per job, distinct from the posting's own tool tags)
   if (r.id) fetch(`/api/jobs/${encodeURIComponent(r.id)}/technologies`).then(x => x.json()).then((d) => {
+    if (myReq !== jdReqSeq) return; // a newer drawer opened (or this one closed) → don't paint stale tech
     const techs = d.technologies || []; if (!techs.length) return;
     const sec = $("jdTechSec"), box = $("jdTech"); if (!sec || !box) return; // drawer may have closed
     box.innerHTML = techs.slice(0, 60).map(t => `<span class="chip tech">${esc(String(t))}</span>`).join("");
@@ -550,7 +553,7 @@ function openJobDrawer(r) {
   // drawer star/hide actions
   $("jdStar").onclick = async () => {
     const on = !Number(r.starred); r.starred = on ? 1 : 0;
-    $("jdStar").textContent = on ? "★ Starred" : "☆ Star";
+    $("jdStar").innerHTML = on ? icon('starFill') + " Starred" : icon('star') + " Star";
     if (matchRowsById[r.id]) matchRowsById[r.id].starred = r.starred;
     const rowBtn = document.querySelector(`[data-star="${CSS.escape(r.id)}"]`);
     if (rowBtn) { rowBtn.classList.toggle("on", on); rowBtn.innerHTML = icon(on ? "starFill" : "star"); rowBtn.closest(".job-row")?.classList.toggle("is-starred", on); }
@@ -565,7 +568,7 @@ function openJobDrawer(r) {
     } catch { toast("Couldn't hide", true); }
   };
 }
-const closeJobDrawer = () => { $("jdBg").classList.remove("open"); $("jobDrawer").classList.remove("open"); };
+const closeJobDrawer = () => { jdReqSeq++; $("jdBg").classList.remove("open"); $("jobDrawer").classList.remove("open"); };
 $("jdCloseX").onclick = closeJobDrawer; $("jdBg").onclick = closeJobDrawer;
 
 // Starred-only quick filter (matches views).
