@@ -16,6 +16,9 @@ const ICONS = {
   file: SVG('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
   clock: SVG('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   check: SVG('<path d="M20 6 9 17l-5-5"/>'),
+  star: SVG('<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 18.9 6.1 21.5l1.2-6.5L2.5 9.4l6.6-.9z"/>'),
+  starFill: SVG('<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 18.9 6.1 21.5l1.2-6.5L2.5 9.4l6.6-.9z" fill="currentColor"/>'),
+  hide: SVG('<path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 10 8 10 8a18 18 0 0 1-2.16 3.19M6.6 6.6A18 18 0 0 0 2 12s3 8 10 8a9 9 0 0 0 5.4-1.6"/><path d="M3 3l18 18"/>'),
 };
 const icon = (n) => ICONS[n] || "";
 const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
@@ -214,6 +217,7 @@ function filterParams() {
   if ($("since").value) p.set("postedWithinDays", $("since").value);
   if (state.remoteSel.length === 1) p.set("remote", state.remoteSel[0] === "remote" ? "1" : "0"); // both/none = any
   if (state.seniSel.length) p.set("seniority", state.seniSel.join(","));
+  if (state.starredOnly) p.set("starred", "1");
   const tree = state.adv["m:" + state.kind];
   if (advHasConds(tree)) p.set("adv", JSON.stringify(tree));
   return p;
@@ -228,11 +232,16 @@ async function loadMatches() {
   matchRowsById = {};
   for (const r of data.items) matchRowsById[r.id] = r;
   $("empty").style.display = data.items.length ? "none" : "block";
+  const lastSeen = lastSeenTs();
   $("rows").innerHTML = data.items.map((r, i) => `
-    <tr class="job-row" data-jobid="${esc(r.id)}" style="--i:${i}">
+    <tr class="job-row${Number(r.starred) ? ' is-starred' : ''}" data-jobid="${esc(r.id)}" style="--i:${i}">
+      <td class="col-triage">
+        <button class="tri-btn tri-star${Number(r.starred) ? ' on' : ''}" data-star="${esc(r.id)}" title="${Number(r.starred) ? 'Unstar' : 'Star'}">${icon(Number(r.starred) ? 'starFill' : 'star')}</button>
+        <button class="tri-btn tri-hide" data-hide="${esc(r.id)}" title="Not interested (hide)">${icon('hide')}</button>
+      </td>
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
       <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
-      <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
+      <td class="role">${isNew(r.matchedAt, lastSeen) ? '<span class="chip new">NEW</span> ' : ''}<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
       ${jdCell(r.description)}
       <td class="col-salary" style="white-space:nowrap">${fmtSalary(r)}</td>
       <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
@@ -244,8 +253,70 @@ async function loadMatches() {
     </tr>`).join("");
   wireJdCells($("rows"));
   wireJobRows($("rows"), (id) => openJobDrawer(matchRowsById[id]));
+  wireTriage($("rows"));
   renderPager();
   refreshOldSummary();
+  markSeen(); // this scope has now been viewed → its unseen count clears
+}
+
+// ---- Triage: star / hide / NEW ----
+// "Seen" watermark per scope (client or kind): matches found after it are NEW; viewing a scope clears it.
+const seenKey = () => "se_seen:" + (state.client || ("k:" + state.kind));
+const lastSeenTs = () => localStorage.getItem(seenKey()) || "";
+function markSeen() { localStorage.setItem(seenKey(), new Date().toISOString().replace("T", " ").slice(0, 19)); refreshUnseenBadges(); }
+const isNew = (matchedAt, since) => !!matchedAt && !!since && String(matchedAt) > String(since);
+
+function wireTriage(root) {
+  if (!root) return;
+  root.querySelectorAll("[data-star]").forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
+    const id = btn.getAttribute("data-star"); const on = !btn.classList.contains("on");
+    btn.classList.toggle("on", on); btn.innerHTML = icon(on ? "starFill" : "star");
+    btn.closest(".job-row")?.classList.toggle("is-starred", on);
+    if (matchRowsById[id]) matchRowsById[id].starred = on ? 1 : 0;
+    try { await fetch(`/api/jobs/${encodeURIComponent(id)}/star`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ starred: on }) }); }
+    catch { toast("Couldn't save star", true); }
+  });
+  root.querySelectorAll("[data-hide]").forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
+    const id = btn.getAttribute("data-hide"); const tr = btn.closest(".job-row");
+    const sc = filterParams(); // same client/kind scope as the current view
+    const qs = new URLSearchParams(); if (sc.get("client")) qs.set("client", sc.get("client")); else qs.set("kind", state.kind);
+    try {
+      await fetch(`/api/jobs/${encodeURIComponent(id)}/hide?` + qs, { method: "POST" });
+      if (tr) tr.style.display = "none";
+      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(id)}/unhide?` + qs, { method: "POST" }); loadMatches(); });
+    } catch { toast("Couldn't hide", true); }
+  });
+}
+// Toast with an Undo action.
+function toastUndo(msg, onUndo) {
+  let c = $("toasts"); if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; document.body.appendChild(c); }
+  const t = document.createElement("div"); t.className = "toast";
+  t.innerHTML = `<span class="ti">${icon("check")}</span><span>${esc(msg)}</span> <button class="toast-undo">Undo</button>`;
+  c.appendChild(t); requestAnimationFrame(() => t.classList.add("in"));
+  const kill = () => { t.classList.remove("in"); setTimeout(() => t.remove(), 300); };
+  t.querySelector(".toast-undo").onclick = () => { onUndo(); kill(); };
+  setTimeout(kill, 6000);
+}
+// Sidebar NEW badges: per-kind unseen counts (matches found after each kind's seen watermark).
+async function refreshUnseenBadges() {
+  const badge = (view, n) => {
+    const btn = document.querySelector(`.side-item[data-view="${view}"]`); if (!btn) return;
+    let b = btn.querySelector(".side-badge");
+    if (!n) { if (b) b.remove(); return; }
+    if (!b) { b = document.createElement("span"); b.className = "side-badge"; btn.appendChild(b); }
+    b.textContent = n > 99 ? "99+" : n;
+  };
+  try {
+    const sSince = localStorage.getItem("se_seen:k:search") || "";
+    const wSince = localStorage.getItem("se_seen:k:watchlist") || "";
+    const [s, w] = await Promise.all([
+      sSince ? (await fetch("/api/matches/unseen?since=" + encodeURIComponent(sSince))).json() : { search: 0 },
+      wSince ? (await fetch("/api/matches/unseen?since=" + encodeURIComponent(wSince))).json() : { watchlist: 0 },
+    ]);
+    badge("clients", s.search || 0); badge("accounts", w.watchlist || 0);
+  } catch { /* leave badges as-is */ }
 }
 
 // Short salary band from the stored comp facets: "$110–150k", "$120k+", "€90k". — when absent.
@@ -297,14 +368,41 @@ function openJobDrawer(r) {
     <div class="jd-desc">${r.description ? esc(r.description) : '<span style="color:var(--faint)">No description captured for this posting.</span>'}</div>
     <div class="jd-links">
       <a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener">Open posting ↗</a>
+      <button class="btn ghost" id="jdStar">${Number(r.starred) ? "★ Starred" : "☆ Star"}</button>
+      <button class="btn ghost" id="jdHide">Not interested</button>
     </div>
     <div class="jd-dates">
       ${r.postedAt ? `Posted ${fmtAgo(r.postedAt)}` : ""}${r.matchedAt ? ` · Found ${fmtAgo(r.matchedAt)}` : ""}${r.lastSeenAt ? ` · Last seen ${fmtAgo(r.lastSeenAt)}` : ""}
     </div>`;
   $("jdBg").classList.add("open"); $("jobDrawer").classList.add("open");
+  // drawer star/hide actions
+  $("jdStar").onclick = async () => {
+    const on = !Number(r.starred); r.starred = on ? 1 : 0;
+    $("jdStar").textContent = on ? "★ Starred" : "☆ Star";
+    if (matchRowsById[r.id]) matchRowsById[r.id].starred = r.starred;
+    const rowBtn = document.querySelector(`[data-star="${CSS.escape(r.id)}"]`);
+    if (rowBtn) { rowBtn.classList.toggle("on", on); rowBtn.innerHTML = icon(on ? "starFill" : "star"); rowBtn.closest(".job-row")?.classList.toggle("is-starred", on); }
+    try { await fetch(`/api/jobs/${encodeURIComponent(r.id)}/star`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ starred: on }) }); } catch { toast("Couldn't save star", true); }
+  };
+  $("jdHide").onclick = async () => {
+    const qs = new URLSearchParams(); if (state.client) qs.set("client", state.client); else qs.set("kind", state.kind);
+    try {
+      await fetch(`/api/jobs/${encodeURIComponent(r.id)}/hide?` + qs, { method: "POST" });
+      closeJobDrawer(); loadMatches();
+      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }); loadMatches(); });
+    } catch { toast("Couldn't hide", true); }
+  };
 }
 const closeJobDrawer = () => { $("jdBg").classList.remove("open"); $("jobDrawer").classList.remove("open"); };
 $("jdCloseX").onclick = closeJobDrawer; $("jdBg").onclick = closeJobDrawer;
+
+// Starred-only quick filter (matches views).
+$("starFilter").onclick = () => {
+  state.starredOnly = !state.starredOnly;
+  $("starFilter").classList.toggle("active", state.starredOnly);
+  $("starFilter").setAttribute("aria-pressed", state.starredOnly ? "true" : "false");
+  resetAndLoad();
+};
 
 // ---- Job-description column: an always-visible clamped preview that expands inline. ----
 // One shared cell renderer + post-render wiring, used by BOTH the matched-postings and jobs-database
@@ -781,6 +879,7 @@ function connectActivity() {
       if (state.client === "" || a.client === state.client) loadMatches();
       if (a.client === state.client) refreshFetchStatus();
     }
+    refreshUnseenBadges(); // a completed fetch may have added unseen matches → update the sidebar NEW badges
   });
 }
 // Dock open/close (app.js runs at end of body, so the elements exist)
@@ -1805,6 +1904,7 @@ function evalCond(c, hit, cs) {
   if (boot) { boot.classList.add("hidden"); setTimeout(() => { boot.style.display = "none"; }, 400); }
   showView(localStorage.getItem("se_view") || "clients"); // restore last tab; loads its config + stats + matches
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
+  refreshUnseenBadges(); // sidebar NEW badges from the last-seen watermarks
   // Config refreshes on EVERY view (the Matched-by dropdown + builder monitor options stay current);
   // loadStats writes into the monitor views' DOM, so it only runs where those elements are visible.
   setInterval(() => { loadConfig(); if (state.view === "clients" || state.view === "accounts") loadStats(); }, 60000);

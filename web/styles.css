@@ -237,6 +237,21 @@
   .fd-label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
   @media (max-width: 1080px) { .fetch-dock { top: auto; bottom: 14px; right: 14px; } .fd-panel { bottom: calc(100% + 8px); top: auto; } }
 
+  /* Triage: star / hide / NEW */
+  .col-triage { width: 52px; white-space: nowrap; }
+  .tri-btn { border: none; background: none; cursor: pointer; padding: 3px; border-radius: 6px; color: var(--faint);
+    display: inline-flex; opacity: 0; transition: opacity .12s ease, color .12s ease, background .12s ease; }
+  .tri-btn .ic { width: 15px; height: 15px; }
+  .job-row:hover .tri-btn { opacity: 1; }
+  .tri-btn:hover { background: var(--line2); color: var(--ink); }
+  .tri-star.on { opacity: 1; color: #f5a623; }
+  .tri-hide:hover { color: #b91c1c; }
+  .chip.new { background: var(--accent); color: #fff; font-weight: 700; font-size: 9.5px; letter-spacing: .03em; padding: 1px 6px; }
+  .side-badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 5px; margin-left: auto;
+    border-radius: 999px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 700; }
+  .pill.active { background: var(--accent-soft); border-color: #c7d2fe; color: var(--accent); font-weight: 600; }
+  .toast-undo { border: none; background: none; color: var(--accent); font-weight: 700; cursor: pointer; font-size: 12.5px; padding: 0 2px; }
+
   /* Job detail drawer */
   .job-row { cursor: pointer; }
   .job-row:hover { background: var(--line2); }

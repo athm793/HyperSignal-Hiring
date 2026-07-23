@@ -2,11 +2,11 @@ import express from "express";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs,
-  dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbSweepClosed, dbStatusCounts,
+  dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbHideJob, dbUnhideJob, dbSweepClosed, dbStatusCounts,
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbCheckpoint, dbSetStar, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -133,10 +133,40 @@ export function startServer(port: number): void {
         status: q.status === "open" || q.status === "closed" ? q.status : undefined,
         q: q.q ? String(q.q) : undefined,
         seniority: parseList(q.seniority),
+        starred: q.starred === "1" ? true : undefined,
         query: parseAdv(q.adv),
       };
       res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
+  });
+
+  // Triage: star / unstar a job (per-job flag; starred jobs sort first everywhere).
+  app.post("/api/jobs/:id/star", (req, res) => {
+    const starred = req.body?.starred !== false; // default true
+    const r = dbSetStar(req.params.id, starred);
+    if (r === null) return res.status(404).json({ error: "not found" });
+    res.json({ ok: true, starred: r });
+  });
+
+  // Triage: hide / unhide one job's matches in scope (reversible; per-row "not interested" + undo).
+  app.post("/api/jobs/:id/hide", (req, res) => {
+    const scope = scopeOf(req.query as Record<string, unknown>);
+    res.json({ ok: true, hidden: dbHideJob(req.params.id, scope) });
+  });
+  app.post("/api/jobs/:id/unhide", (req, res) => {
+    const scope = scopeOf(req.query as Record<string, unknown>);
+    res.json({ ok: true, restored: dbUnhideJob(req.params.id, scope) });
+  });
+
+  // Unseen counts per kind: matches found after ?since=<iso> (drives the sidebar NEW badges).
+  app.get("/api/matches/unseen", (req, res) => {
+    const since = req.query.since ? String(req.query.since) : null;
+    if (!since) return res.json({ search: 0, watchlist: 0 });
+    const count = (kind: "search" | "watchlist") => {
+      const names = namesOfKind(kind);
+      return countMatches({ clients: names, newSince: since });
+    };
+    res.json({ search: count("search"), watchlist: count("watchlist") });
   });
 
   app.get("/api/stats", (req, res) => {

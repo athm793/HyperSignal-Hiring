@@ -136,6 +136,7 @@
       <div class="ms-panel" id="msSeniorityPanel"></div>
     </div>
     <input type="search" id="q" placeholder="Search role or company…" />
+    <button class="pill" id="starFilter" title="Show starred jobs only" aria-pressed="false">★ Starred</button>
     <button class="pill adv-btn" id="advBtn" data-scope="matches" title="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="advBadge" hidden>0</span></button>
   </div>
 
@@ -154,9 +155,9 @@
       <div class="tbl-scroll" id="tblScroll">
         <table>
           <thead><tr>
-            <th class="col-client">Client</th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Salary</th><th>Location</th><th>State</th><th>Status</th><th>Posted</th><th>Found</th><th>Why</th>
+            <th class="col-triage"></th><th class="col-client">Client</th><th>Company</th><th>Role</th><th class="jd-h">Job description</th><th>Salary</th><th>Location</th><th>State</th><th>Status</th><th>Posted</th><th>Found</th><th>Why</th>
           </tr></thead>
-          <tbody id="rows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
+          <tbody id="rows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
         </table>
         <div class="empty" id="empty" style="display:none">No matches for these filters.</div>
       </div>

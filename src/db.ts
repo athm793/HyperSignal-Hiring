@@ -160,6 +160,8 @@ db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('
     try { for (const r of rows) upd.run(rawDescription(r.raw), r.id); db.exec("COMMIT"); } // rawDescription is hoisted
     catch (e) { db.exec("ROLLBACK"); throw e; }
   }
+  // Triage: star a job (a per-job flag, so it's starred in every view). Additive.
+  if (!has("starred")) db.exec("ALTER TABLE raw_jobs ADD COLUMN starred INTEGER DEFAULT 0");
 }
 
 // ---- Client config store (UI-editable; YAML seeds it once) ----
@@ -357,6 +359,17 @@ export function dbCountHidden(scope?: MatchScope): number {
   const sc = scopeClause(scope, "client");
   return (db.prepare(`SELECT COUNT(*) c FROM matches WHERE dismissed = 1${sc.sql}`).get(...sc.params) as { c: number }).c;
 }
+/** Hide (reversibly) one job's matches — triage "not interested". Scoped so hiding on a client's tab
+ *  only hides it there; the existing Restore brings it back. Returns rows hidden. */
+export function dbHideJob(jobId: string, scope?: MatchScope): number {
+  const sc = scopeClause(scope, "client");
+  return Number(db.prepare(`UPDATE matches SET dismissed = 1 WHERE dismissed = 0 AND job_id = ?${sc.sql}`).run(jobId, ...sc.params).changes);
+}
+/** Un-hide one job's matches in scope (per-row undo). Returns rows restored. */
+export function dbUnhideJob(jobId: string, scope?: MatchScope): number {
+  const sc = scopeClause(scope, "client");
+  return Number(db.prepare(`UPDATE matches SET dismissed = 0 WHERE dismissed = 1 AND job_id = ?${sc.sql}`).run(jobId, ...sc.params).changes);
+}
 /** Un-hide every hidden match in scope. Returns how many were restored. */
 export function dbRestoreHidden(scope?: MatchScope): number {
   const sc = scopeClause(scope, "client");
@@ -462,6 +475,14 @@ export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; sl
 const jobKnownStmt = db.prepare("SELECT 1 FROM raw_jobs WHERE id = ?");
 export function dbJobKnown(id: string): boolean {
   return jobKnownStmt.get(id) !== undefined;
+}
+
+// ---- Triage: star a job (per-job flag) ----
+const setStar = db.prepare("UPDATE raw_jobs SET starred = ? WHERE id = ?");
+/** Set/clear a job's star. Returns the new state, or null if the job doesn't exist. */
+export function dbSetStar(id: string, starred: boolean): boolean | null {
+  const res = setStar.run(starred ? 1 : 0, id);
+  return Number(res.changes) > 0 ? starred : null;
 }
 
 // Re-sight description upgrade: a stored row with NO description learns one from a later sighting
@@ -631,6 +652,7 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
   source: { expr: "j.source", type: "enum" }, seniority: { expr: "json_extract(j.raw,'$.seniority')", type: "enum" },
   industry: { expr: "json_extract(j.raw,'$.industry')", type: "text" },
   remote: { expr: "j.remote", type: "bool" }, posted: { expr: "j.posted_at", type: "date" },
+  starred: { expr: "j.starred", type: "bool" }, // triage: starred jobs
   // numeric facets (comp band, years of experience, company headcount)
   salaryMin: { expr: "json_extract(j.raw,'$.comp_min')", type: "number" },
   salaryMax: { expr: "json_extract(j.raw,'$.comp_max')", type: "number" },
@@ -746,6 +768,8 @@ export interface MatchFilter {
   hideOlderThanDays?: number; // retention "hide" mode: drop jobs older than this (posted_at, else seen_at)
   status?: "open" | "closed"; // filter by job lifecycle
   seniority?: string[];       // quick filter: job seniority level(s) (raw.seniority)
+  starred?: boolean;          // quick filter: starred jobs only
+  newSince?: string;          // count/filter matches found after this ISO timestamp (unseen)
   query?: QueryGroup;         // advanced visual filter tree (compiled to SQL via compileQueryTree)
   grouped?: boolean;          // collapse to one row per job, aggregating clients (the "All" view)
 }
@@ -774,6 +798,8 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   if (opts.status) { where.push("j.status = ?"); params.push(opts.status); }
   if (opts.q) { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
   if (opts.seniority?.length) { where.push("json_extract(j.raw,'$.seniority') IN (" + opts.seniority.map(() => "?").join(",") + ")"); for (const s of opts.seniority) params.push(s); }
+  if (opts.starred) where.push("j.starred = 1"); // quick "Starred only" filter
+  if (opts.newSince) { where.push("m.created_at > ?"); params.push(opts.newSince); } // matches found after the given time (unseen)
   const adv = compileQueryTree(opts.query);
   if (adv) { where.push(adv.sql); for (const p of adv.params) params.push(p); }
   return { clause: where.length ? "WHERE " + where.join(" AND ") : "", params };
@@ -831,7 +857,7 @@ const FACET_COLS =
   `json_extract(j.raw,'$.comp_min') AS compMin, json_extract(j.raw,'$.comp_max') AS compMax,
    json_extract(j.raw,'$.currency') AS currency, json_extract(j.raw,'$.yoe') AS yoe,
    json_extract(j.raw,'$.employees') AS employees, json_extract(j.raw,'$.industry') AS industry,
-   json_extract(j.raw,'$.seniority') AS seniority, json_extract(j.raw,'$.tools') AS toolsJson`;
+   json_extract(j.raw,'$.seniority') AS seniority, json_extract(j.raw,'$.tools') AS toolsJson, j.starred AS starred`;
 
 /** Dashboard query: recent matches joined to job data, filterable + paginated. In grouped mode
  *  (the "All" view) it collapses to ONE row per job and returns `clients` = a comma-joined list of
@@ -848,7 +874,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
     GROUP BY j.id
-    ORDER BY MAX(m.created_at) DESC
+    ORDER BY j.starred DESC, MAX(m.created_at) DESC
     LIMIT ${limit} OFFSET ${offset}`
     : `
     SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
@@ -856,7 +882,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
            j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     ${clause}
-    ORDER BY m.created_at DESC
+    ORDER BY j.starred DESC, m.created_at DESC
     LIMIT ${limit} OFFSET ${offset}`;
   return db.prepare(sql).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
 }
