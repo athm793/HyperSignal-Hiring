@@ -6,7 +6,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
+  dbCheckpoint, DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
@@ -14,6 +14,7 @@ import { subscribeFetch, activeFetches, isFetching, fetchStarted, fetchProgress,
 import { stopSchedules } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
+import { normalizeOrgDomain } from "./normalize.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
 
@@ -61,6 +62,7 @@ export async function gracefulShutdown(reason: string): Promise<void> {
   try { stopSchedules(); } catch { /* best-effort */ }                                              // stop crons
   try { _srv?.close(); } catch { /* best-effort */ }                                                // stop accepting new connections
   try { await closeBrowsers(); } catch (e) { console.error("[shutdown] browsers:", (e as Error).message); } // close Playwright (the one that leaks processes)
+  try { dbCheckpoint(); } catch { /* best-effort */ }                                               // fold the WAL back into the main DB file
   console.log("[shutdown] state saved, background processes closed. Bye.");
   process.exit(0);
 }
@@ -84,41 +86,54 @@ export function startServer(port: number): void {
   const scopeOf = (q: Record<string, unknown>) =>
     q.client ? { client: String(q.client) } : { clients: namesOfKind(q.kind) };
 
-  // Parse the advanced visual-filter tree from the `adv` query param (URL-encoded JSON). Size-capped;
-  // bad JSON → undefined. compileQueryTree also validates fields/ops + caps depth and throws → 400 below.
+  // Parse the advanced visual-filter tree from the `adv` param (URL-encoded JSON string). STRICT:
+  // an adv that is present but oversized / unparseable / mis-shaped THROWS (→ the endpoint's 400)
+  // instead of being silently dropped — a dropped tree would make list endpoints show, and bulk
+  // endpoints DELETE, a broader set than the user asked for. compileQueryTree further validates
+  // fields/ops + caps depth and also throws → 400.
   const parseAdv = (raw: unknown): QueryGroup | undefined => {
-    if (typeof raw !== "string" || !raw || raw.length > 8000) return undefined;
-    try { const o = JSON.parse(raw); return o && Array.isArray(o.children) ? o as QueryGroup : undefined; } catch { return undefined; }
+    if (raw == null || raw === "") return undefined;
+    if (typeof raw !== "string") throw new Error("adv must be a JSON string");
+    if (raw.length > 8000) throw new Error("adv filter too large");
+    let o: unknown;
+    try { o = JSON.parse(raw); } catch { throw new Error("adv is not valid JSON"); }
+    if (!o || typeof o !== "object" || !Array.isArray((o as QueryGroup).children)) throw new Error("adv is not a filter tree");
+    return o as QueryGroup;
   };
   const parseList = (raw: unknown): string[] | undefined => {
     if (raw == null || raw === "") return undefined;
     const a = String(raw).split(",").map((s) => s.trim()).filter(Boolean);
     return a.length ? a : undefined;
   };
+  // NaN-safe number param: "abc" → the default, never a literal `LIMIT NaN` SQL error.
+  const numParam = (raw: unknown, def: number, min: number, max: number): number => {
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : def;
+  };
 
   app.get("/api/matches", (req, res) => {
     const q = req.query;
-    const limit = q.limit ? Math.min(Number(q.limit), 200) : 25;
-    const offset = q.offset ? Math.max(Number(q.offset), 0) : 0;
+    const limit = numParam(q.limit, 25, 1, 200);
+    const offset = numParam(q.offset, 0, 0, Number.MAX_SAFE_INTEGER);
     const settings = dbGetSettings();
-    const filter: MatchFilter = {
-      client: q.client ? String(q.client) : undefined,
-      clients: q.client ? undefined : namesOfKind(q.kind), // scope "All" to the active tab's kind
-      grouped: !q.client, // "All" view → one row per job with aggregated client tags
-
-      source: q.source ? String(q.source) : undefined,
-      state: q.state ? String(q.state) : undefined,
-      remote: q.remote === "1" ? true : q.remote === "0" ? false : undefined,
-      sinceHours: q.sinceHours ? Number(q.sinceHours) : undefined,
-      postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
-      // retention "hide" mode quietly drops jobs older than the cutoff from the dashboard
-      hideOlderThanDays: settings.retentionMode === "hide" ? settings.retentionDays : undefined,
-      status: q.status === "open" || q.status === "closed" ? q.status : undefined,
-      q: q.q ? String(q.q) : undefined,
-      seniority: parseList(q.seniority),
-      query: parseAdv(q.adv),
-    };
     try {
+      const filter: MatchFilter = {
+        client: q.client ? String(q.client) : undefined,
+        clients: q.client ? undefined : namesOfKind(q.kind), // scope "All" to the active tab's kind
+        grouped: !q.client, // "All" view → one row per job with aggregated client tags
+
+        source: q.source ? String(q.source) : undefined,
+        state: q.state ? String(q.state) : undefined,
+        remote: q.remote === "1" ? true : q.remote === "0" ? false : undefined,
+        sinceHours: q.sinceHours ? Number(q.sinceHours) : undefined,
+        postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
+        // retention "hide" mode quietly drops jobs older than the cutoff from the dashboard
+        hideOlderThanDays: settings.retentionMode === "hide" ? settings.retentionDays : undefined,
+        status: q.status === "open" || q.status === "closed" ? q.status : undefined,
+        q: q.q ? String(q.q) : undefined,
+        seniority: parseList(q.seniority),
+        query: parseAdv(q.adv),
+      };
       res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
   });
@@ -139,7 +154,7 @@ export function startServer(port: number): void {
     const bySource = db.prepare(
       `SELECT substr(j.source,1,instr(j.source||':',':')-1) src, COUNT(*) c
        FROM matches m JOIN raw_jobs j ON j.id=m.job_id ${mWhere} GROUP BY src ORDER BY c DESC`).all(...cp);
-    const byClient = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client ORDER BY c DESC").all();
+    // (byClient was dropped: the dashboard never read it, and it was the one stat not scoped to the tab.)
     // Every state present in scope (drives the State filter dropdown) — NOT a top-N, or states past
     // the cap would be unselectable. State cardinality is tiny (~50), so an unbounded GROUP BY is fine.
     const byState = db.prepare(
@@ -162,7 +177,7 @@ export function startServer(port: number): void {
       `SELECT COUNT(DISTINCT LOWER(j.company)) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
        ${mWhere} AND j.company IS NOT NULL AND j.company <> ''`).get(...cp) as any).c;
     const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
-    res.json({ client, totalFound, totalMatches, bySource, byClient, byState, topCompanies, companiesHiring, statusCounts });
+    res.json({ client, totalFound, totalMatches, bySource, byState, topCompanies, companiesHiring, statusCounts });
   });
 
   // Configured clients + setup summary + live match counts (drives the view tabs).
@@ -296,35 +311,55 @@ export function startServer(port: number): void {
   });
 
   // ---- Admin: manage the jobs DB directly (filter / view / edit / delete / bulk) ----
-  const adminFilter = (q: Record<string, unknown>): AdminJobFilter => ({
-    q: q.q ? String(q.q) : undefined,
-    source: q.source ? String(q.source) : undefined,
-    status: q.status === "open" || q.status === "closed" ? q.status : undefined,
-    state: q.state ? String(q.state) : undefined,
-    remote: q.remote === "1" || q.remote === true ? true : q.remote === "0" || q.remote === false ? false : undefined,
-    postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
-    hasMatches: q.hasMatches === "yes" || q.hasMatches === "no" ? q.hasMatches : undefined,
-    seniority: parseList(q.seniority),
-    monitor: parseList(q.monitor),                        // filter by the search/watchlist that produced the jobs
-    hasDescription: q.hasDescription === "yes" || q.hasDescription === "no" ? q.hasDescription : undefined,
-    query: parseAdv(q.adv),
-  });
+  const ADMIN_FILTER_KEYS = new Set(["q", "source", "status", "state", "remote", "postedWithinDays", "hasMatches", "seniority", "monitor", "hasDescription", "adv"]);
+  // strict=true (the bulk-delete / bulk-status / export bodies): an unknown key THROWS instead of
+  // being ignored. A silently-ignored key here is catastrophic fail-open — a caller that spells a
+  // filter wrong would bulk-delete a far broader set than intended (up to the whole table).
+  const adminFilter = (q: Record<string, unknown>, strict = false): AdminJobFilter => {
+    if (strict) {
+      for (const k of Object.keys(q)) if (!ADMIN_FILTER_KEYS.has(k)) throw new Error(`unknown filter key "${k}"`);
+    }
+    return {
+      q: q.q ? String(q.q) : undefined,
+      source: q.source ? String(q.source) : undefined,
+      status: q.status === "open" || q.status === "closed" ? q.status : undefined,
+      state: q.state ? String(q.state) : undefined,
+      remote: q.remote === "1" || q.remote === true ? true : q.remote === "0" || q.remote === false ? false : undefined,
+      postedWithinDays: q.postedWithinDays ? Number(q.postedWithinDays) : undefined,
+      hasMatches: q.hasMatches === "yes" || q.hasMatches === "no" ? q.hasMatches : undefined,
+      seniority: parseList(q.seniority),
+      monitor: parseList(q.monitor),                        // filter by the search/watchlist that produced the jobs
+      hasDescription: q.hasDescription === "yes" || q.hasDescription === "no" ? q.hasDescription : undefined,
+      query: parseAdv(q.adv),
+    };
+  };
+  // True when a parsed filter narrows nothing — a destructive bulk op with one of these must carry
+  // an explicit { all: true } acknowledgment, so a filter that failed to round-trip can never be
+  // mistaken for "everything".
+  const filterIsEmpty = (f: AdminJobFilter): boolean =>
+    Object.values(f).every((v) => v === undefined) || (!f.q && !f.source && !f.status && !f.state && f.remote === undefined
+      && !f.postedWithinDays && !f.hasMatches && !f.seniority?.length && !f.monitor?.length && !f.hasDescription
+      && !(f.query && Array.isArray(f.query.children) && f.query.children.length));
   app.get("/api/admin/jobs", (req, res) => {
-    const f = adminFilter(req.query as Record<string, unknown>);
-    const limit = req.query.limit ? Math.min(Number(req.query.limit), 200) : 50;
-    const offset = req.query.offset ? Math.max(Number(req.query.offset), 0) : 0;
+    const limit = numParam(req.query.limit, 50, 1, 200);
+    const offset = numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
     try {
+      const f = adminFilter(req.query as Record<string, unknown>);
       res.json({ total: dbAdminJobsCount(f), limit, offset, items: dbAdminJobs({ ...f, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
   });
   // CSV export of ALL jobs matching the current filters (full set, not just the page). Registered
   // before the :id route so "/export" isn't captured as an id.
   app.get("/api/admin/jobs/export", (req, res) => {
-    const rows = dbAdminJobsForExport(adminFilter(req.query as Record<string, unknown>));
+    let rows: ReturnType<typeof dbAdminJobsForExport>;
+    try { rows = dbAdminJobsForExport(adminFilter(req.query as Record<string, unknown>)); }
+    catch (e) { return res.status(400).json({ error: (e as Error).message }); } // bad filter → 400, not 500
     const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "posted_at", "first_seen_at", "url", "description"];
     const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => {
-      let description = ""; try { const raw = r.raw ? JSON.parse(String(r.raw)) : {}; description = (raw?.description as string) || ""; } catch { /* non-JSON */ }
+      // The stored description column (scraped JD, or composed from hiring.cafe's structured fields)
+      // — the same text the dashboard shows. raw.description alone is blank for keyword-search jobs.
+      const description = (r.description as string) ?? "";
       const rec: Record<string, unknown> = {
         company: r.company, title: r.title, location: r.location, state: r.state, remote: r.remote ? "yes" : "no",
         status: r.status, source: r.source, domain: r.domain, matches: r.matchCount, clients: r.clients,
@@ -351,21 +386,34 @@ export function startServer(port: number): void {
   app.delete("/api/admin/jobs/:id", (req, res) => {
     res.json({ ok: dbDeleteJob(req.params.id) });
   });
-  // Bulk delete: body { ids:[...] } OR { filter:{ q,source,status,... } } (same filter shape as the list).
+  // Parse a destructive bulk body STRICTLY. Unknown filter keys, a bad adv tree, or an
+  // effectively-empty filter without an explicit { all: true } all → 400. Never fail open: a filter
+  // that doesn't round-trip must not silently widen into "everything".
+  const parseBulkTarget = (body: Record<string, unknown> | undefined): { ids?: string[]; filter?: AdminJobFilter } => {
+    const ids = Array.isArray(body?.ids) ? (body!.ids as unknown[]).map(String) : undefined;
+    if (ids) return { ids };
+    if (!body?.filter || typeof body.filter !== "object") throw new Error("provide ids or filter");
+    const filter = adminFilter(body.filter as Record<string, unknown>, true); // strict: unknown keys throw
+    if (filterIsEmpty(filter) && body.all !== true) {
+      throw new Error("filter matches every record — pass { all: true } to confirm acting on the whole database");
+    }
+    return { filter };
+  };
+  // Bulk delete: body { ids:[...] } OR { filter:{ q,source,status,... }, all?: true } (same filter shape as the list).
   app.post("/api/admin/jobs/bulk-delete", (req, res) => {
-    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : undefined;
-    const filter = req.body?.filter ? adminFilter(req.body.filter) : undefined;
-    if (!ids && !filter) return res.status(400).json({ error: "provide ids or filter" });
-    res.json({ ok: true, removed: dbBulkDeleteJobs({ ids, filter }) });
+    try {
+      const target = parseBulkTarget(req.body);
+      res.json({ ok: true, removed: dbBulkDeleteJobs(target) });
+    } catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
-  // Bulk set open/closed: body { status, ids:[...] | filter:{...} }.
+  // Bulk set open/closed: body { status, ids:[...] | filter:{...}, all?: true }.
   app.post("/api/admin/jobs/bulk-status", (req, res) => {
     const status = req.body?.status === "closed" ? "closed" : req.body?.status === "open" ? "open" : null;
     if (!status) return res.status(400).json({ error: "status must be 'open' or 'closed'" });
-    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : undefined;
-    const filter = req.body?.filter ? adminFilter(req.body.filter) : undefined;
-    if (!ids && !filter) return res.status(400).json({ error: "provide ids or filter" });
-    res.json({ ok: true, changed: dbBulkSetStatus(status, { ids, filter }) });
+    try {
+      const target = parseBulkTarget(req.body);
+      res.json({ ok: true, changed: dbBulkSetStatus(status, target) });
+    } catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
 
   // Full editable config for one client (stored form, pre env-interpolation).
@@ -468,15 +516,18 @@ export function startServer(port: number): void {
   const acRuns = new Map<string, AcRun>();
 
   function startAccountRun(id: string, name: string, domains: string[], search: SearchSpec, maxPages: number, scrapeDescriptions = false, resume = false) {
+    // Count what will actually run: runAccountCheck dedups/normalizes internally, so a list with
+    // duplicates or junk rows would otherwise leave the progress bar stuck below 100% forever.
+    const uniqueTotal = new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean)).size;
     const params = { mode: "domain", domains, search, maxPages, scrapeDescriptions };
-    if (resume) dbFinishAccountSearch(id, "running"); else dbCreateAccountSearch(id, name, params, domains.length); // resume reuses the existing row (keeps its hits)
+    if (resume) dbFinishAccountSearch(id, "running"); else dbCreateAccountSearch(id, name, params, uniqueTotal); // resume reuses the existing row (keeps its hits)
     const run: AcRun = { control: { stopped: false }, hits: [], listeners: new Set() };
     acRuns.set(id, run);
     const acKey = accountKey(id);
     let lastP: AccountProgress | undefined;
     // Also publish to the shared fetch feed so this check shows in the top-right "active fetches" dock
     // (alongside Client/Account Monitoring fetches). Its prominent progress stays in the detail view.
-    fetchStarted(acKey, { client: name, kind: "account-check", total: domains.length });
+    fetchStarted(acKey, { client: name, kind: "account-check", total: uniqueTotal });
     const acTotals = () => ({ fetched: lastP?.totalHits ?? run.hits.length, fresh: lastP?.totalHits ?? run.hits.length, matched: lastP?.found ?? 0 });
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
     (async () => {

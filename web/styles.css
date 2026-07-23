@@ -234,7 +234,23 @@
   .fd-kind.k-search { background: #eef2ff; color: #4338ca; }
   .fd-kind.k-watchlist { background: #ecfdf5; color: #047857; }
   .fd-kind.k-account-check { background: #fff7ed; color: #c2410c; }
+  .fd-label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
   @media (max-width: 1080px) { .fetch-dock { top: auto; bottom: 14px; right: 14px; } .fd-panel { bottom: calc(100% + 8px); top: auto; } }
+
+  /* On-design confirm / alert dialog (replaces native confirm()/alert()) */
+  .cfm-bg { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 20px;
+    background: rgba(16,24,40,.38); opacity: 0; transition: opacity .16s ease; }
+  .cfm-bg.in { opacity: 1; }
+  .cfm { width: 420px; max-width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 15px;
+    box-shadow: 0 6px 16px rgba(16,24,40,.10), 0 24px 60px rgba(16,24,40,.22); padding: 20px 22px;
+    transform: translateY(8px) scale(.98); transition: transform .16s cubic-bezier(.22,1,.36,1); }
+  .cfm-bg.in .cfm { transform: translateY(0) scale(1); }
+  .cfm-title { font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 8px; }
+  .cfm-msg { font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+  .cfm-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
+  @media (prefers-reduced-motion: reduce) {
+    .cfm-bg, .cfm, .toast, .fd-btn, .fd-item, .fd-bar > div, .fd-spin { transition: none !important; animation: none !important; }
+  }
 
   /* Advanced-filter button + active-condition badge */
   .adv-btn { display: inline-flex; align-items: center; gap: 6px; }

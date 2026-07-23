@@ -15,6 +15,14 @@ export const db = new DatabaseSync(DB_PATH);
 // under WAL); a busy timeout rides out brief lock contention under higher fetch concurrency. Batched
 // transactions (backfill/dedupe/bulk ops) already avoid per-row fsyncs.
 db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+// Fold the WAL back into the main file on boot — an app killed mid-run (or long-lived readers) can
+// leave the -wal sidecar growing into the hundreds of MB; TRUNCATE reclaims it. Cheap when small.
+try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* another connection holds it — harmless */ }
+
+/** Checkpoint + truncate the WAL (called on graceful shutdown so the sidecar doesn't accumulate). */
+export function dbCheckpoint(): void {
+  try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* best-effort */ }
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS raw_jobs (
@@ -403,20 +411,33 @@ const touchClosed = db.prepare(`
   UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'closed', closed_at = COALESCE(closed_at, datetime('now')) WHERE id = ?
 `);
 
+// Re-sight description upgrade: a stored row with NO description learns one from a later sighting
+// that carries richer raw (e.g. first seen via keyword search, later re-seen by an /org/ scan or
+// account check whose payload includes the scraped JD). Never overwrites an existing description.
+const upgradeDesc = db.prepare("UPDATE raw_jobs SET raw = ?, description = ? WHERE id = ? AND (description IS NULL OR description = '')");
+
 /** Insert a job if new (and stamp last_seen_at); if it already exists, refresh last_seen_at.
  *  Returns true when it was newly inserted (not a dupe). App-wide dedup: a posting already stored
  *  under a different row (another source/board with the same canonical dedup_key) is treated as a
  *  re-sight of that row, not a new job — so the same role is never stored twice. */
 export function upsertJob(j: RawJob): boolean {
   const dk = (j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase();
-  const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
-  if (canon) { (j.status === "closed" ? touchClosed : touchJob).run(canon.id); return false; } // dupe of an existing posting
   const rawStr = JSON.stringify(j.raw ?? null);
+  const desc = rawDescription(rawStr);
+  const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
+  if (canon) { // dupe of an existing posting → touch it, and let it learn a description it lacked
+    (j.status === "closed" ? touchClosed : touchJob).run(canon.id);
+    if (desc) upgradeDesc.run(rawStr, desc, canon.id);
+    return false;
+  }
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, rawDescription(rawStr),
+    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc,
   );
-  if (res.changes === 0) (j.status === "closed" ? touchClosed : touchJob).run(j.id); // same (source,external_id) → refresh
+  if (res.changes === 0) { // same (source,external_id) → refresh
+    (j.status === "closed" ? touchClosed : touchJob).run(j.id);
+    if (desc) upgradeDesc.run(rawStr, desc, j.id);
+  }
   return res.changes > 0;
 }
 
@@ -657,7 +678,7 @@ export function countMatches(opts: MatchFilter = {}): number {
 /** Pull a display description out of a stored raw blob: the full scraped JD when present
  *  (org/watchlist/account-check jobs), else the free requirements summary hiring.cafe ships for every
  *  keyword-search job — so a job description is visible in the row wherever any exists. */
-function rawDescription(raw: unknown): string | null {
+export function rawDescription(raw: unknown): string | null {
   let o: unknown;
   try { o = raw ? JSON.parse(String(raw)) : null; } catch { return null; }
   if (!o || typeof o !== "object") return null; // raw stored as "null" / a primitive / unparseable → no description
@@ -768,20 +789,20 @@ export function dbAdminJobsForExport(f: AdminJobFilter): Array<Record<string, un
   const { clause, params } = adminWhere(f);
   return db.prepare(
     `SELECT j.source, j.title, j.company, j.location, j.state, j.remote, j.url,
-            j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.raw,
+            j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.raw, j.description,
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
      FROM raw_jobs j ${clause} ORDER BY j.seen_at DESC`,
   ).all(...params) as Array<Record<string, unknown>>;
 }
-/** One job's full editable data, incl. the scraped description pulled out of raw. */
+/** One job's full editable data. The description comes from the stored column — the same text the
+ *  list shows (scraped JD, or composed from hiring.cafe's structured fields for keyword-search jobs);
+ *  reading raw.description alone left the editor blank for exactly the rows the grid showed text for. */
 export function dbAdminJob(id: string): Record<string, unknown> | null {
   const r = db.prepare("SELECT * FROM raw_jobs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   if (!r) return null;
-  let description: string | null = null;
-  try { const raw = r.raw ? JSON.parse(String(r.raw)) : {}; description = (raw?.description as string) ?? null; } catch { /* non-JSON */ }
   const { raw: _raw, ...rest } = r;
-  return { ...rest, description };
+  return { ...rest, description: (r.description as string) ?? null };
 }
 const ADMIN_COLS = ["title", "company", "location", "state", "url", "posted_at", "domain", "status"] as const;
 /** Update editable fields on a job (columns + description-in-raw; dedup_key follows a changed url). */

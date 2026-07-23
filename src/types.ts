@@ -18,6 +18,9 @@ export interface RawJob {
   expiresAt?: string | null; // explicit close date where a source provides one (Himalayas, ATS)
   status?: "open" | "closed"; // explicit lifecycle when a source tells us (hiring.cafe is_expired)
   raw: unknown;          // original payload (stored as JSON)
+  /** Searchable description text (the stored raw_jobs.description column, or composed from raw at
+   *  ingest time). Optional — used by the matcher's keyword refinement; never persisted from here. */
+  description?: string | null;
 }
 
 /** A job that matched a client's filters. */

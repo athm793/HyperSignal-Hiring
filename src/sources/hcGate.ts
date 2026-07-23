@@ -30,20 +30,27 @@ const isBlock = (e: unknown) => /block/i.test(String((e as Error)?.message ?? e)
 let limit = HTTP_MAX, inflight = 0, okStreak = 0, cooldownUntil = 0;
 const waiters: Array<() => void> = [];
 function admit(): void { while (waiters.length && Date.now() >= cooldownUntil && inflight < limit) { inflight++; waiters.shift()!(); } }
-function onResult(blocked: boolean): void {
-  if (blocked) {
+// Three outcomes, three AIMD effects: "ok" ramps, "block" halves + cools down, "fail" (timeout /
+// DNS / connection reset — trouble, but not a challenge) is NEUTRAL: it must not ramp concurrency
+// (an outage where every request times out would otherwise score as a clean streak and push the lane
+// toward HTTP_MAX at the worst possible moment), and it shouldn't halve either (a flaky request
+// isn't hiring.cafe telling us to back off).
+type LaneResult = "ok" | "block" | "fail";
+function onResult(r: LaneResult): void {
+  if (r === "block") {
     limit = Math.max(HTTP_MIN, Math.floor(limit / 2));
     cooldownUntil = Date.now() + COOLDOWN_MS;
     okStreak = 0;
     console.warn(`[hcgate] hiring.cafe block → HTTP concurrency=${limit}, cooldown=${COOLDOWN_MS}ms (falling back to browser)`);
     if (COOLDOWN_MS) setTimeout(admit, COOLDOWN_MS + 10);
-  } else if (limit < HTTP_MAX && ++okStreak >= RAMP_AFTER) { limit++; okStreak = 0; }
+  } else if (r === "fail") { okStreak = 0; }
+  else if (limit < HTTP_MAX && ++okStreak >= RAMP_AFTER) { limit++; okStreak = 0; }
 }
 function acquireHttp(): Promise<void> {
   if (Date.now() >= cooldownUntil && inflight < limit) { inflight++; return Promise.resolve(); }
   return new Promise<void>((res) => waiters.push(res));
 }
-function releaseHttp(blocked: boolean): void { inflight--; onResult(blocked); admit(); }
+function releaseHttp(r: LaneResult): void { inflight--; onResult(r); admit(); }
 
 // ── browser lane: small fixed pool (the fallback) ──
 const browserLane = new Semaphore(BROWSER_MAX);
@@ -56,10 +63,10 @@ export async function hcFetchHtml(url: string): Promise<string> {
     if (COOLDOWN_MS) await sleep(Math.random() * 120); // micro-jitter so co-admitted requests don't fire in lockstep
     try {
       const html = await fetchViaHttp(url);
-      releaseHttp(false); // clean → AIMD ramps
+      releaseHttp("ok"); // clean → AIMD ramps
       return html;
     } catch (e) {
-      releaseHttp(isBlock(e)); // block → AIMD backs off + cooldown
+      releaseHttp(isBlock(e) ? "block" : "fail"); // block → back off + cooldown; timeout/network → neutral
       if (BROWSER_OFF) throw e; // http-only mode: no fallback
       // fall through to the browser fallback
     }

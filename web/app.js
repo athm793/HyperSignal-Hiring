@@ -138,14 +138,29 @@ function showView(view) {
   $("viewMonitor").hidden = (view !== "clients" && view !== "accounts");
   $("viewChecking").hidden = (view !== "checking");
   $("viewAdmin").hidden = (view !== "admin");
-  if (view === "checking") { renderProminentFetch(); renderFetchDock(); acCloseStream(); acShow("list"); acLoadList(); return; }
-  if (view === "admin") { renderProminentFetch(); renderFetchDock(); loadAdmin(); return; }
+  if (view === "checking") { renderProminentFetch(); renderFetchDock(); ensureMeta(); acCloseStream(); acShow("list"); acLoadList(); return; }
+  if (view === "admin") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadAdmin(); return; }
   const newKind = KIND_OF_VIEW[view] || "search";
   if (changing && newKind !== state.kind) { state.client = ""; state.offset = 0; } // start on the kind's "All" view
   state.kind = newKind;
   applyKindChrome();
   loadConfig(); loadStats(); loadMatches();
   renderProminentFetch(); renderFetchDock(); // re-scope the in-view bar + "elsewhere" dock to the new view/kind
+}
+
+// Booting straight into Jobs database / Account Checking (persisted tab) skips the monitor views'
+// loadConfig()/loadStats(), leaving CONFIGS (the "Matched by" dropdown + the builder's monitor
+// options) and qbStateOpts (the builder's State options) empty until a monitor tab is visited.
+// Backfill them on entry — and refresh the advanced-filter badges, which only loadStats did before.
+async function ensureMeta() {
+  if (!CONFIGS.length) await loadConfig();
+  if (!qbStateOpts.length) {
+    try {
+      const s = await (await fetch("/api/stats?kind=" + state.kind)).json();
+      qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean);
+    } catch { /* builder just shows no state options until a monitor tab loads */ }
+  }
+  refreshAdvBadges();
 }
 
 async function loadStats() {
@@ -159,7 +174,7 @@ async function loadStats() {
   ].map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
 
   const stSel = $("state"), cur = stSel.value;
-  stSel.innerHTML = '<option value="">All states</option>' + s.byState.map(r => `<option value="${r.state}">${r.state} (${r.c})</option>`).join("");
+  stSel.innerHTML = '<option value="">All states</option>' + s.byState.map(r => `<option value="${esc(r.state)}">${esc(r.state)} (${r.c})</option>`).join("");
   stSel.value = cur;
   qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean); // feed the builder's State field
   refreshAdvBadges();
@@ -202,7 +217,7 @@ async function loadMatches() {
       <td class="role"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
       ${jdCell(r.description)}
       <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
-      <td>${r.state ? `<span class="chip state">${r.state}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
+      <td>${r.state ? `<span class="chip state">${esc(r.state)}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
       <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
       <td style="color:var(--faint);white-space:nowrap">${fmtAgo(r.matchedAt)}</td>
@@ -252,37 +267,37 @@ const scopeLabel = () => {
 $("hideOldBtn").onclick = async () => {
   if (!oldSummary.oldCount) return;
   const note = state.client ? `Other ${kindNoun(2)} keep these jobs.` : `This affects every ${kindNoun(1)} in this tab.`;
-  if (!confirm(`Hide ${oldSummary.oldCount.toLocaleString()} job(s) older than ${oldSummary.days} days from ${scopeLabel()}?\n\nThey stay in the database — you can Restore them anytime. ${note}`)) return;
+  if (!await uiConfirm(`Hide ${oldSummary.oldCount.toLocaleString()} job(s) older than ${oldSummary.days} days from ${scopeLabel()}?\n\nThey stay in the database — you can Restore them anytime. ${note}`, { title: "Hide old jobs", confirmLabel: "Hide" })) return;
   await fetch("/api/jobs/hide-old" + scopeParam(), { method: "POST" });
   loadConfig(); loadStats(); loadMatches();
 };
 $("restoreBtn").onclick = async () => {
   if (!oldSummary.hiddenCount) return;
-  if (!confirm(`Restore ${oldSummary.hiddenCount.toLocaleString()} hidden job(s) to ${scopeLabel()}?`)) return;
+  if (!await uiConfirm(`Restore ${oldSummary.hiddenCount.toLocaleString()} hidden job(s) to ${scopeLabel()}?`, { title: "Restore hidden jobs", confirmLabel: "Restore" })) return;
   await fetch("/api/jobs/restore" + scopeParam(), { method: "POST" });
   loadConfig(); loadStats(); loadMatches();
 };
-$("verifyBtn").onclick = () => {
+$("verifyBtn").onclick = async () => {
   const scope = state.client ? `"${state.client}"` : `ALL ${kindNoun(2)}`;
-  if (!confirm(`Re-check EVERY open posting in ${scope} by visiting its URL, and close any that are gone (404/410)?\n\nOne request per open posting — for a large scope this can take a few minutes. Bot-walled pages are left Open to avoid false closes.`)) return;
+  if (!await uiConfirm(`Re-check EVERY open posting in ${scope} by visiting its URL, and close any that are gone (404/410)?\n\nOne request per open posting — for a large scope this can take a few minutes. Bot-walled pages are left Open to avoid false closes.`, { title: "Verify open postings", confirmLabel: "Start check" })) return;
   const btn = $("verifyBtn"), orig = "Verify open";
   btn.disabled = true; btn.textContent = "Verifying…";
   const es = new EventSource("/api/jobs/verify-stream" + scopeParam());
   const stop = () => { es.close(); btn.disabled = false; btn.textContent = orig; };
-  es.addEventListener("start", (e) => { const d = JSON.parse(e.data); btn.textContent = d.total ? `Verifying 0/${fmtNum(d.total)}…` : "Verifying…"; if (!d.total) { stop(); alert("No open postings to verify in this view."); } });
+  es.addEventListener("start", (e) => { const d = JSON.parse(e.data); btn.textContent = d.total ? `Verifying 0/${fmtNum(d.total)}…` : "Verifying…"; if (!d.total) { stop(); toast("No open postings to verify in this view."); } });
   es.addEventListener("progress", (e) => { const d = JSON.parse(e.data); btn.textContent = `Verifying ${fmtNum(d.checked)}/${fmtNum(d.total)}…`; });
-  es.addEventListener("done", (e) => { const d = JSON.parse(e.data); stop(); alert(`Checked ${fmtNum(d.checked)} open posting(s); closed ${fmtNum(d.closed)} that were gone.`); loadStats(); loadMatches(); });
-  es.addEventListener("error", () => { stop(); alert("Verify failed (connection lost)."); });
+  es.addEventListener("done", (e) => { const d = JSON.parse(e.data); stop(); toast(`Checked ${fmtNum(d.checked)} open posting(s); closed ${fmtNum(d.closed)} that were gone.`); loadStats(); loadMatches(); });
+  es.addEventListener("error", () => { stop(); toast("Verify failed (connection lost).", true); });
 };
 $("dedupeBtn").onclick = async () => {
-  if (!confirm("Merge duplicate postings into one?\n\nThis finds rows that are the same real job (the same role listed more than once) and keeps a single row per posting. Your matches are preserved — they're moved onto the kept row. Applies across every search & watchlist.")) return;
+  if (!await uiConfirm("Merge duplicate postings into one?\n\nThis finds rows that are the same real job (the same role listed more than once) and keeps a single row per posting. Your matches are preserved — they're moved onto the kept row. Applies across every search & watchlist.", { title: "Merge duplicates", confirmLabel: "Merge" })) return;
   const btn = $("dedupeBtn"), orig = btn.textContent;
   btn.textContent = "Removing…"; btn.disabled = true;
   try {
     const r = await (await fetch("/api/jobs/dedupe", { method: "POST" })).json();
-    alert(r.removed ? `Removed ${fmtNum(r.removed)} duplicate posting(s) across ${fmtNum(r.groups)} group(s).` : "No duplicate postings found.");
+    toast(r.removed ? `Removed ${fmtNum(r.removed)} duplicate posting(s) across ${fmtNum(r.groups)} group(s).` : "No duplicate postings found.");
     loadStats(); loadMatches();
-  } catch (e) { alert("Dedupe failed: " + e.message); }
+  } catch (e) { toast("Dedupe failed: " + e.message, true); }
   finally { btn.textContent = orig; btn.disabled = false; }
 };
 
@@ -528,7 +543,7 @@ async function startFetch(override) {
     const r = await (await fetch(`/api/clients/${encodeURIComponent(state.client)}/fetch?override=${override ? 1 : 0}`, { method: "POST" })).json();
     if (r.cooldown) {
       const sec = Math.ceil(r.cooldownMs / 1000);
-      if (confirm(`This client was fetched recently (cooldown ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} left).\n\nFetching again now uses browser sessions and may trip rate limits. Fetch anyway?`)) return startFetch(true);
+      if (await uiConfirm(`This client was fetched recently (cooldown ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} left).\n\nFetching again now may trip hiring.cafe rate limits. Fetch anyway?`, { title: "Fetch again?", confirmLabel: "Fetch anyway" })) return startFetch(true);
       return refreshFetchStatus();
     }
     if (r.running) { toast("A fetch is already running for this client."); return refreshFetchStatus(); }
@@ -548,6 +563,43 @@ function toast(msg, isErr) {
   requestAnimationFrame(() => t.classList.add("in"));
   setTimeout(() => { t.classList.remove("in"); setTimeout(() => t.remove(), 300); }, 6000);
 }
+
+// ---- On-design confirm / alert dialogs (replace native confirm()/alert() everywhere) ----
+// uiConfirm(msg, {title, confirmLabel, danger}) → Promise<boolean>; uiAlert(msg, {title}) → Promise<void>.
+// Portal-rendered modal with keyboard support (Enter = confirm, Esc = cancel) and reduced-motion-safe CSS.
+function uiDialog(msg, { title = "", confirmLabel = "OK", cancelLabel = "Cancel", danger = false, alertOnly = false } = {}) {
+  return new Promise((resolve) => {
+    const bg = document.createElement("div");
+    bg.className = "cfm-bg";
+    bg.innerHTML = `
+      <div class="cfm" role="${alertOnly ? "alertdialog" : "dialog"}" aria-modal="true" aria-label="${esc(title || (alertOnly ? "Notice" : "Confirm"))}">
+        ${title ? `<div class="cfm-title">${esc(title)}</div>` : ""}
+        <div class="cfm-msg">${esc(msg).replace(/\n/g, "<br>")}</div>
+        <div class="cfm-actions">
+          ${alertOnly ? "" : `<button class="btn ghost cfm-cancel" type="button">${esc(cancelLabel)}</button>`}
+          <button class="btn ${danger ? "danger" : "primary"} cfm-ok" type="button">${esc(confirmLabel)}</button>
+        </div>
+      </div>`;
+    const done = (v) => {
+      bg.classList.remove("in");
+      setTimeout(() => bg.remove(), 160);
+      document.removeEventListener("keydown", onKey, true);
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(!alertOnly ? false : undefined); }
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(true); }
+    };
+    bg.addEventListener("mousedown", (e) => { if (e.target === bg && !alertOnly) done(false); });
+    bg.querySelector(".cfm-ok").onclick = () => done(true);
+    const c = bg.querySelector(".cfm-cancel"); if (c) c.onclick = () => done(false);
+    document.addEventListener("keydown", onKey, true);
+    document.body.appendChild(bg);
+    requestAnimationFrame(() => { bg.classList.add("in"); bg.querySelector(".cfm-ok").focus(); });
+  });
+}
+const uiConfirm = (msg, opts = {}) => uiDialog(msg, { confirmLabel: opts.confirmLabel || "Confirm", ...opts });
+const uiAlert = (msg, opts = {}) => uiDialog(msg, { ...opts, alertOnly: true }).then(() => undefined);
 
 // ---- Fetch activity: progress for EVERY fetch (Client Monitoring, Account Monitoring, Account Checking).
 //      A fetch shows PROMINENTLY (the big in-view bar, or the account-check detail view) only on its OWN
@@ -728,7 +780,7 @@ async function saveClient() {
 
 async function deleteClient() {
   if (!editingName) return;
-  if (!confirm(`Delete client "${editingName}"? This removes its matches.`)) return;
+  if (!await uiConfirm(`Delete client "${editingName}"? This removes its matches.`, { title: "Delete search", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/clients/" + encodeURIComponent(editingName), { method: "DELETE" });
   if (state.client === editingName) { state.client = ""; localStorage.setItem("se_client", ""); }
   closeEditor(); await loadConfig();
@@ -852,7 +904,7 @@ async function saveWatchlist() {
 }
 async function deleteWatchlist() {
   if (!wlEditing) return;
-  if (!confirm(`Delete watchlist "${wlEditing}"? This removes its matches.`)) return;
+  if (!await uiConfirm(`Delete watchlist "${wlEditing}"? This removes its matches.`, { title: "Delete watchlist", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/clients/" + encodeURIComponent(wlEditing), { method: "DELETE" });
   if (state.client === wlEditing) { state.client = ""; localStorage.setItem("se_client", ""); }
   closeWatchlist(); await loadConfig(); loadStats(); loadMatches();
@@ -1102,7 +1154,7 @@ let acSearchT;
 $("acSearch").oninput = () => { clearTimeout(acSearchT); acSearchT = setTimeout(acLoadList, 180); };
 $("acSavedList").onclick = async (e) => {
   const del = e.target.closest("[data-del]");
-  if (del) { e.stopPropagation(); if (!confirm("Delete this saved check? Its results will be removed.")) return;
+  if (del) { e.stopPropagation(); if (!await uiConfirm("Delete this saved check? Its results will be removed.", { title: "Delete saved check", confirmLabel: "Delete", danger: true })) return;
     await fetch("/api/account/searches/" + del.getAttribute("data-del"), { method: "DELETE" }); acLoadList(); return; }
   const row = e.target.closest(".ac-row");
   if (row) acOpenDetail(row.getAttribute("data-id"));
@@ -1239,7 +1291,7 @@ $("acStop").onclick = async () => {
 };
 $("acDelete").onclick = async () => {
   if (!acDetail.id) return;
-  if (!confirm("Delete this saved check? Its results will be removed.")) return;
+  if (!await uiConfirm("Delete this saved check? Its results will be removed.", { title: "Delete saved check", confirmLabel: "Delete", danger: true })) return;
   acCloseStream();
   await fetch("/api/account/searches/" + acDetail.id, { method: "DELETE" });
   acShow("list"); acLoadList();
@@ -1261,7 +1313,7 @@ $("acRun").onclick = async () => {
   warn += ` Full job descriptions are scraped for each matched role (one extra fetch each).`;
   warn += ` Runs in the background — you can close this and come back to it.`;
   if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
-  if ((toRun > 150 || n > CAP) && !confirm(warn + "\n\nStart?")) return;
+  if ((toRun > 150 || n > CAP) && !await uiConfirm(warn + "\n\nStart?", { title: "Large check", confirmLabel: "Start" })) return;
   const search = { keywords: lines("acKeywords"), ...collectHcFilters("ac") };
   const name = $("acName").value.trim();
   const payload = { name, mode: "domain", domains: acCompanies, search, scrapeDescriptions: true };
@@ -1375,33 +1427,39 @@ $("admSave").onclick = async () => {
 };
 $("admDelete").onclick = async () => {
   if (!adm.editing) return;
-  if (!confirm("Delete this job record? Its matches are removed too — can't be undone.")) return;
+  if (!await uiConfirm("Delete this job record? Its matches are removed too — can't be undone.", { title: "Delete record", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/admin/jobs/" + adm.editing, { method: "DELETE" });
   adm.sel.delete(adm.editing); admCloseEdit(); loadAdmin();
 };
 async function admDeleteOne(id, label) {
-  if (!confirm(`Delete "${label || "this job"}"? Its matches are removed too.`)) return;
+  if (!await uiConfirm(`Delete "${label || "this job"}"? Its matches are removed too.`, { title: "Delete record", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/admin/jobs/" + id, { method: "DELETE" });
   adm.sel.delete(id); loadAdmin();
 }
 $("admBulkDelSel").onclick = async () => {
-  if (!adm.sel.size) return alert("Select some rows first, or use “Delete all matching”.");
-  if (!confirm(`Delete ${adm.sel.size} selected record(s)? Their matches are removed too.`)) return;
+  if (!adm.sel.size) return toast("Select some rows first, or use “Delete all matching”.", true);
+  if (!await uiConfirm(`Delete ${adm.sel.size} selected record(s)? Their matches are removed too.`, { title: "Delete selected", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...adm.sel] }) });
   adm.sel.clear(); loadAdmin();
 };
 $("admBulkDelAll").onclick = async () => {
   if (!adm.total) return;
-  if (!confirm(`Delete ALL ${adm.total.toLocaleString()} record(s) matching the current filters? Matches removed too — can't be undone.`)) return;
-  const r = await (await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filter: admFilterObj() }) })).json();
-  alert(`Deleted ${fmtNum(r.removed || 0)} record(s).`); admReset();
+  const f = admFilterObj(), noFilters = !Object.values(f).some((v) => v != null);
+  if (!await uiConfirm(`Delete ALL ${adm.total.toLocaleString()} record(s) matching the current filters? Matches removed too — can't be undone.`, { title: "Delete all matching", confirmLabel: "Delete all", danger: true })) return;
+  // With zero active filters the server requires an explicit all:true acknowledgment (fail-closed).
+  const res = await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filter: f, all: noFilters || undefined }) });
+  const r = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(r.error || "Delete failed", true);
+  toast(`Deleted ${fmtNum(r.removed || 0)} record(s).`); admReset();
 };
 async function admBulkStatus(status) {
   const useSel = adm.sel.size > 0, n = useSel ? adm.sel.size : adm.total;
   if (!n) return;
-  if (!useSel && !confirm(`Mark ALL ${n.toLocaleString()} matching record(s) as ${status}?`)) return;
-  const body = useSel ? { status, ids: [...adm.sel] } : { status, filter: admFilterObj() };
-  await fetch("/api/admin/jobs/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!useSel && !await uiConfirm(`Mark ALL ${n.toLocaleString()} matching record(s) as ${status}?`, { title: "Bulk status change", confirmLabel: `Mark ${status}` })) return;
+  const f = admFilterObj(), noFilters = !Object.values(f).some((v) => v != null);
+  const body = useSel ? { status, ids: [...adm.sel] } : { status, filter: f, all: noFilters || undefined };
+  const res = await fetch("/api/admin/jobs/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); return toast(e.error || "Bulk update failed", true); }
   loadAdmin();
 }
 $("admBulkOpen").onclick = () => admBulkStatus("open");
@@ -1427,7 +1485,7 @@ function showShutdown(title, msg, done) {
   $("shutSpin").style.display = done ? "none" : ""; $("shutCheck").style.display = done ? "" : "none";
 }
 async function quitApp() {
-  if (!confirm("Shut down HyperSignal?\n\nIn-flight account checks are saved and resume automatically next time you start the app. Scheduled monitors pause until you reopen it.")) return;
+  if (!await uiConfirm("Shut down HyperSignal?\n\nIn-flight account checks are saved and resume automatically next time you start the app. Scheduled monitors pause until you reopen it.", { title: "Shut down", confirmLabel: "Shut down" })) return;
   showShutdown("Shutting down…", "Saving task progress and closing background processes", false);
   try { await fetch("/api/shutdown", { method: "POST" }); } catch {}
   let tries = 0;
@@ -1520,7 +1578,10 @@ function renderCond(cond, group) {
   const row = document.createElement("div"); row.className = "qb-cond";
   const fd = QB_FIELD(cond.field);
   const fsel = document.createElement("select"); fsel.className = "qb-field";
-  for (const f of QB_FIELDS) { const o = document.createElement("option"); o.value = f.key; o.textContent = f.label; if (f.key === cond.field) o.selected = true; fsel.appendChild(o); }
+  for (const f of QB_FIELDS) {
+    if (f.key === "monitor" && qbScope === "checking") continue; // account-check hits carry no monitor — a silent no-op condition otherwise
+    const o = document.createElement("option"); o.value = f.key; o.textContent = f.label; if (f.key === cond.field) o.selected = true; fsel.appendChild(o);
+  }
   fsel.onchange = () => { cond.field = fsel.value; const t = QB_FIELD(cond.field).type; cond.op = defaultOp(t); cond.value = (t === "enum" || t === "monitor") ? [] : ""; renderBuilder(); };
   row.appendChild(fsel);
   const osel = document.createElement("select"); osel.className = "qb-op";
@@ -1614,5 +1675,7 @@ function evalCond(c, hit, cs) {
   if (boot) { boot.classList.add("hidden"); setTimeout(() => { boot.style.display = "none"; }, 400); }
   showView(localStorage.getItem("se_view") || "clients"); // restore last tab; loads its config + stats + matches
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
-  setInterval(() => { if (state.view !== "checking") { loadConfig(); loadStats(); } }, 60000);
+  // Config refreshes on EVERY view (the Matched-by dropdown + builder monitor options stay current);
+  // loadStats writes into the monitor views' DOM, so it only runs where those elements are visible.
+  setInterval(() => { loadConfig(); if (state.view === "clients" || state.view === "accounts") loadStats(); }, 60000);
 })();

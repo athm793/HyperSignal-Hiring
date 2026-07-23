@@ -1,5 +1,5 @@
 import { getAdapter } from "./sources/index.ts";
-import { db, upsertJob, upsertMatch, refreshCompanyRollup, markMatchDeliveredByJobClient, dbUpdateJobRaw } from "./db.ts";
+import { db, upsertJob, upsertMatch, refreshCompanyRollup, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
 import { deliver, isRealtime } from "./delivery.ts";
@@ -46,6 +46,7 @@ function rowToJob(r: Record<string, unknown>): RawJob {
     title: String(r.title), company: (r.company as string) ?? null, location: (r.location as string) ?? null,
     state: (r.state as string) ?? null, remote: !!r.remote, url: String(r.url),
     postedAt: (r.posted_at as string) ?? null, domain: (r.domain as string) ?? null, raw: null,
+    description: (r.description as string) ?? null, // stored column → keyword refinement sees the JD
   };
 }
 
@@ -60,7 +61,7 @@ function rowToJob(r: Record<string, unknown>): RawJob {
  * (Matches for deleted clients are removed separately by dbPurgeOrphans.)
  */
 export function backfillMatches(clients: ClientConfig[]): number {
-  const rows = db.prepare("SELECT id, source, external_id, title, company, location, state, remote, url, posted_at, domain FROM raw_jobs").all() as Record<string, unknown>[];
+  const rows = db.prepare("SELECT id, source, external_id, title, company, location, state, remote, url, posted_at, domain, description FROM raw_jobs").all() as Record<string, unknown>[];
   const jobById = new Map<string, RawJob>();
   for (const row of rows) jobById.set(String(row.id), rowToJob(row));
   const active = clients.filter((c) => c.active);
@@ -77,7 +78,9 @@ export function backfillMatches(clients: ClientConfig[]): number {
   // seconds. (dbBackfillDomains / dbDedupeJobs / bulk admin ops already batch the same way.)
   db.exec("BEGIN");
   try {
-    // ADD: any (job, client) that matches now but isn't recorded yet.
+    // ADD: any (job, client) that matches now but isn't recorded yet. serverFiltered is NOT set here:
+    // a hiringcafe row must pass the client's own keyword refinement to gain a NEW match — the
+    // server-side filtering only vouched for whichever client originally fetched the row.
     for (const job of jobById.values()) {
       for (const client of active) {
         const m = evaluate(job, client);
@@ -88,12 +91,16 @@ export function backfillMatches(clients: ClientConfig[]): number {
       }
     }
     // PRUNE: recorded matches that no longer satisfy the client's current config. Inactive/deleted
-    // clients are skipped here (left to dbPurgeOrphans / their own delete path).
+    // clients are skipped here (left to dbPurgeOrphans / their own delete path). serverFiltered IS
+    // set: an EXISTING hiringcafe match was either created by this client's own server-filtered fetch
+    // or already passed keyword refinement when added — re-running the (phrase-based, best-effort)
+    // local keyword check here would wrongly prune legitimate server-semantic matches. Excludes,
+    // domain scoping, and watchlist rules still apply in full.
     for (const e of existing) {
       const client = byName.get(e.client);
       if (!client) continue;
       const job = jobById.get(e.job_id);
-      if (!job || !evaluate(job, client)) { delMatch.run(e.id); removed++; touched.add(e.client); }
+      if (!job || !evaluate(job, client, { serverFiltered: true })) { delMatch.run(e.id); removed++; touched.add(e.client); }
     }
     for (const name of touched) refreshCompanyRollup(name);
     db.exec("COMMIT");
@@ -123,10 +130,15 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
     for (const job of jobs) {
       if (!upsertJob(job)) continue; // dupe
       fresh++;
+      // Give the matcher the same description text upsertJob just stored, so OTHER clients' keyword
+      // refinement can see the posting body (title-only phrase matching is too brittle).
+      if (job.description == null) job.description = rawDescription(JSON.stringify(job.raw ?? null));
       let matchedAny = false;
       for (const client of clients) {
         if (!client.active) continue;
-        const m = evaluate(job, client);
+        // Only the client whose search fetched this source may trust hiring.cafe's server-side
+        // filtering; every other client applies its own keyword/geo refinement (no cross-client leaks).
+        const m = evaluate(job, client, { serverFiltered: client.name === owner });
         if (m && upsertMatch(m)) { matched++; touched.add(client.name); matchedAny = true; }
       }
       if (matchedAny) matchedNew.push(job);
@@ -192,7 +204,14 @@ export async function runClientSources(
       }
     };
     await Promise.all(Array.from({ length: Math.min(POOL, total) }, () => worker()));
-    if (isRealtime(client)) await deliver(client);
+    // Delivery is best-effort and must not fail the fetch: the scraping succeeded and every match is
+    // already persisted — a webhook hiccup just leaves them queued (delivered = 0) for the next run.
+    // Letting it throw here marked the whole fetch "error" in the feed AND escaped as an unhandled
+    // rejection on the scheduled (cron) path, which has no catch of its own.
+    if (isRealtime(client)) {
+      try { await deliver(client); }
+      catch (e) { console.error(`[deliver] ${client.name}: ${(e as Error).message} (matches saved; webhook will retry next run)`); }
+    }
     fetchDone(key, { fetched, fresh, matched });
     return { fetched, fresh, matched, sources };
   } catch (e) {
@@ -201,13 +220,15 @@ export async function runClientSources(
   }
 }
 
-/** Run every active client's materialized sources once. */
+/** Run every active client's materialized sources once. One client failing must not abort the rest. */
 export async function runAllOnce(clients: ClientConfig[]): Promise<SourceStats[]> {
   const stats: SourceStats[] = [];
   for (const client of clients) {
     if (!client.active) continue;
-    const r = await runClientSources(client, clients);
-    stats.push(...r.sources);
+    try {
+      const r = await runClientSources(client, clients);
+      stats.push(...r.sources);
+    } catch (e) { console.error(`[ingest] ${client.name} run failed: ${(e as Error).message}`); }
   }
   return stats;
 }

@@ -2,7 +2,11 @@ import type { ClientConfig, HcPlace, Match, RawJob } from "./types.ts";
 import { getFilters } from "./materialize.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 
-const hay = (job: RawJob) => `${job.title} ${job.company ?? ""} ${job.location ?? ""}`.toLowerCase();
+// Keyword haystack: title + company + location + description text (the stored/composed JD, when the
+// caller provides it). Including the description makes local keyword refinement behave like the
+// server-side search (which matches on full posting text), so multi-tenant re-evaluation doesn't
+// drop legitimate matches whose keyword only appears in the body.
+const hay = (job: RawJob) => `${job.title} ${job.company ?? ""} ${job.location ?? ""} ${job.description ?? ""}`.toLowerCase();
 
 /** Best-effort local geo gate for /org/ results, which are NOT filtered server-side. A job passes if
  *  its location/state matches any selected place's country / state / city tokens. Remote jobs always
@@ -39,7 +43,10 @@ function geoAllowed(job: RawJob, locations: HcPlace[] | undefined): boolean {
  *  - /org/ results ("hcorg") and Craigslist / SimplyHired are NOT filtered server-side, so we apply a
  *    best-effort keyword (ANY) + date-posted refinement; "hcorg" additionally gets a local geo gate.
  */
-export function evaluate(job: RawJob, client: ClientConfig, opts: { orgScoped?: boolean } = {}): Match | null {
+export function evaluate(
+  job: RawJob, client: ClientConfig,
+  opts: { orgScoped?: boolean; serverFiltered?: boolean } = {},
+): Match | null {
   const f = getFilters(client);
   const text = hay(job);
 
@@ -81,7 +88,15 @@ export function evaluate(job: RawJob, client: ClientConfig, opts: { orgScoped?: 
   // A watchlist is ALWAYS domain-scoped with local keyword filtering — even if it's evaluating a
   // hiringcafe-sourced row (which can happen after dedup collapses a posting onto one row), it must
   // apply its own role filter, never trust another source's server-side filtering.
-  const localRefine = !isHiringCafe || isWatchlist;
+  //
+  // A hiring.cafe SEARCH row skips keyword refinement ONLY when opts.serverFiltered says the row was
+  // fetched by THIS client's own searchState (or we're re-checking a match that was — the prune path).
+  // Multi-tenant matching evaluates every job against every client, and hiring.cafe's server-side
+  // filtering only vouches for the client whose query fetched the row — without this gate, every
+  // search client silently matched every hiringcafe row any OTHER search fetched, regardless of its
+  // own keywords (cross-client contamination).
+  const trustServer = isHiringCafe && !isWatchlist && opts.serverFiltered === true;
+  const localRefine = !trustServer;
 
   if (localRefine) {
     // not server-side filtered for THIS client: refine by keyword (ANY) + freshness
@@ -90,7 +105,9 @@ export function evaluate(job: RawJob, client: ClientConfig, opts: { orgScoped?: 
     if (f.datePostedDays && job.postedAt) {
       if (Date.now() - new Date(job.postedAt).getTime() > f.datePostedDays * 86400e3) return null;
     }
-    if ((isOrg || isWatchlist) && !geoAllowed(job, client.search?.locations)) return null; // local country/state gate
+    // Local country/state gate: org rows, watchlists, and cross-client hiringcafe rows (whose geo was
+    // only vetted server-side for the client that fetched them).
+    if ((isOrg || isWatchlist || isHiringCafe) && !geoAllowed(job, client.search?.locations)) return null;
   }
 
   const reason = [

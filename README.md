@@ -274,6 +274,11 @@ delete exactly those rows. Then:
 - **Bulk** set open/closed by selection or filter; **Export CSV** of the whole filtered set
   (`GET /api/admin/jobs/export`, 14 columns incl. the full JD).
 
+The bulk endpoints are **fail-closed**: a filter with an unknown key or a malformed advanced-filter
+tree is rejected with 400 (never silently widened), and a filter that matches *everything* requires an
+explicit `all: true` in the body — so a filter that fails to round-trip can never be mistaken for
+"delete the whole database".
+
 Endpoints: `GET /api/admin/jobs` (filtered + paginated), `GET /api/admin/jobs/:id`,
 `PATCH`/`DELETE /api/admin/jobs/:id`, `POST /api/admin/jobs/bulk-delete`, `POST /api/admin/jobs/bulk-status`.
 
@@ -305,6 +310,12 @@ one standardized search → materialize onto each source → adapters
   so a company you pulled once via Account Check or a watchlist never leaks into unrelated keyword
   searches and inflates their counts. A search can deliberately opt back in with **Include companies
   tracked elsewhere** (`includeOrgJobs`); watchlists are always strictly domain-scoped.
+- **Search-row isolation too:** a hiring.cafe *keyword-search* row skips local keyword filtering only
+  for the client whose own query fetched it (hiring.cafe already filtered server-side for that exact
+  searchState). Every **other** client must pass its own keyword/geo refinement to match the row —
+  over the title, company, location **and the stored job description** — so one search's results never
+  bleed wholesale into another search's tab. Existing matches are never retro-pruned by this
+  (best-effort phrase matching must not delete what the server legitimately matched).
 - **Scoped maintenance:** Hide-old / Restore / Verify (and their preview counts) act on exactly what
   the tab shows — one search/watchlist, or every monitor of the active kind — never silently spanning
   both Client and Account Monitoring.

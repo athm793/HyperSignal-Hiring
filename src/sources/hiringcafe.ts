@@ -65,7 +65,13 @@ export async function scrapeHiringCafe(searchState: Record<string, unknown>, max
   const seen = new Set<string>();
   for (let n = 0; n < maxPages; n++) {
     if (n > 0 && shouldStop?.()) break; // cancelled mid-pagination → keep what we have
-    const html = await hcFetchHtml(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`);
+    let html: string;
+    try { html = await hcFetchHtml(`${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`); }
+    catch (e) {
+      if (n === 0) throw e; // nothing collected yet → surface the failure
+      console.warn(`[hiringcafe] page ${n} failed (${(e as Error).message}) — keeping ${hits.length} hits from pages 0-${n - 1}`);
+      break; // partial result beats losing every page already fetched
+    }
     const batch = parseSearchHits(html);
     if (!batch.length) break; // genuinely empty result / end of pages (a block throws upstream in the gate)
     let fresh = 0;
@@ -80,7 +86,7 @@ export async function scrapeHiringCafe(searchState: Record<string, unknown>, max
  *  hiring.cafe's deterministic /org/<domain> route (no fuzzy name matching). Org results are
  *  UNFILTERED (every role at the company) and tagged source "hcorg" so the matcher applies local
  *  keyword/date/geo refinement. Both the single-`domain` (Client Monitoring) and the `domains` array
- *  (Account Monitoring watchlists) run through the adaptive gate (hcRun) — concurrency-managed, backs
+ *  (Account Monitoring watchlists) run through the adaptive gate (hcFetchHtml) — concurrency-managed, backs
  *  off on blocks — so a single-domain scan no longer waits behind other scrapes in a serial queue. */
 export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (cfg.enabled === false) return [];
@@ -126,7 +132,13 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, shou
   const seen = new Set<string>();
   for (let n = 0; n < maxPages; n++) {
     if (n > 0 && shouldStop?.()) break;
-    const html = await hcFetchHtml(`${BASE}/org/${encodeURIComponent(dom)}${n > 0 ? `?page=${n}` : ""}`);
+    let html: string;
+    try { html = await hcFetchHtml(`${BASE}/org/${encodeURIComponent(dom)}${n > 0 ? `?page=${n}` : ""}`); }
+    catch (e) {
+      if (n === 0) throw e; // first page failed → surface it (retry loops handle blocks upstream)
+      console.warn(`[hcorg] ${dom} page ${n} failed (${(e as Error).message}) — keeping ${collected.length} jobs from pages 0-${n - 1}`);
+      break; // partial result beats losing every page already fetched
+    }
     const pd = parseOrgPage(html);
     if (pd.notInDatabase) break;       // domain unknown to hiring.cafe → no openings, not an error
     if (!pd.jobs.length) break;

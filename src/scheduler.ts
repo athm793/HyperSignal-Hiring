@@ -30,15 +30,20 @@ export function startSchedules(clients: ClientConfig[]): number {
     const refresh = client.refreshCron && cron.validate(client.refreshCron) ? client.refreshCron : "0 * * * *";
 
     tasks.push(cron.schedule(refresh, async () => {
-      await runClientSources(client, clients);
+      // Never let a failed scheduled fetch escape as an unhandled rejection — log and let the next
+      // cron fire try again. (The manual route has its own .catch; this is the cron equivalent.)
+      try { await runClientSources(client, clients); }
+      catch (e) { console.error(`[scheduler] ${client.name} fetch failed: ${(e as Error).message}`); }
     }));
     n++;
     console.log(`[scheduler] ${client.name} refreshes "${refresh}"`);
 
     if (!isRealtime(client) && client.delivery?.schedule && cron.validate(client.delivery.schedule)) {
       tasks.push(cron.schedule(client.delivery.schedule, async () => {
-        const sent = await deliver(client);
-        if (sent) console.log(`[deliver] ${client.name}: ${sent} signals (scheduled digest)`);
+        try {
+          const sent = await deliver(client);
+          if (sent) console.log(`[deliver] ${client.name}: ${sent} signals (scheduled digest)`);
+        } catch (e) { console.error(`[deliver] ${client.name} digest failed: ${(e as Error).message}`); }
       }));
       n++;
       console.log(`[scheduler] delivery digest @${client.name} on "${client.delivery.schedule}"`);
