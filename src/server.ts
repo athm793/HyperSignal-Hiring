@@ -533,6 +533,11 @@ export function startServer(port: number): void {
   });
 
   // Create or update a client. Validates, persists, hot-reloads schedules + backfills.
+  // Persist the config (fast) and ACKNOWLEDGE immediately, then run the match reconcile in the
+  // background. The reconcile can take a moment on a large job pool (esp. a broad new search that
+  // matches many historical jobs), and there's no reason to hold the Save button hostage to it —
+  // the config is already saved + scheduled; matches populate right after.
+  const reloadSoon = () => setImmediate(() => { try { reload(); } catch (e) { console.error("[clients] post-save reconcile failed:", (e as Error).message); } });
   app.put("/api/clients/:name", (req, res) => {
     try {
       const oldName = req.params.name;
@@ -540,8 +545,8 @@ export function startServer(port: number): void {
       const saved = body.name && body.name !== oldName
         ? renameClient(oldName, body)            // rename (keeps match history)
         : saveClient({ ...body, name: oldName });
-      reload();
       res.json({ ok: true, name: saved.name });
+      reloadSoon();
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     }
@@ -550,8 +555,8 @@ export function startServer(port: number): void {
   app.post("/api/clients", (req, res) => {
     try {
       const saved = saveClient(req.body);
-      reload();
       res.json({ ok: true, name: saved.name });
+      reloadSoon();
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     }

@@ -244,7 +244,24 @@ function wireSortHeaders(theadSel, attr, getSort, getDir, onSort) {
 }
 
 let matchRowsById = {}; // current page's rows, for the detail drawer (rows already carry every facet)
+// Animated skeleton rows for a table body while it loads/refetches — varying bar widths per column so
+// it reads as content settling in, not a progress bar. Shown on foreground loads (view/filter/sort/
+// page/save), never the silent 60s poll (which doesn't call these).
+const SK_W = [82, 55, 90, 48, 70, 62, 78, 52, 66, 84, 58, 74];
+function skeletonRows(cols, n) {
+  const row = '<tr class="sk-row">' + Array.from({ length: cols }, (_, i) => `<td><span class="sk sk-block" style="width:${SK_W[i % SK_W.length]}%"></span></td>`).join("") + "</tr>";
+  return row.repeat(Math.min(Math.max(n, 4), 15));
+}
+const showTableSkeleton = (id, cols, n = 8) => { const el = $(id); if (el) el.innerHTML = skeletonRows(cols, n); };
+// Button busy state: disable + spinner + label while an action is in flight, restore after.
+function setBtnLoading(id, loading, label) {
+  const b = $(id); if (!b) return;
+  if (loading) { if (b.dataset.orig == null) b.dataset.orig = b.innerHTML; b.disabled = true; b.innerHTML = `<span class="btn-spin"></span>${label ? esc(label) : ""}`; }
+  else { b.disabled = false; if (b.dataset.orig != null) { b.innerHTML = b.dataset.orig; delete b.dataset.orig; } }
+}
+
 async function loadMatches() {
+  showTableSkeleton("rows", 12, state.limit);
   const p = filterParams();
   p.set("limit", state.limit); p.set("offset", state.offset);
   const data = await (await fetch("/api/matches?" + p)).json();
@@ -301,6 +318,7 @@ async function loadSystem() {
   loadTechLeaderboard();
 }
 async function loadRuns() {
+  showTableSkeleton("runsRows", 8, runs.limit);
   const p = new URLSearchParams({ limit: runs.limit, offset: runs.offset, sort: runs.sort, dir: runs.dir });
   let d; try { d = await (await fetch("/api/runs?" + p)).json(); } catch { $("runsRows").innerHTML = `<tr><td colspan="8" class="skel">Couldn't load.</td></tr>`; return; }
   runs.total = d.total;
@@ -422,6 +440,7 @@ function coScopeParams() {
   return p;
 }
 async function loadCompanies() {
+  showTableSkeleton("coRows", 7, coState.limit);
   const p = coScopeParams(); p.set("limit", coState.limit); p.set("offset", coState.offset);
   let d; try { d = await (await fetch("/api/companies?" + p)).json(); }
   catch { $("coRows").innerHTML = `<tr><td colspan="7" class="skel">Couldn't load — restart the app to update it.</td></tr>`; return; }
@@ -1280,17 +1299,22 @@ const closeEditor = () => { $("drawerBg").classList.remove("open"); $("drawer").
 async function saveClient() {
   let cfg; try { cfg = collectForm(); } catch (e) { return showMsg(e.message, true); }
   if (!cfg.name) return showMsg("Name is required", true);
-  showMsg("Saving…", false);
   const editing = !!editingName;
-  const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(editingName) : "/api/clients", {
-    method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg)
-  });
-  const data = await res.json();
-  if (!res.ok) return showMsg(data.error || "Save failed", true);
-  showMsg("Saved ✓", false);
-  await loadConfig();
-  if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
-  setTimeout(closeEditor, 450);
+  setBtnLoading("saveBtn", true, "Saving…");
+  showMsg("Saving…", false);
+  try {
+    const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(editingName) : "/api/clients", {
+      method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg)
+    });
+    const data = await res.json();
+    if (!res.ok) { showMsg(data.error || "Save failed", true); return; }
+    showMsg("Saved ✓", false);
+    await loadConfig();
+    if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
+    toast(editing ? `Updated "${cfg.name}"` : `Created "${cfg.name}" — matching jobs…`);
+    setTimeout(closeEditor, 400);
+  } catch (e) { showMsg("Save failed: " + e.message, true); }
+  finally { setBtnLoading("saveBtn", false); }
 }
 
 async function deleteClient() {
@@ -1410,16 +1434,21 @@ async function saveWatchlist() {
   const cfg = collectWatchlist();
   if (!cfg.name) return wlMsg("Name is required", true);
   if (!cfg.search.orgDomains.length) return wlMsg("Add at least one domain to watch", true);
-  wlMsg("Saving…", false);
   const editing = !!wlEditing;
-  const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(wlEditing) : "/api/clients", {
-    method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
-  const data = await res.json();
-  if (!res.ok) return wlMsg(data.error || "Save failed", true);
-  wlMsg("Saved ✓", false);
-  await loadConfig();
-  if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
-  setTimeout(closeWatchlist, 450);
+  setBtnLoading("wlSave", true, "Saving…");
+  wlMsg("Saving…", false);
+  try {
+    const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(wlEditing) : "/api/clients", {
+      method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
+    const data = await res.json();
+    if (!res.ok) { wlMsg(data.error || "Save failed", true); return; }
+    wlMsg("Saved ✓", false);
+    await loadConfig();
+    if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
+    toast(editing ? `Updated "${cfg.name}"` : `Created "${cfg.name}" — matching jobs…`);
+    setTimeout(closeWatchlist, 400);
+  } catch (e) { wlMsg("Save failed: " + e.message, true); }
+  finally { setBtnLoading("wlSave", false); }
 }
 async function deleteWatchlist() {
   if (!wlEditing) return;
@@ -1443,7 +1472,8 @@ $("wlTest").onclick = async () => {
 
 // ---- Help banner (first-run guide; dismissible + reopenable) ----
 const HELP_KEY = "se_help_dismissed";
-if (!localStorage.getItem(HELP_KEY)) $("helpBanner").classList.remove("hidden");
+// The guide is opt-in — summonable any time from the sidebar "How it works" button — so it never eats
+// space on a returning user's screen. (Was auto-shown until dismissed.)
 $("helpClose").onclick = () => { $("helpBanner").classList.add("hidden"); localStorage.setItem(HELP_KEY, "1"); };
 $("helpBtn").onclick = () => $("helpBanner").classList.toggle("hidden");
 
@@ -1818,7 +1848,7 @@ async function acOpenDetail(id) {
   acShow("detail");
   acDetail = { id, es: null, hits: [], status: null, counters: {} };
   $("acDName").textContent = ""; $("acDStatus").innerHTML = ""; $("acParams").innerHTML = "";
-  $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Loading…</td></tr>`;
+  showTableSkeleton("acResultsBody", 6, 8);
   let s;
   try {
     const r = await fetch("/api/account/searches/" + id);
@@ -1943,6 +1973,7 @@ function admFilterParams() {
   return p;
 }
 async function loadAdmin() {
+  showTableSkeleton("admRows", 11, adm.limit);
   const p = admFilterParams(); p.set("limit", adm.limit); p.set("offset", adm.offset);
   let d;
   try { d = await (await fetch("/api/admin/jobs?" + p)).json(); }
