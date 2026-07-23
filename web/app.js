@@ -389,54 +389,94 @@ async function loadTechViewLeaderboard() {
   let d; try { d = await (await fetch("/api/technologies/leaderboard?kind=" + encodeURIComponent(techViewScope))).json(); } catch { box.innerHTML = '<div class="skel" style="padding:14px">Couldn\'t load.</div>'; return; }
   box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
 }
-let techViewSearchWired = false, techViewT;
+let techViewSearchWired = false, techViewWired = false, techViewT;
+let techState = { offset: 0, limit: 60, total: 0, mode: "browse" };
 // One row renderer + click-wire, shared by the default browse list and the search results.
+// A plain readable 2-column table (Technology · Category) — click a row to drill into its jobs.
 function techViewRender(items, emptyMsg) {
-  const res = $("techViewResults");
-  res.innerHTML = items.length
+  const body = $("techViewRows");
+  body.innerHTML = items.length
     ? items.map((it) => `
-      <button type="button" class="tech-res-row" data-tech="${esc(it.name)}" title="Show jobs that mention ${esc(it.name)}">
-        <span class="tech-res-nm">${esc(it.name)}</span>
-        ${it.category ? `<span class="tech-res-cat">${esc(it.category)}</span>` : ""}
-        <span class="tech-res-n">${it.companies ? fmtNum(it.companies) + " cos" : ""}</span>
-      </button>`).join("")
-    : `<div class="tech-ms-empty">${esc(emptyMsg)}</div>`;
-  res.querySelectorAll("[data-tech]").forEach((b) => b.onclick = () => openTechInJobs(b.dataset.tech));
+      <tr class="tech-row" data-tech="${esc(it.name)}" title="Show jobs that mention ${esc(it.name)}">
+        <td class="tech-nm">${esc(it.name)}</td>
+        <td class="tech-cat">${it.category ? esc(it.category) : '<span class="qb-dash">—</span>'}</td>
+      </tr>`).join("")
+    : `<tr><td colspan="2" class="empty" style="padding:34px 18px">${esc(emptyMsg)}</td></tr>`;
+  body.querySelectorAll("[data-tech]").forEach((r) => r.onclick = () => openTechInJobs(r.dataset.tech));
 }
-// Default (no query): browse the dictionary, most-adopted first — so the tab actually SHOWS technologies.
+function renderTechPager() {
+  const pager = $("techPager"); if (!pager) return;
+  if (techState.mode !== "browse" || techState.total <= techState.limit) { pager.style.display = "none"; return; }
+  pager.style.display = "";
+  const start = techState.total ? techState.offset + 1 : 0, end = Math.min(techState.offset + techState.limit, techState.total);
+  $("techPageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(techState.total)}`;
+  $("techPageNum").textContent = `Page ${Math.floor(techState.offset / techState.limit) + 1} of ${Math.max(1, Math.ceil(techState.total / techState.limit))}`;
+  $("techPrev").disabled = techState.offset === 0;
+  $("techNext").disabled = end >= techState.total;
+}
+// Default (no query): browse the dictionary, most-adopted first, PAGINATED — so the tab actually SHOWS
+// technologies and scales past the top handful.
 async function techViewBrowse() {
-  $("techViewResults").innerHTML = '<div class="tech-ms-empty">Loading technologies…</div>';
+  techState.mode = "browse";
+  showTableSkeleton("techViewRows", 2, 12);
   let items = [], total = 0;
-  try { const d = await (await fetch("/api/technologies?limit=200")).json(); items = d.items || []; total = d.total || d.count || items.length; } catch { /* best-effort */ }
+  try { const d = await (await fetch(`/api/technologies?limit=${techState.limit}&offset=${techState.offset}`)).json(); items = d.items || []; total = d.total || d.count || items.length; } catch { /* best-effort */ }
+  techState.total = total;
   const cnt = $("techViewCount"); if (cnt) cnt.textContent = total ? `${fmtNum(total)} technologies` : "";
   const guide = $("techViewGuide");
   if (guide) guide.textContent = total
-    ? `Showing the ${fmtNum(items.length)} most-adopted of ${fmtNum(total)} technologies. Type to search the whole dictionary; click any to see every job that mentions it.`
+    ? "Most-adopted first. Type to search the whole dictionary; click any technology to see every job that mentions it."
     : "Import a technology list in Settings to populate the dictionary.";
   techViewRender(items, "No technologies in the dictionary yet.");
+  renderTechPager();
+}
+// Show/hide the Top-in-your-postings panel — OFF by default, matching the companies side panel. Persisted.
+const TECH_LB_KEY = "se_techlb";
+function applyTechLb() {
+  const on = localStorage.getItem(TECH_LB_KEY) === "1";
+  $("techGrid")?.classList.toggle("no-side", !on);
+  const btn = $("techLbToggle");
+  if (btn) {
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    const lbl = $("techLbToggleLbl"); if (lbl) lbl.textContent = on ? "Hide panel" : "Top technologies";
+  }
+  if (on) loadTechViewLeaderboard();
 }
 function loadTechnologiesView() {
-  loadTechViewLeaderboard();
+  applyTechLb();          // loads the leaderboard only if the panel is shown
+  techState.offset = 0;
   techViewBrowse();
   const input = $("techViewSearch");
   if (input && !techViewSearchWired) {
     techViewSearchWired = true;
     input.oninput = () => {
       const q = input.value.trim(); clearTimeout(techViewT);
-      if (!q) { techViewBrowse(); return; }        // cleared → restore the browse list
+      if (!q) { techState.offset = 0; techViewBrowse(); return; } // cleared → back to the paginated browse list
       if (q.length < 2) return;
       techViewT = setTimeout(async () => {
+        techState.mode = "search";
         let items = [];
         try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
         techViewRender(items, "No match in the dictionary.");
+        renderTechPager(); // hides the pager in search mode
       }, 160);
     };
   }
-  $("techViewScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
-    techViewScope = b.dataset.v;
-    $("techViewScope").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
-    loadTechViewLeaderboard();
-  });
+  if (!techViewWired) {
+    techViewWired = true;
+    const techScroll = () => document.querySelector("#viewTechnologies .tech-tbl-scroll");
+    $("techPrev").onclick = () => { techState.offset = Math.max(0, techState.offset - techState.limit); techViewBrowse(); const s = techScroll(); if (s) s.scrollTop = 0; };
+    $("techNext").onclick = () => { techState.offset += techState.limit; techViewBrowse(); const s = techScroll(); if (s) s.scrollTop = 0; };
+    $("techLbToggle").onclick = () => {
+      localStorage.setItem(TECH_LB_KEY, localStorage.getItem(TECH_LB_KEY) === "1" ? "0" : "1");
+      applyTechLb();
+    };
+    $("techViewScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
+      techViewScope = b.dataset.v;
+      $("techViewScope").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+      loadTechViewLeaderboard();
+    });
+  }
 }
 
 // ---- Companies view (hiring-signal rollup + score + GTM export) ----

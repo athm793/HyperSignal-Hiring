@@ -405,13 +405,31 @@
   .tech-ms-empty { padding: 10px 9px; font-size: 12.5px; color: var(--faint); }
 
   /* Technologies view (dedicated tab) */
-  .tech-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
-  @media (max-width: 900px) { .tech-grid { grid-template-columns: 1fr; } }
-  .tech-search-wrap { padding: 14px; }
+  #viewTechnologies .wrap { overflow-y: auto; }
+  .tech-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 18px; align-items: start; }
+  /* Leaderboard panel is optional (toggle) — hidden by default, matching the companies side panel. */
+  .tech-grid.no-side { grid-template-columns: 1fr; }
+  .tech-grid.no-side #techLbPanel { display: none; }
+  @media (max-width: 900px) { .tech-grid, .tech-grid.no-side { grid-template-columns: 1fr; } }
+  .tech-lb { max-height: 62vh; overflow-y: auto; }
+  .tech-search-wrap { padding: 14px 14px 0; }
+  .tech-pager { margin-top: 2px; padding: 10px 14px; border-top: 1px solid var(--line2); }
+  /* Dictionary browse — a plain readable table (Technology · Category), clickable rows */
+  .tech-tbl-scroll { max-height: 60vh; overflow-y: auto; margin-top: 12px; }
+  .tech-tbl { width: 100%; border-collapse: collapse; }
+  .tech-tbl th { text-align: left; }
+  .tech-tbl .ta-r { text-align: right; }
+  .tech-row { cursor: pointer; }
+  .tech-row:hover { background: var(--row-hover); }
+  .tech-nm { font-weight: 600; color: var(--ink); }
+  .tech-cat { color: var(--muted); }
   #techViewSearch { width: 100%; appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
     border-radius: 10px; padding: 11px 13px; font-size: 14px; font-family: inherit; outline: none; }
   #techViewSearch:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .tech-results { margin-top: 10px; max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+  /* Width-filling grid — when the leaderboard panel is hidden the browse list flows into multiple
+     columns to use the reclaimed width (no dead space) rather than one narrow column. */
+  .tech-results { margin-top: 10px; max-height: 58vh; overflow-y: auto;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 2px 14px; align-content: start; }
   .tech-res-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; width: 100%; text-align: left;
     background: none; border: none; font: inherit; cursor: pointer; padding: 10px 10px; border-radius: 9px; transition: background .12s; }
   .tech-res-row:hover { background: var(--accent-soft); }

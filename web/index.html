@@ -465,16 +465,35 @@
     <h2>Technologies</h2>
     <p class="view-sub">Search the detection dictionary, see which technologies your matched postings mention most, and jump to every job using one.</p>
   </div>
-  <div class="tech-grid">
+  <div class="wrap">
+  <div class="tech-grid no-side" id="techGrid">
     <div class="panel">
-      <div class="panel-head"><h2>Browse the dictionary</h2><span class="meta" id="techViewCount">—</span></div>
+      <div class="panel-head">
+        <h2>Browse the dictionary</h2>
+        <div class="ph-actions">
+          <span class="meta" id="techViewCount">—</span>
+          <button class="pill cb-side-toggle" id="techLbToggle" type="button" aria-pressed="false" title="Show or hide the Top-in-your-postings side panel">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg>
+            <span id="techLbToggleLbl">Top technologies</span>
+          </button>
+        </div>
+      </div>
       <div class="tech-search-wrap">
         <input type="search" id="techViewSearch" placeholder="Search technologies — e.g. React, Kubernetes, Salesforce…" autocomplete="off" />
-        <div class="guide" id="techViewGuide" style="margin:8px 0 0">The most widely-adopted technologies are listed below. Click any one to see every job in your database that mentions it.</div>
-        <div id="techViewResults" class="tech-results"></div>
+        <div class="guide" id="techViewGuide" style="margin:8px 0 0">The most widely-adopted technologies are listed below. Click any row to see every job in your database that mentions it.</div>
+      </div>
+      <div class="tbl-scroll tech-tbl-scroll">
+        <table class="tech-tbl">
+          <thead><tr><th>Technology</th><th>Category</th></tr></thead>
+          <tbody id="techViewRows"></tbody>
+        </table>
+      </div>
+      <div class="pager tech-pager" id="techPager" style="display:none">
+        <span class="info" id="techPageInfo"></span>
+        <div class="ctrls"><button id="techPrev">‹ Prev</button><span class="page" id="techPageNum"></span><button id="techNext">Next ›</button></div>
       </div>
     </div>
-    <div class="panel">
+    <div class="panel" id="techLbPanel">
       <div class="panel-head">
         <h2>Top in your postings</h2>
         <div class="seg2" id="techViewScope">
@@ -485,6 +504,7 @@
       <div class="guide" style="margin:0 14px 8px">Most-mentioned technologies across your matched postings in scope. Click one to drill in.</div>
       <div id="techViewLb" class="tech-lb"><div class="skel" style="padding:14px">Loading…</div></div>
     </div>
+  </div>
   </div>
 </section>
 </main>
