@@ -267,6 +267,11 @@ export function dbSaveSettings(s: AppSettings): void {
   setSetting.run("webhookBatchSize", String(s.webhookBatchSize));
   setSetting.run("fetchSpeed", String(s.fetchSpeed));
 }
+// Generic meta key/value (reuses the settings table) — e.g. the match-backfill config fingerprint that
+// lets boot skip the full match reconcile when no search/watchlist config has changed.
+const getSettingStmt = db.prepare("SELECT value FROM settings WHERE key = ?");
+export function dbGetMeta(key: string): string | null { const r = getSettingStmt.get(key) as { value: string } | undefined; return r ? r.value : null; }
+export function dbSetMeta(key: string, value: string): void { setSetting.run(key, value); }
 
 // ---- Account-check cache (per company → its hiring.cafe jobs, with a TTL) ----
 /** Return cached jobs for the given normalized keys that are still fresh (within ttlHours). */
