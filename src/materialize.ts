@@ -78,6 +78,15 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
     out.push({ type: "hcorg", interval: DUMMY_INTERVAL, domain, maxPages: d.hc } as SourceConfig);
   }
 
+  // Opt-in free remote boards (RemoteOK + WeWorkRemotely) — search-only, unfiltered feeds refined
+  // locally by the matcher's keyword filter. One source pulls the whole feed; the matcher keeps only
+  // roles matching this search's keywords.
+  // (watchlists already returned above, so this is a keyword search)
+  const extraBoards = (s.extraBoards ?? []).filter(Boolean);
+  if (extraBoards.length) {
+    out.push({ type: "remoteboards", interval: DUMMY_INTERVAL, boards: extraBoards } as SourceConfig);
+  }
+
   // Local tier — Craigslist + SimplyHired (keyword + location only; the matcher refines).
   if (local) {
     out.push({ type: "craigslist", interval: DUMMY_INTERVAL, cities: deriveCities(label),

@@ -21,6 +21,8 @@ const clientSchema = z.object({
     sourceMode: z.enum(["corporate", "corporate_local"]).optional(),
     orgDomains: strArr,                              // hiring.cafe /org/<domain> deterministic monitoring
     includeOrgJobs: z.boolean().optional(),          // search-only: also match org rows fetched by other monitors/account-checks
+    useAts: z.boolean().optional(),                  // default true: also pull each domain's Greenhouse/Lever/Ashby board
+    extraBoards: z.array(z.enum(["remoteok", "wwr"])).optional(), // search-only opt-in free remote boards
     locations: z.array(z.any()).optional(),         // hiring.cafe placeDetail objects
     workplaceTypes: strArr,
     commitmentTypes: strArr,

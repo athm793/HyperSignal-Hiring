@@ -214,6 +214,13 @@
     </div>
     <label class="check" style="margin-top:2px"><input type="checkbox" id="fIncludeOrg" /> Also include roles from companies I track elsewhere <span class="tip" data-tip="On: this search also matches roles at companies in your watchlists and account checks, not just the keyword results and domains above. Off (default): the search stays limited to what it fetches itself, so unrelated tracked companies don't bleed in.">i</span></label>
     <div class="field">
+      <label>Also search free remote boards <span class="hint">extra coverage for remote roles</span> <span class="tip" data-tip="Pulls matching roles from RemoteOK and WeWorkRemotely (free public feeds) alongside hiring.cafe. Filtered by your keywords. Off by default.">i</span></label>
+      <div class="inline" style="gap:14px">
+        <label class="check"><input type="checkbox" id="fBoardRemoteok" /> RemoteOK</label>
+        <label class="check"><input type="checkbox" id="fBoardWwr" /> WeWorkRemotely</label>
+      </div>
+    </div>
+    <div class="field">
       <label>Exclude words <span class="hint">drop postings containing these</span></label>
       <textarea id="fExclude" rows="2" placeholder="senior&#10;manager"></textarea>
     </div>

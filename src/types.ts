@@ -45,7 +45,7 @@ export interface CompanySignalRules {
 }
 
 export interface SourceConfig {
-  type: "hiringcafe" | "hcorg" | "craigslist" | "simplyhired" | "ats";
+  type: "hiringcafe" | "hcorg" | "craigslist" | "simplyhired" | "ats" | "remoteboards";
   interval: string;          // cron expression
   enabled?: boolean;         // default true
   /** Scheduled re-fetch: sort newest-first and stop paginating once a whole page is already stored.

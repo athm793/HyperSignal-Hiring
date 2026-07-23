@@ -747,6 +747,9 @@ function fillForm(c) {
   $("fSearchDepth").value = s.searchDepth || "deep";
   $("fCadence").value = c.refreshCron || "0 * * * *";
   $("fIncludeOrg").checked = !!s.includeOrgJobs;
+  const boards = s.extraBoards || [];
+  $("fBoardRemoteok").checked = boards.includes("remoteok");
+  $("fBoardWwr").checked = boards.includes("wwr");
   $("fWebhook").value = c.delivery?.webhook_url || "";
   fillHcFilters("f", s);
 }
@@ -759,6 +762,7 @@ function collectForm() {
       excludeCompanies: lines("fExcludeCompanies"),
       orgDomains: lines("fOrgDomains"),
       includeOrgJobs: $("fIncludeOrg").checked,
+      extraBoards: [...($("fBoardRemoteok").checked ? ["remoteok"] : []), ...($("fBoardWwr").checked ? ["wwr"] : [])],
       searchDepth: $("fSearchDepth").value || "deep",
       ...collectHcFilters("f"),
     },

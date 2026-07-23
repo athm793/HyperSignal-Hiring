@@ -6,6 +6,7 @@ import { craigslistAdapter } from "./craigslist.ts";
 import { hiringCafeAdapter, hiringCafeOrgAdapter } from "./hiringcafe.ts";
 import { simplyHiredAdapter } from "./simplyhired.ts";
 import { atsAdapter } from "./ats.ts";
+import { remoteBoardsAdapter } from "./remoteBoards.ts";
 
 type Adapter = (cfg: SourceConfig) => Promise<RawJob[]>;
 
@@ -15,6 +16,7 @@ const registry: Record<string, Adapter> = {
   craigslist: craigslistAdapter,
   simplyhired: simplyHiredAdapter,
   ats: atsAdapter,               // direct Greenhouse/Lever/Ashby boards (free public JSON)
+  remoteboards: remoteBoardsAdapter, // opt-in RemoteOK + WeWorkRemotely feeds
 };
 
 export function getAdapter(type: string): Adapter | undefined {
