@@ -145,6 +145,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_signals_created ON signals(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_signals_client ON signals(client);
   CREATE INDEX IF NOT EXISTS idx_signals_domain ON signals(domain);
+  -- per-company history lookups ("was <domain> funded in the past year?"): domain + type, plus the
+  -- event date so the range filter stays fast over a large retained history.
+  CREATE INDEX IF NOT EXISTS idx_signals_domain_type ON signals(domain, type);
+  CREATE INDEX IF NOT EXISTS idx_signals_observed ON signals(observed_at);
   -- Per-domain snapshot state for change detection: a signal = a DIFF between scans. First scan of a
   -- (domain, producer) is baseline-only (rows written, no signals) so history never floods webhooks.
   CREATE TABLE IF NOT EXISTS domain_state (
@@ -720,20 +724,37 @@ export function dbInsertSignal(s: SignalRow): boolean {
   );
   return Number(r.changes) > 0;
 }
-export interface SignalFilter { client?: string; clients?: string[]; checkId?: string; types?: string[]; q?: string; limit?: number; offset?: number }
-/** Paginated signal feed, newest first. Scope by watchlist client(s) or a one-off check. */
+// The best-known event date for a signal: when the underlying event actually happened (observed_at,
+// e.g. a funding filing date) falling back to when we recorded it. Used for every date-range query so
+// "funded in the past year" means the FUNDING date, not the scan date.
+const SIGNAL_EVENT_DATE = "COALESCE(observed_at, created_at)";
+export interface SignalFilter {
+  client?: string; clients?: string[]; checkId?: string; types?: string[]; q?: string;
+  domain?: string;          // exact-domain scope (per-company history lookups)
+  since?: string; until?: string; // event-date range (ISO/date strings), inclusive
+  history?: boolean;        // include dismissed signals — a dismissed signal must stay in the record
+  limit?: number; offset?: number;
+}
+/** Paginated signal list. Scope by watchlist client(s)/check, filter by type/text/domain, and — for
+ * historical reference ("was this company funded in the past year?") — by an event-date range and
+ * whether to include dismissed rows. Ordered by event date when a range is set, else newest-recorded. */
 export function dbListSignals(f: SignalFilter): { total: number; items: Array<Record<string, unknown>> } {
-  const w: string[] = ["dismissed = 0"]; const p: (string | number)[] = [];
+  const w: string[] = []; const p: (string | number)[] = [];
+  if (!f.history) w.push("dismissed = 0"); // default feed hides dismissed; history mode keeps them
   if (f.client) { w.push("client = ?"); p.push(f.client); }
   else if (f.clients) { if (!f.clients.length) w.push("1=0"); else { w.push(`client IN (${f.clients.map(() => "?").join(",")})`); p.push(...f.clients); } }
   if (f.checkId) { w.push("check_id = ?"); p.push(f.checkId); }
+  if (f.domain) { w.push("domain = ?"); p.push(f.domain); }
   if (f.types?.length) { w.push(`type IN (${f.types.map(() => "?").join(",")})`); p.push(...f.types); }
   if (f.q) { w.push("(company LIKE ? OR domain LIKE ? OR title LIKE ?)"); const like = `%${f.q}%`; p.push(like, like, like); }
-  const clause = `WHERE ${w.join(" AND ")}`;
+  if (f.since) { w.push(`${SIGNAL_EVENT_DATE} >= ?`); p.push(f.since); }
+  if (f.until) { w.push(`${SIGNAL_EVENT_DATE} <= ?`); p.push(f.until); }
+  const clause = w.length ? `WHERE ${w.join(" AND ")}` : "";
+  const order = (f.since || f.until) ? `${SIGNAL_EVENT_DATE} DESC, id DESC` : "created_at DESC, id DESC";
   const total = (db.prepare(`SELECT COUNT(*) c FROM signals ${clause}`).get(...p) as { c: number }).c;
   const items = db.prepare(
     `SELECT id, domain, company, type, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
-     FROM signals ${clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+     FROM signals ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`,
   ).all(...p, Math.min(f.limit ?? 15, 200), Math.max(f.offset ?? 0, 0)) as Array<Record<string, unknown>>;
   return { total, items };
 }

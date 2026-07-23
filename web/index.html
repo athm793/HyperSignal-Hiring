@@ -483,7 +483,16 @@
           <button class="pill ms-btn" id="msSigTypeBtn">Signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
           <div class="ms-panel" id="msSigTypePanel"></div>
         </div>
+        <select id="sigWhen" class="sig-monitor" aria-label="When" title="Filter by when the signal happened (the event date, e.g. the funding filing date)">
+          <option value="">Any time</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 3 months</option>
+          <option value="180">Last 6 months</option>
+          <option value="365">Last 12 months</option>
+          <option value="730">Last 2 years</option>
+        </select>
         <input type="search" id="sigQ" placeholder="Search company, domain, or signal…" />
+        <label class="sig-histtog" title="Include signals you've dismissed — keeps the full historical record searchable"><input type="checkbox" id="sigHistory" /> All history</label>
         <span class="cb-actions"><button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button></span>
       </span>
     </div>

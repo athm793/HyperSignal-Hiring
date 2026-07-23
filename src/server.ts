@@ -196,6 +196,10 @@ export function startServer(port: number): void {
       checkId: q.check ? String(q.check) : undefined,
       types: parseList(q.types),
       q: q.q ? String(q.q) : undefined,
+      domain: q.domain ? String(q.domain) : undefined,
+      since: q.since ? String(q.since) : undefined,   // event-date range for historical lookups
+      until: q.until ? String(q.until) : undefined,
+      history: q.history === "1" || q.history === "true", // include dismissed = full record
       limit: Math.min(Number(q.limit) || 15, 200),
       offset: Math.max(Number(q.offset) || 0, 0),
     }));

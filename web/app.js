@@ -568,7 +568,7 @@ const SIGNAL_GLOSSARY = {
   "8-K": "8-K = a filing for a major corporate event (acquisition, exec change, etc.).",
   "S-1": "S-1 = the registration a company files to go public (IPO).",
 };
-const sigState = { client: "", typeSel: [], q: "", offset: 0, limit: 15, total: 0 };
+const sigState = { client: "", typeSel: [], q: "", since: "", history: false, offset: 0, limit: 15, total: 0 };
 const sigFamily = (type) => String(type).split("-")[0];
 const sigLabel = (type) => (SIGNAL_TYPES.find(([v]) => v === type) || [null, type])[1];
 const sigExplain = (type) => SIGNAL_EXPLAIN[type] || "";
@@ -634,6 +634,8 @@ async function loadSignals() {
   if (sigState.client) p.set("client", sigState.client);
   if (sigState.typeSel.length) p.set("types", sigState.typeSel.join(","));
   if (sigState.q) p.set("q", sigState.q);
+  if (sigState.since) p.set("since", sigState.since);        // event-date range (from the "When" filter)
+  if (sigState.history) p.set("history", "1");               // include dismissed = full record
   p.set("limit", sigState.limit); p.set("offset", sigState.offset);
   let d;
   try { d = await fjson("/api/signals?" + p); }
@@ -733,6 +735,14 @@ async function loadSignalsView() {
       sigState.offset = 0; loadSignals();
     });
     let sq; $("sigQ").oninput = () => { clearTimeout(sq); sq = setTimeout(() => { sigState.q = $("sigQ").value.trim(); sigState.offset = 0; loadSignals(); }, 250); };
+    // "When" range → the earliest event date to include (event date = observed_at, else created_at).
+    $("sigWhen").onchange = () => {
+      const days = Number($("sigWhen").value) || 0;
+      sigState.since = days ? new Date(Date.now() - days * 86400e3).toISOString().slice(0, 10) : "";
+      sigState.offset = 0; loadSignals();
+    };
+    // "All history" → include dismissed signals so nothing is lost from the record once handled.
+    $("sigHistory").onchange = () => { sigState.history = $("sigHistory").checked; sigState.offset = 0; loadSignals(); };
     $("sigPrev").onclick = () => { sigState.offset = Math.max(0, sigState.offset - sigState.limit); loadSignals(); };
     $("sigNext").onclick = () => { sigState.offset += sigState.limit; loadSignals(); };
     $("sigScanBtn").onclick = async () => {
