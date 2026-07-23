@@ -21,7 +21,7 @@ const ICONS = {
   hide: SVG('<path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 10 8 10 8a18 18 0 0 1-2.16 3.19M6.6 6.6A18 18 0 0 0 2 12s3 8 10 8a9 9 0 0 0 5.4-1.6"/><path d="M3 3l18 18"/>'),
 };
 const icon = (n) => ICONS[n] || "";
-const state = { offset: 0, limit: 25, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
+const state = { offset: 0, limit: 15, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
   kind: "search", view: "clients", seniSel: [], techSel: [], postTab: "postings", starredOnly: false,
   // advanced-filter trees per scope ("m:search" | "m:watchlist" | "admin" | "checking"), persisted
   adv: (() => { try { return JSON.parse(localStorage.getItem("se_adv") || "{}"); } catch { return {}; } })() };
@@ -153,6 +153,9 @@ function applyKindChrome() {
 }
 function showView(view) {
   const changing = state.view !== view;
+  // Leaving Signals/Checking must tear down any open detail SSE stream — otherwise a running
+  // signal-check / account-check keeps an EventSource consuming after the view is hidden.
+  if (changing) { scCloseStream(); acCloseStream(); }
   state.view = view;
   localStorage.setItem("se_view", view); // persist the active tab across reload/restart
   document.querySelectorAll(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
@@ -605,8 +608,12 @@ function renderSigBreakdown(byType) {
   box.querySelectorAll(".sb-cell").forEach((el) => {
     el.onclick = () => {
       const type = el.getAttribute("data-type");
-      // Toggle: clicking the already-filtered type clears the filter.
-      sigState.typeSel = (sigState.typeSel.length === 1 && sigState.typeSel[0] === type) ? [] : [type];
+      // Toggle: clicking the already-filtered type clears the filter. Mutate typeSel IN PLACE — the
+      // Signal multiselect closed over this exact array reference, so reassigning it would desync the
+      // dropdown from the applied filter (matches the app's openTechInJobs pattern).
+      const wasActive = sigState.typeSel.length === 1 && sigState.typeSel[0] === type;
+      sigState.typeSel.length = 0;
+      if (!wasActive) sigState.typeSel.push(type);
       syncSigTypeBtn();
       sigState.offset = 0; loadSignals();
     };
@@ -1086,7 +1093,9 @@ async function refreshUnseenBadges() {
 function fmtSalary(r) {
   const lo = Number(r.compMin) || 0, hi = Number(r.compMax) || 0;
   if (!lo && !hi) return '<span style="color:var(--faint)">—</span>';
-  const cur = ({ USD: "$", EUR: "€", GBP: "£", CAD: "$", AUD: "$", INR: "₹" })[r.currency] || (r.currency ? r.currency + " " : "$");
+  // Unmapped codes (SGD/BRL/MXN and any scraped value) fall through to the raw string, which is
+  // inserted via innerHTML by every caller — escape it so a hostile currency field can't inject markup.
+  const cur = ({ USD: "$", EUR: "€", GBP: "£", CAD: "$", AUD: "$", INR: "₹" })[r.currency] || (r.currency ? esc(r.currency) + " " : "$");
   const k = (n) => n >= 1000 ? (n % 1000 === 0 ? (n / 1000) + "k" : (n / 1000).toFixed(0) + "k") : String(n);
   const body = (lo && hi) ? `${k(lo)}–${k(hi)}` : (lo ? `${k(lo)}+` : `≤${k(hi)}`);
   return `${cur}${body}`;
@@ -2573,7 +2582,9 @@ $("admSelAll").onchange = () => {
 };
 async function admOpenEdit(id) {
   adm.editing = id; $("admMsg").textContent = "";
-  const j = await (await fetch("/api/admin/jobs/" + id)).json();
+  let j;
+  try { const r = await fetch("/api/admin/jobs/" + id); if (!r.ok) throw new Error("HTTP " + r.status); j = await r.json(); }
+  catch { adm.editing = null; toast("Couldn't load this record — try again", true); return; } // don't open a blank/stale drawer
   $("admfTitle").value = j.title || ""; $("admfCompany").value = j.company || ""; $("admfDomain").value = j.domain || "";
   $("admfLocation").value = j.location || ""; $("admfState").value = j.state || "";
   $("admfStatus").value = j.status || "open"; $("admfRemote").value = j.remote ? "1" : "0";
