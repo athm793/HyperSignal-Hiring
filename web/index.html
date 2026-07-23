@@ -470,27 +470,26 @@
     <p class="view-sub">Sales signals beyond job posts — hiring velocity, tech changes, and more, per watched company.</p>
   </div>
   <div class="wrap">
-    <div class="viewbar"><div class="seg" id="sigTabs" role="tablist">
-      <button type="button" data-tab="feed" class="active">Feed</button>
-      <button type="button" data-tab="checks">Checks</button>
-    </div></div>
+    <!-- Single control line: view picker (Feed/Checks) + monitor + filters + search, like every other page -->
+    <div class="ctrlbar">
+      <label class="client-sel" title="Feed or Checks">
+        <span class="cs-ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
+        <select id="sigTabSel" aria-label="Signals view"><option value="feed">Feed</option><option value="checks">Checks</option></select>
+      </label>
+      <!-- feed-only filters (hidden on the Checks view) -->
+      <span id="sigFeedControls" style="display:contents">
+        <select id="sigClient" class="sig-monitor" aria-label="Monitor" title="Scope to one monitor"></select>
+        <div class="ms" id="msSigType">
+          <button class="pill ms-btn" id="msSigTypeBtn">Signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+          <div class="ms-panel" id="msSigTypePanel"></div>
+        </div>
+        <input type="search" id="sigQ" placeholder="Search company, domain, or signal…" />
+        <span class="cb-actions"><button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button></span>
+      </span>
+    </div>
 
     <!-- SUB-TAB: live signal feed (continuous monitoring) -->
     <div id="sigTabFeed">
-    <div class="ctrlbar">
-      <label class="client-sel" title="Scope to one monitor">
-        <span class="cs-ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
-        <select id="sigClient" aria-label="Monitor"></select>
-      </label>
-      <div class="ms" id="msSigType">
-        <button class="pill ms-btn" id="msSigTypeBtn">Signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
-        <div class="ms-panel" id="msSigTypePanel"></div>
-      </div>
-      <input type="search" id="sigQ" placeholder="Search company, domain, or signal…" />
-      <div class="cb-actions">
-        <button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button>
-      </div>
-    </div>
     <div class="stats" id="sigStats"></div>
     <div class="panel">
       <div class="panel-head"><h2>Signal feed</h2><span class="meta" id="sigMeta"></span></div>

@@ -712,12 +712,13 @@ async function loadSignalsView() {
 let sigTab = "feed", scScreen = "list", scId = null, scEs = null, scSnapshot = null;
 function sigShowTab(tab) {
   sigTab = tab;
-  $("sigTabs").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  const sel = $("sigTabSel"); if (sel && sel.value !== tab) sel.value = tab;
+  $("sigFeedControls").style.display = tab === "feed" ? "contents" : "none"; // hide feed filters on Checks
   $("sigTabFeed").style.display = tab === "feed" ? "" : "none";
   $("sigTabChecks").style.display = tab === "checks" ? "" : "none";
   if (tab === "checks") { scCloseStream(); scShow("list"); scLoadList(); }
 }
-$("sigTabs").querySelectorAll("button").forEach((b) => b.onclick = () => sigShowTab(b.dataset.tab));
+$("sigTabSel").onchange = () => sigShowTab($("sigTabSel").value);
 function scShow(screen) {
   scScreen = screen;
   $("scScreenList").style.display = screen === "list" ? "" : "none";

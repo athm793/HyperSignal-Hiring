@@ -92,11 +92,11 @@
   .client-sel { position: relative; display: inline-flex; align-items: center; flex: none; }
   .client-sel .cs-ic { position: absolute; left: 11px; display: inline-flex; color: var(--accent); pointer-events: none; }
   .client-sel .cs-ic .ic { width: 15px; height: 15px; }
-  #clientSelect { height: var(--control-h); min-width: 172px; max-width: 300px; padding-left: 34px; font-weight: 650;
+  .client-sel select { height: var(--control-h); min-width: 172px; max-width: 300px; padding-left: 34px; font-weight: 650;
     color: var(--accent-strong); background-color: var(--accent-soft); border-color: var(--accent-line);
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%230f766e' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); }
-  #clientSelect:hover { border-color: var(--accent); }
-  #clientSelect:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .client-sel select:hover { border-color: var(--accent); }
+  .client-sel select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   .setup { margin: 0 2px 10px; }
   .setup:empty { margin: 0; }
   /* Optional side panel toggle (Top hiring companies) */
@@ -406,6 +406,7 @@
 
   /* Signals view */
   #viewSignals .wrap { overflow-y: auto; }
+  .sig-monitor { min-width: 150px; max-width: 260px; }
   /* Signal feed — solid per-family type pills (family = the type's first segment) */
   .sig-pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 9px;
     font-size: 11px; font-weight: 700; color: #fff; white-space: nowrap; background: #475569; }
