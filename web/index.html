@@ -535,6 +535,11 @@
       <!-- SCREEN: saved checks -->
       <div id="scScreenList">
         <div class="guide">Check <b>multiple signals at once</b> on a list of company domains — upload or paste the list, tick the signal types, run. Results build live per domain, are <b>saved here</b>, and export to CSV.</div>
+        <!-- Quick single-domain check: run every producer on one company right now (no saved check). -->
+        <div class="sig-quickcheck">
+          <input type="text" id="sigQuickDomain" placeholder="Check one company now — e.g. stripe.com" aria-label="Domain to check" />
+          <button class="btn primary" id="sigQuickBtn" type="button">Check now</button>
+        </div>
         <div class="ac-listbar">
           <input type="search" id="scSearch" placeholder="Search saved signal checks by name…" />
           <button class="btn primary" id="scNewBtn" type="button">+ New signal check</button>
@@ -742,7 +747,7 @@
     <button class="x" id="sigDCloseX" title="Close">&times;</button>
   </header>
   <div class="body" id="sigDBody"></div>
-  <footer>
+  <footer id="sigDrawerFoot">
     <button class="btn danger" id="sigDDismiss" type="button">Dismiss signal</button>
     <a class="btn primary" id="sigDOpen" target="_blank" rel="noopener" style="display:none">Open source</a>
   </footer>

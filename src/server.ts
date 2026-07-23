@@ -9,10 +9,10 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
-  dbListSignals, dbDismissSignal, dbSignalStats,
+  dbListSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
   dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
-import { SIGNAL_PRODUCERS, runClientSignals } from "./signals/index.ts";
+import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
 import { deliverSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
@@ -207,6 +207,21 @@ export function startServer(port: number): void {
   });
   app.get("/api/signals/stats", (req, res) => {
     res.json(dbSignalStats({ client: req.query.client ? String(req.query.client) : undefined }));
+  });
+  // Current-state flags for one domain (the per-company signal panel — no re-scan).
+  app.get("/api/signals/flags", (req, res) => {
+    const domain = req.query.domain ? String(req.query.domain) : "";
+    if (!domain) return res.status(400).json({ error: "domain required" });
+    res.json({ domain, flags: dbGetDomainFlags(domain) });
+  });
+  // On-demand check of ONE domain across all (or the chosen) producers — runs now, returns per-producer
+  // facts + flags, and persists flags + new signals (so the job-view filters pick it up immediately).
+  app.post("/api/signals/check-domain", async (req, res) => {
+    const domain = req.body?.domain ? String(req.body.domain) : "";
+    if (!domain) return res.status(400).json({ error: "domain required" });
+    const keys = Array.isArray(req.body?.signals) ? req.body.signals.map(String) : undefined;
+    try { res.json(await checkDomainNow(domain, keys)); }
+    catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
   app.post("/api/signals/:id/dismiss", (req, res) => {
     const id = Number(req.params.id);

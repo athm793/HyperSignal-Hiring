@@ -676,6 +676,7 @@ async function loadSignals() {
 const closeSigDrawer = () => { $("sigBg").classList.remove("open"); $("sigDrawer").classList.remove("open"); };
 function openSignalDrawer(s) {
   if (!s) return;
+  const footer = $("sigDrawerFoot"); if (footer) footer.style.display = ""; // restore (openDomainCheck hides it)
   const detail = sigParseDetail(s);
   $("sigDTitle").textContent = sigLabel(s.type);
   const factRows = detail && typeof detail === "object"
@@ -713,6 +714,42 @@ function openSignalDrawer(s) {
 }
 $("sigDCloseX") && ($("sigDCloseX").onclick = closeSigDrawer);
 $("sigBg") && ($("sigBg").onclick = closeSigDrawer);
+// Quick single-domain check (Checks tab): run every producer on one company on demand.
+$("sigQuickBtn") && ($("sigQuickBtn").onclick = () => { const v = $("sigQuickDomain").value.trim(); if (v) openDomainCheck(v); });
+$("sigQuickDomain") && $("sigQuickDomain").addEventListener("keydown", (e) => { if (e.key === "Enter") { const v = e.target.value.trim(); if (v) openDomainCheck(v); } });
+
+// On-demand per-company / single-domain signal check: runs every producer NOW, shows facts + a
+// hit/no badge per signal, and persists flags + new signals (so the "Company signal" filters update).
+// Fast on-demand set — excludes ads (real browser, ~40s) and subdomains (crt.sh, ~25s) so an inline
+// check stays responsive; those two run in a full saved signal check (which streams progress).
+const QUICK_CHECK_SIGNALS = ["velocity", "dns", "ats", "edgar", "warn", "apps", "ph", "news", "tech"];
+async function openDomainCheck(domain) {
+  domain = String(domain || "").trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  if (!domain) return;
+  const footer = $("sigDrawerFoot"); if (footer) footer.style.display = "none";
+  $("sigDTitle").textContent = "Signal check";
+  const skel = [0, 1, 2, 3].map(() => `<div class="scp-skel"></div>`).join("");
+  $("sigDBody").innerHTML = `<div class="jd-head"><div class="sig-drawer-title">Checking ${esc(domain)}…</div>
+    <div class="jd-co">Running every signal producer — this can take a moment</div></div><div class="sig-check-list">${skel}</div>`;
+  $("sigBg").classList.add("open"); $("sigDrawer").classList.add("open");
+  let d;
+  try { d = await (await fetch("/api/signals/check-domain", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain, signals: QUICK_CHECK_SIGNALS }) })).json(); }
+  catch { $("sigDBody").innerHTML = `<div class="jd-head"><div class="sig-drawer-title">Check failed</div></div><div class="sig-explain">Couldn't reach the server — try again.</div>`; return; }
+  if (d.error) { $("sigDBody").innerHTML = `<div class="jd-head"><div class="sig-drawer-title">${esc(d.error)}</div></div>`; return; }
+  const badge = (r) => r.error ? `<span class="scp-badge err">error</span>`
+    : r.hit === true ? `<span class="scp-badge yes">yes</span>` : r.hit === false ? `<span class="scp-badge no">no</span>` : `<span class="scp-badge na">—</span>`;
+  const rows = (d.results || []).map((r) => {
+    const facts = Object.entries(r.facts || {}).map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${esc(String(v))}</span></div>`).join("");
+    return `<div class="scp"><div class="scp-head"><span class="scp-label">${esc(r.label)}</span>${badge(r)}</div>
+      ${r.summary ? `<div class="scp-sum">${esc(r.summary)}</div>` : ""}
+      ${r.error ? `<div class="scp-err">${esc(r.error)}</div>` : facts ? `<div class="jd-facts">${facts}</div>` : ""}</div>`;
+  }).join("");
+  $("sigDBody").innerHTML = `<div class="jd-head"><div class="sig-drawer-title">${esc(d.domain)}</div>
+    <div class="jd-co">${d.company ? esc(d.company) + " · " : ""}<a href="https://${esc(d.domain)}" target="_blank" rel="noopener">${esc(d.domain)}</a></div></div>
+    <div class="sig-explain">Live check across every signal producer. Results are saved and now power the "Company signal" filters.</div>
+    <div class="sig-check-list">${rows}</div>`;
+  if (sigTab === "feed" && state.view === "signals") loadSignals(); // surface any newly-found signals
+}
 
 function sigRenderScanBtn() {
   // "Scan now" only makes sense for ONE monitor that actually has signal types enabled.
@@ -998,7 +1035,7 @@ async function loadCompanies() {
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
     return `<tr class="co-row" data-company="${esc(c.company)}" style="--i:${i}">
       <td class="company">${esc(c.company)}</td>
-      <td>${domain ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>` : '<span style="color:var(--faint)">—</span>'}</td>
+      <td>${domain ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a> <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>` : '<span style="color:var(--faint)">—</span>'}</td>
       <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
       <td>${monitors.slice(0, 3).map(m => `<span class="chip client">${esc(m)}</span>`).join(" ")}${monitors.length > 3 ? ` +${monitors.length - 3}` : ""}</td>
@@ -1012,6 +1049,7 @@ async function loadCompanies() {
     state.postTab = "postings"; postTabHtml("postings");
     $("q").value = co; resetAndLoad();
   });
+  $("coRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
   // sortable headers
   $("coHead").querySelectorAll("[data-sort]").forEach(th => {
     th.classList.toggle("sorted", th.dataset.sort === coState.sort);

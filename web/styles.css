@@ -411,6 +411,30 @@
   .sig-histtog { display: inline-flex; align-items: center; gap: 6px; height: var(--control-h); padding: 0 6px;
     font-size: 12.5px; color: var(--muted); white-space: nowrap; cursor: pointer; user-select: none; }
   .sig-histtog input { margin: 0; cursor: pointer; }
+  /* Per-company "Check signals" button (Companies view) */
+  .co-sig-check { font-size: 10.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft);
+    border: 1px solid var(--accent-line); border-radius: 999px; padding: 1px 8px; cursor: pointer; margin-left: 6px;
+    transition: background var(--dur-fast); vertical-align: middle; }
+  .co-sig-check:hover { background: var(--accent-line); }
+  .co-sig-check:active { transform: translateY(.5px); }
+  /* Quick single-domain check box (Checks tab) */
+  .sig-quickcheck { display: flex; gap: 8px; margin: 10px 0; }
+  .sig-quickcheck input { flex: 1 1 auto; min-width: 0; }
+  /* On-demand check result panel (in the signal drawer) */
+  .sig-check-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .scp { border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 10px; background: var(--card); }
+  .scp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .scp-label { font-size: 13px; font-weight: 600; color: var(--ink); }
+  .scp-sum { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .scp-err { font-size: 11.5px; color: var(--danger); margin-top: 2px; }
+  .scp-badge { font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 1px 8px; color: #fff; }
+  .scp-badge.yes { background: var(--accent); }
+  .scp-badge.no { background: #64748b; }
+  .scp-badge.na { background: transparent; color: var(--faint); border: 1px solid var(--line); }
+  .scp-badge.err { background: var(--danger); }
+  .scp-skel { height: 46px; border-radius: var(--r-md); background: linear-gradient(90deg, var(--line) 25%, var(--card) 50%, var(--line) 75%); background-size: 200% 100%; animation: scp-sk 1.2s ease-in-out infinite; }
+  @keyframes scp-sk { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) { .scp-skel { animation: none; } }
   /* Signal feed — solid per-family type pills (family = the type's first segment) */
   .sig-pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 9px;
     font-size: 11px; font-weight: 700; color: #fff; white-space: nowrap; background: #475569; }

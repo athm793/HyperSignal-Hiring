@@ -67,3 +67,33 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
   if (fresh) console.log(`[signals] ${client.name}: ${fresh} new signal(s) across ${domains.length} domain(s)`);
   return fresh;
 }
+
+/** On-demand check of ONE domain across the given producers (default: all). Runs synchronously, returns
+ *  per-producer facts + the current-state flag, and persists flags + any new signals — so a "Check
+ *  signals" button from a job/company view both shows results now and populates the filters. */
+export async function checkDomainNow(rawDomain: string, keys?: string[]): Promise<{
+  domain: string; company: string | null;
+  results: Array<{ key: string; label: string; facts: Record<string, string>; hit: boolean | null; summary: string | null; error?: string }>;
+}> {
+  const domain = normalizeOrgDomain(String(rawDomain ?? ""));
+  if (!domain) throw new Error("no valid domain");
+  const producers = (keys?.length ? keys.map((k) => producerByKey(k)).filter(Boolean) as SignalProducer[] : SIGNAL_PRODUCERS);
+  let company: string | null = null;
+  if (producers.some((p) => p.needsCompany)) { try { company = await resolveCompanyName(domain); } catch { /* stem fallback */ } }
+  // Run producers concurrently (each bounds its own network internally) so an on-demand check is bounded
+  // by the slowest single producer, not their sum. Order preserved by the map.
+  const results = await Promise.all(producers.map(async (p) => {
+    try {
+      const { facts, signals, flag } = await p.check(domain, { company });
+      if (flag) dbSetDomainFlag(domain, p.key, flag.hit, flag.summary);
+      for (const s of signals) {
+        dbInsertSignal({ dedupKey: s.dedupKey, domain, company: s.company ?? company, type: s.type, title: s.title,
+          detail: s.detail, url: s.url ?? null, observedAt: s.observedAt ?? null });
+      }
+      return { key: p.key, label: p.label, facts, hit: flag ? flag.hit : null as boolean | null, summary: flag?.summary ?? null as string | null };
+    } catch (e) {
+      return { key: p.key, label: p.label, facts: {} as Record<string, string>, hit: null as boolean | null, summary: null as string | null, error: (e as Error).message.slice(0, 80) };
+    }
+  }));
+  return { domain, company, results };
+}
