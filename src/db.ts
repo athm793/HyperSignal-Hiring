@@ -1411,7 +1411,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
 }
 
 // ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
-export interface CompanyFilter { client?: string; clients?: string[]; signalFlags?: string[]; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
+export interface CompanyFilter { client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
 const COMPANY_SORTS: Record<string, string> = {
   score: "score", company: "LOWER(company)", openRoles: "openRoles", roles: "roles",
   lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
@@ -1425,6 +1425,7 @@ function companyBase(f: CompanyFilter): { clause: string; params: P } {
   if (f.client) { w.push("m.client = ?"); p.push(f.client); }
   else if (f.clients) { if (!f.clients.length) w.push("1=0"); else { w.push("m.client IN (" + f.clients.map(() => "?").join(",") + ")"); for (const c of f.clients) p.push(c); } }
   { const sf = domainFlagExists(f.signalFlags ?? [], "j"); if (sf) { w.push(sf.clause); for (const x of sf.params) p.push(x); } } // "Company signal" filter
+  if (f.q) { w.push("(j.company LIKE ? OR j.domain LIKE ?)"); const t = `%${f.q}%`; p.push(t, t); } // search box
   return { clause: "WHERE " + w.join(" AND "), params: p };
 }
 export function dbCompaniesCount(f: CompanyFilter): number {

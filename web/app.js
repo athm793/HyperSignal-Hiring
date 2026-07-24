@@ -1470,6 +1470,29 @@ function bulkSelectAllPage() {
   rowsEl.querySelectorAll(".bulk-row-cb").forEach(cb => { cb.checked = true; bulkSC.sel.set(cb.dataset.domain, cb.dataset.company); });
   bulkBarSync();
 }
+// The scope/search that the current surface is showing — so "Select all" matches what's on screen.
+function bulkScopeParams(surf) {
+  if (surf === "companies") return coScopeParams(); // client/kind/signal filters
+  const p = new URLSearchParams();                  // home/sigco = unified cross-kind list
+  const q = surf === "home" ? homeState.q : sigcoState.q;
+  if (q) p.set("q", q);
+  return p;
+}
+// Select EVERY matching company across all pages (only those with a website — a check needs a domain).
+async function bulkSelectAllMatches() {
+  const surf = bulkSC.surf; if (!surf) return;
+  const btn = $("bulkBarAllMatches"), orig = btn.textContent;
+  btn.disabled = true; btn.textContent = "Selecting…";
+  try {
+    const d = await fjson("/api/companies/all-domains?" + bulkScopeParams(surf));
+    (d.items || []).forEach(it => { if (it.domain) bulkSC.sel.set(it.domain, it.company); });
+    bulkRowsEl()?.querySelectorAll(".bulk-row-cb").forEach(cb => { if (bulkSC.sel.has(cb.dataset.domain)) cb.checked = true; });
+    bulkBarSync();
+    const withDom = d.withDomain || 0, skipped = (d.total || 0) - withDom;
+    toast(`Selected ${fmtNum(withDom)} compan${withDom === 1 ? "y" : "ies"} with a website${skipped > 0 ? ` · ${fmtNum(skipped)} skipped (no domain yet)` : ""}`);
+  } catch (e) { toast("Couldn't select all: " + e.message, true); }
+  finally { btn.disabled = false; btn.textContent = orig; }
+}
 // One shared floating action bar (created lazily on <body>).
 function bulkBar() {
   let el = $("bulkBar");
@@ -1478,7 +1501,8 @@ function bulkBar() {
     el.id = "bulkBar"; el.className = "bulk-bar"; el.hidden = true;
     el.innerHTML = `<span class="bulk-bar-count" id="bulkBarCount">0 selected</span>
       <div class="bulk-bar-actions">
-        <button class="linklike" id="bulkBarAll" type="button">Select all on page</button>
+        <button class="linklike" id="bulkBarAll" type="button" title="Tick every company shown on this page">Select page</button>
+        <button class="linklike" id="bulkBarAllMatches" type="button" title="Tick every matching company across all pages (only those with a website)">Select all</button>
         <button class="btn primary" id="bulkBarRun" type="button">Check signals</button>
         <button class="linklike" id="bulkBarCancel" type="button">Cancel</button>
       </div>`;
@@ -1486,6 +1510,7 @@ function bulkBar() {
     $("bulkBarRun").onclick = bulkRun;
     $("bulkBarCancel").onclick = () => { const s = bulkSC.surf; bulkExit(); if (s) bulkReload(s)(); };
     $("bulkBarAll").onclick = bulkSelectAllPage;
+    $("bulkBarAllMatches").onclick = bulkSelectAllMatches;
   }
   return el;
 }

@@ -279,10 +279,11 @@ export function startServer(port: number): void {
   });
 
   // Companies view: one row per hiring company in scope, with a hiring-signal score. Sorted + paginated.
-  const companyFilterOf = (q: Record<string, unknown>): { client?: string; clients?: string[]; signalFlags?: string[]; sort?: string; dir?: "asc" | "desc" } => ({
+  const companyFilterOf = (q: Record<string, unknown>): { client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc" } => ({
     client: q.client ? String(q.client) : undefined,
     clients: q.client ? undefined : namesOfKind(q.kind),
     signalFlags: parseList(q.signals),      // "Company signal" filter
+    q: q.q ? String(q.q).trim() : undefined, // search box (company name / domain)
     sort: q.sort ? String(q.sort) : undefined,
     dir: q.dir === "asc" ? "asc" : "desc",
   });
@@ -303,6 +304,15 @@ export function startServer(port: number): void {
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="companies-${new Date().toISOString().slice(0, 10)}.csv"`);
     res.send(csv);
+  });
+  // Every checkable company in the current scope/search (no pagination) — powers the bulk "Select all".
+  // Returns only companies that have a website, since a signal check needs a domain.
+  app.get("/api/companies/all-domains", (req, res) => {
+    const rows = dbCompaniesForExport(companyFilterOf(req.query as Record<string, unknown>));
+    const items = rows
+      .map((r) => ({ company: String(r.company ?? ""), domain: String((String(r.domains ?? "").split(",").filter(Boolean)[0]) || "") }))
+      .filter((x) => x.domain);
+    res.json({ total: rows.length, withDomain: items.length, items });
   });
   // Manually set a company's domain (fills the Companies view + unlocks "Check signals"). Always 'manual'.
   // normalizeOrgDomain only strips scheme/www/path — it does NOT validate shape, so a stricter
