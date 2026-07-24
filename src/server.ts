@@ -449,11 +449,49 @@ export function startServer(port: number): void {
     const days = Math.max(1, Math.min(3650, Number(b.retentionDays) || DEFAULT_SETTINGS.retentionDays));
     const batch = Math.max(0, Math.min(10000, Number(b.webhookBatchSize) ?? DEFAULT_SETTINGS.webhookBatchSize));
     const speed = ["gentle", "normal", "aggressive"].includes(b.fetchSpeed) ? b.fetchSpeed : DEFAULT_SETTINGS.fetchSpeed;
-    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed };
+    // Preserve autoShutdown when a partial PUT (e.g. the settings drawer) omits it, so it isn't reset.
+    const autoShutdown = typeof b.autoShutdown === "boolean" ? b.autoShutdown : dbGetSettings().autoShutdown;
+    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown };
     dbSaveSettings(next);
     setGateProfile(next.fetchSpeed); // apply the speed dial to the live gate immediately
     res.json({ ok: true, ...next, oldJobCount: dbCountOldJobs(days) });
   });
+
+  // ---- Auto-quit: shut down shortly after the LAST dashboard tab closes (opt-in "autoShutdown") ----
+  // Each open tab registers a session id (heartbeat on load / when it returns to the foreground). On
+  // close the browser fires a sendBeacon "bye". When no tabs remain AND the setting is on, we gracefully
+  // shut down after a short grace window — long enough that a reload or navigation (which also fires
+  // "bye") re-registers and cancels it. Backgrounding a tab does NOT fire "bye", so it won't false-quit.
+  const liveTabs = new Set<string>();
+  let autoQuitTimer: NodeJS.Timeout | null = null;
+  const cancelAutoQuit = () => { if (autoQuitTimer) { clearTimeout(autoQuitTimer); autoQuitTimer = null; } };
+  const maybeScheduleAutoQuit = () => {
+    cancelAutoQuit();
+    if (!dbGetSettings().autoShutdown || liveTabs.size > 0) return;
+    autoQuitTimer = setTimeout(() => {
+      autoQuitTimer = null;
+      if (dbGetSettings().autoShutdown && liveTabs.size === 0) void gracefulShutdown("dashboard closed");
+    }, 6000);
+  };
+  app.post("/api/session/ping", (req, res) => {
+    const id = String((req.body ?? {}).id ?? "");
+    if (id) { liveTabs.add(id); cancelAutoQuit(); }
+    res.status(204).end();
+  });
+  app.post("/api/session/bye", (req, res) => {
+    const id = String((req.body ?? {}).id ?? "");
+    if (id) liveTabs.delete(id);
+    maybeScheduleAutoQuit();
+    res.status(204).end();
+  });
+  // Flip the "quit when I close the window" setting on its own (instant-apply UI toggle).
+  app.post("/api/app/auto-quit", (req, res) => {
+    const enabled = !!(req.body ?? {}).enabled;
+    dbSaveSettings({ ...dbGetSettings(), autoShutdown: enabled });
+    if (!enabled) cancelAutoQuit(); // turning it off cancels any pending shutdown
+    res.json({ ok: true, autoShutdown: enabled });
+  });
+
   // Live count of jobs older than ?days (for the settings preview, before saving).
   app.get("/api/jobs/old-count", (req, res) => {
     const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);

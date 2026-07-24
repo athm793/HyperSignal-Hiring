@@ -317,8 +317,9 @@ export interface AppSettings {
   retentionDays: number;                      // jobs older than this are hidden/deleted (by posted_at, else seen_at)
   webhookBatchSize: number;                   // max signals per webhook POST (0 = unlimited)
   fetchSpeed: "gentle" | "normal" | "aggressive"; // scraping speed dial (scales the adaptive gate; still AIMD-bounded)
+  autoShutdown: boolean;                      // true = quit the server shortly after the last dashboard tab closes
 }
-export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100, fetchSpeed: "normal" };
+export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100, fetchSpeed: "normal", autoShutdown: false };
 
 export function dbGetSettings(): AppSettings {
   const rows = db.prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -329,6 +330,7 @@ export function dbGetSettings(): AppSettings {
     retentionDays: Number(map.get("retentionDays") ?? DEFAULT_SETTINGS.retentionDays),
     webhookBatchSize: Number(map.get("webhookBatchSize") ?? DEFAULT_SETTINGS.webhookBatchSize),
     fetchSpeed: (speed === "gentle" || speed === "aggressive") ? speed : "normal",
+    autoShutdown: map.get("autoShutdown") === "true",
   };
 }
 const setSetting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
@@ -337,6 +339,7 @@ export function dbSaveSettings(s: AppSettings): void {
   setSetting.run("retentionDays", String(s.retentionDays));
   setSetting.run("webhookBatchSize", String(s.webhookBatchSize));
   setSetting.run("fetchSpeed", String(s.fetchSpeed));
+  setSetting.run("autoShutdown", String(s.autoShutdown));
 }
 // Generic meta key/value (reuses the settings table) — e.g. the match-backfill config fingerprint that
 // lets boot skip the full match reconcile when no search/watchlist config has changed.

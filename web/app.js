@@ -2895,6 +2895,7 @@ async function openSettings() {
   paintRetMode(s.retentionMode);
   paintSpeed(s.fetchSpeed);
   $("setNotify").checked = localStorage.getItem(NOTIFY_KEY) === "1"; paintNotifyGuide();
+  $("setAutoQuit").checked = !!s.autoShutdown; paintAutoQuitGuide();
   $("settingsMsg").textContent = "";
   refreshTechCount();
   $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
@@ -2935,6 +2936,41 @@ $("settingsSave").onclick = async () => {
   loadStats(); loadMatches(); // hide-mode toggles affect the table immediately
   setTimeout(closeSettings, 500);
 };
+// "Quit when I close the window" — instant-apply (independent of the Save button below).
+function paintAutoQuitGuide() {
+  const on = $("setAutoQuit").checked;
+  $("autoQuitGuide").innerHTML = on
+    ? "Closing the last window quits the app a few seconds later. A reload or a second open tab won't quit it."
+    : "The app keeps running in the background (still collecting signals) after you close the window. Use <b>Stop Signal Engine</b> to quit it.";
+}
+$("setAutoQuit").onchange = async () => {
+  paintAutoQuitGuide();
+  try {
+    const res = await fetch("/api/app/auto-quit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: $("setAutoQuit").checked }) });
+    if (!res.ok) throw new Error();
+    toast($("setAutoQuit").checked ? "Will quit when you close the window" : "Will keep running in the background");
+  } catch { toast("Couldn't save that setting", true); }
+};
+
+// ---- Tab session heartbeat: lets the server know when the last dashboard window closes ----
+// One id per browser tab (survives reloads via sessionStorage). We ping on load and whenever the tab
+// returns to the foreground, and fire a "bye" beacon on close. The server only acts on this when the
+// "Quit when I close the window" setting is on; a reload re-pings within the grace window and cancels.
+const SE_TAB_ID = (() => {
+  let id = sessionStorage.getItem("se_tab_id");
+  if (!id) { id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()); sessionStorage.setItem("se_tab_id", id); }
+  return id;
+})();
+const seSessionPing = () => { try { fetch("/api/session/ping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: SE_TAB_ID }), keepalive: true }); } catch {} };
+seSessionPing();
+window.addEventListener("pageshow", (e) => { if (e.persisted) seSessionPing(); }); // restored from bfcache
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") seSessionPing(); });
+window.addEventListener("pagehide", () => {
+  try {
+    const blob = new Blob([JSON.stringify({ id: SE_TAB_ID })], { type: "application/json" });
+    navigator.sendBeacon("/api/session/bye", blob);
+  } catch {}
+});
 // ---- Account Check section (saved, named, searchable, stoppable, live-building) ----
 let acCompanies = [], acRows = null, acMode = "none";
 let acDetail = { id: null, es: null, hits: [], status: null, counters: {} };
