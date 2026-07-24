@@ -36,7 +36,16 @@
     </button>
   </div>
   <div class="side-nav">
-    <button class="side-item active" data-view="clients" title="Client Monitoring">
+    <button class="side-item active" data-view="home" title="Home — accounts to work">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg></span>
+      <span class="si-label">Home</span>
+    </button>
+    <button class="side-item" data-view="signals" title="Signals">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
+      <span class="si-label">Signals</span>
+    </button>
+    <div class="side-group-label">Set up &amp; data</div>
+    <button class="side-item" data-view="clients" title="Client Monitoring">
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
       <span class="si-label">Client Monitoring</span>
     </button>
@@ -47,10 +56,6 @@
     <button class="side-item" data-view="checking" title="Account Checking">
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span>
       <span class="si-label">Account Checking</span>
-    </button>
-    <button class="side-item" data-view="signals" title="Signals">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
-      <span class="si-label">Signals</span>
     </button>
     <button class="side-item" data-view="admin" title="Jobs database">
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
@@ -86,6 +91,43 @@
 </nav>
 
 <main class="main">
+<section class="view" id="viewHome" hidden>
+  <div class="view-head"><h2>Home</h2><p class="view-sub">Every company you're tracking, ranked by who's worth reaching out to right now.</p></div>
+  <div class="wrap">
+    <div class="home-bar">
+      <input type="search" id="homeSearch" placeholder="Search companies…" aria-label="Search companies" />
+      <div class="home-actions">
+        <button class="linklike" id="homeResolve" title="Auto-find a website for companies missing one — guessed from the name and verified. Resolved domains are marked 'auto'.">Resolve domains</button>
+        <div class="home-add-wrap">
+          <button class="btn primary" id="homeAddBtn" type="button" aria-haspopup="true" aria-expanded="false">+ Add companies</button>
+          <div class="home-add-menu" id="homeAddMenu" hidden role="menu">
+            <button type="button" data-add="keyword" role="menuitem"><b>Track by keyword</b><span>Find everyone hiring for a role</span></button>
+            <button type="button" data-add="watch" role="menuitem"><b>Watch a domain list</b><span>Monitor specific companies you name</span></button>
+            <button type="button" data-add="check" role="menuitem"><b>One-off check</b><span>Upload a list, snapshot who's hiring now</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tbl-scroll" id="homeScroll">
+      <table>
+        <thead><tr id="homeHead">
+          <th data-sort="company">Company</th>
+          <th>Why now</th>
+          <th data-sort="score" style="width:84px">Hot score</th>
+          <th data-sort="openRoles" style="width:92px">Open roles</th>
+          <th style="width:150px">Monitors</th>
+          <th data-sort="lastSeen" style="width:92px">Last seen</th>
+        </tr></thead>
+        <tbody id="homeRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
+      </table>
+      <div class="empty" id="homeEmpty" style="display:none">No companies tracked yet. Click <b>+ Add companies</b> to start.</div>
+    </div>
+    <div class="pager">
+      <span class="info" id="homePageInfo"></span>
+      <div class="ctrls"><button id="homePrev">‹ Prev</button><span class="page" id="homePageNum"></span><button id="homeNext">Next ›</button></div>
+    </div>
+  </div>
+</section>
 <section class="view" id="viewMonitor">
   <div class="view-head"><h2 id="monitorTitle">Client Monitoring</h2><p class="view-sub" id="monitorSub">Keyword-first: find everyone hiring for your roles, anywhere.</p></div>
   <div class="wrap">

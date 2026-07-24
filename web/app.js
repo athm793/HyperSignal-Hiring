@@ -166,6 +166,8 @@ function showView(view) {
   $("viewTechnologies").hidden = (view !== "technologies");
   $("viewSignals").hidden = (view !== "signals");
   $("viewGuide").hidden = (view !== "guide");
+  $("viewHome").hidden = (view !== "home");
+  if (view === "home") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadHome(); return; }
   if (view === "guide") { renderGuide(); return; }
   if (view === "checking") { renderProminentFetch(); renderFetchDock(); ensureMeta(); acCloseStream(); acShow("list"); acLoadList(); return; }
   if (view === "admin") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadAdmin(); return; }
@@ -1180,7 +1182,7 @@ $("coCopy").onclick = async () => {
 };
 // Inline add/edit of a company's domain (empty cell → add; "auto" chip → confirm/replace). Saving
 // always stores a 'manual' override, which drops the auto badge and unlocks "Check signals".
-function coEditDomain(cell, company, current) {
+function coEditDomain(cell, company, current, reload = loadCompanies) {
   if (!cell) return;
   cell.innerHTML = `<span class="co-dom-edit"><input class="co-dom-input" type="text" placeholder="stripe.com" value="${esc(current)}" aria-label="Domain for ${esc(company)}"/><button class="co-dom-save">Save</button><button class="co-dom-cancel">Cancel</button></span>`;
   const input = cell.querySelector(".co-dom-input");
@@ -1193,12 +1195,12 @@ function coEditDomain(cell, company, current) {
       const res = await fetch("/api/companies/domain", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ company, domain }) });
       const data = await res.json();
       if (!res.ok) return toast(data.error || "Could not save domain", true);
-      toast(`Saved ${data.domain} for ${company}`); loadCompanies();
+      toast(`Saved ${data.domain} for ${company}`); reload();
     } catch (e) { toast("Save failed: " + e.message, true); }
   };
   cell.querySelector(".co-dom-save").onclick = (e) => { e.stopPropagation(); save(); };
-  cell.querySelector(".co-dom-cancel").onclick = (e) => { e.stopPropagation(); loadCompanies(); };
-  input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } else if (e.key === "Escape") { e.preventDefault(); loadCompanies(); } };
+  cell.querySelector(".co-dom-cancel").onclick = (e) => { e.stopPropagation(); reload(); };
+  input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } else if (e.key === "Escape") { e.preventDefault(); reload(); } };
 }
 // Auto-resolve every domain-less company shown on this page (guess + verify server-side).
 async function coResolveDomains() {
@@ -1216,6 +1218,108 @@ async function coResolveDomains() {
   finally { btn.disabled = false; btn.textContent = orig; }
 }
 $("coResolve").onclick = coResolveDomains;
+
+// ── Accounts home: ONE ranked list across every monitor + a plain-English "why now" per company ──────
+// The SDR's default screen. Calls /api/companies with NO kind/client (unified cross-kind list). "Why now"
+// = velocity facts (instant, from the row) + current signal summaries (one batch /api/domain-flags call).
+const homeState = { offset: 0, limit: 15, total: 0, sort: "score", dir: "desc", q: "" };
+function homeWhyNow(c) {
+  const chips = [], open = Number(c.openRoles) || 0, recent = Number(c.recentRoles) || 0;
+  if (open > 0) chips.push(`<span class="why-chip why-hire">${open} open role${open === 1 ? "" : "s"}</span>`);
+  if (recent > 0) chips.push(`<span class="why-chip why-fresh">+${recent} in 14d</span>`);
+  if (c.maxSalary) chips.push(`<span class="why-chip why-sal">$${(Number(c.maxSalary) / 1000).toFixed(0)}k ceiling</span>`);
+  return chips.join("") || '<span class="why-empty">—</span>';
+}
+async function loadHome() {
+  showTableSkeleton("homeRows", 6, homeState.limit);
+  const p = new URLSearchParams(); // no kind/client → unified list across Client + Account monitoring
+  if (homeState.q) p.set("q", homeState.q);
+  p.set("sort", homeState.sort); p.set("dir", homeState.dir);
+  p.set("limit", homeState.limit); p.set("offset", homeState.offset);
+  let d; try { d = await fjson("/api/companies?" + p); }
+  catch { $("homeRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("home", loadHome); return; }
+  homeState.total = d.total;
+  $("homeEmpty").style.display = d.items.length ? "none" : "block";
+  $("homeRows").innerHTML = d.items.map((c, i) => {
+    const domain = String(c.domains || "").split(",").filter(Boolean)[0] || "";
+    const isAuto = c.domainSource === "auto";
+    const monitors = String(c.monitors || "").split(",").filter(Boolean);
+    const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
+    const domCell = domain
+      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" title="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
+        + ` <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
+      : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+    return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
+      <td class="company"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></td>
+      <td class="home-why">${homeWhyNow(c)}</td>
+      <td><span class="heat heat-${heat}">${c.score}</span></td>
+      <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
+      <td>${monitors.slice(0, 2).map(m => `<span class="chip client">${esc(m)}</span>`).join(" ")}${monitors.length > 2 ? ` +${monitors.length - 2}` : ""}</td>
+      <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
+    </tr>`;
+  }).join("");
+  $("homeRows").querySelectorAll(".home-row").forEach(tr => tr.onclick = () => homeOpenCompany(tr.dataset.company));
+  $("homeRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
+  $("homeRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadHome); });
+  $("homeHead").querySelectorAll("[data-sort]").forEach(th => {
+    th.classList.toggle("sorted", th.dataset.sort === homeState.sort);
+    th.setAttribute("aria-sort", th.dataset.sort === homeState.sort ? (homeState.dir === "asc" ? "ascending" : "descending") : "none");
+    th.onclick = () => { if (homeState.sort === th.dataset.sort) homeState.dir = homeState.dir === "asc" ? "desc" : "asc"; else { homeState.sort = th.dataset.sort; homeState.dir = th.dataset.sort === "company" ? "asc" : "desc"; } homeState.offset = 0; loadHome(); };
+  });
+  homePager();
+  homeEnrichSignals(d.items); // async: batch-fetch current signal flags → inject "why now" signal chips
+}
+async function homeEnrichSignals(items) {
+  const domains = [...new Set(items.map(c => String(c.domains || "").split(",").filter(Boolean)[0]).filter(Boolean))];
+  if (!domains.length) return;
+  let data; try { data = await fjson("/api/domain-flags?domains=" + encodeURIComponent(domains.join(","))); } catch { return; }
+  const flags = data.flags || {};
+  $("homeRows").querySelectorAll(".home-row").forEach(tr => {
+    const hits = tr.dataset.domain && flags[tr.dataset.domain];
+    if (!hits || !hits.length) return;
+    const cell = tr.querySelector(".home-why"); if (!cell) return;
+    cell.querySelector(".why-empty")?.remove();
+    cell.insertAdjacentHTML("beforeend", hits.slice(0, 3).map(h => `<span class="why-chip why-sig" title="${esc(h.producer)}">${esc(h.summary || h.producer)}</span>`).join(""));
+  });
+}
+function homePager() {
+  const start = homeState.total ? homeState.offset + 1 : 0, end = Math.min(homeState.offset + homeState.limit, homeState.total);
+  $("homePageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(homeState.total)} companies`;
+  $("homePageNum").textContent = `Page ${Math.floor(homeState.offset / homeState.limit) + 1} of ${Math.max(1, Math.ceil(homeState.total / homeState.limit))}`;
+  $("homePrev").disabled = homeState.offset === 0; $("homeNext").disabled = end >= homeState.total;
+}
+function homeOpenCompany(company) { // jump to that company's roles in Client Monitoring
+  showView("clients");
+  setTimeout(() => { state.postTab = "postings"; postTabHtml("postings"); $("q").value = company; resetAndLoad(); }, 60);
+}
+$("homePrev").onclick = () => { homeState.offset = Math.max(0, homeState.offset - homeState.limit); loadHome(); };
+$("homeNext").onclick = () => { homeState.offset += homeState.limit; loadHome(); };
+let homeSearchT;
+$("homeSearch").oninput = () => { clearTimeout(homeSearchT); homeSearchT = setTimeout(() => { homeState.q = $("homeSearch").value.trim(); homeState.offset = 0; loadHome(); }, 250); };
+$("homeResolve").onclick = async () => {
+  const missing = [...$("homeRows").querySelectorAll(".co-addom")].map(b => b.dataset.company);
+  if (!missing.length) return toast("Every company on this page already has a domain");
+  const btn = $("homeResolve"), orig = btn.textContent; btn.disabled = true; btn.textContent = `Resolving ${missing.length}…`;
+  try {
+    const res = await fetch("/api/companies/resolve-domains", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ companies: missing }) });
+    const data = await res.json();
+    if (!res.ok) return toast(data.error || "Resolve failed", true);
+    toast(`Found ${data.resolved.length} domain${data.resolved.length === 1 ? "" : "s"}${data.failed.length ? ` · ${data.failed.length} not found` : ""}`);
+    loadHome();
+  } catch (e) { toast("Resolve failed: " + e.message, true); } finally { btn.disabled = false; btn.textContent = orig; }
+};
+// "+ Add companies" — one front door to the three existing create flows.
+$("homeAddBtn").onclick = (e) => { e.stopPropagation(); const m = $("homeAddMenu"); const open = !m.hidden; m.hidden = open; $("homeAddBtn").setAttribute("aria-expanded", String(!open)); };
+document.addEventListener("click", () => { const m = $("homeAddMenu"); if (m && !m.hidden) { m.hidden = true; $("homeAddBtn").setAttribute("aria-expanded", "false"); } });
+$("homeAddMenu").onclick = (e) => e.stopPropagation();
+$("homeAddMenu").querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
+  $("homeAddMenu").hidden = true;
+  const kind = b.dataset.add;
+  if (kind === "keyword") { showView("clients"); setTimeout(() => openEditor(null), 60); }
+  else if (kind === "watch") { showView("accounts"); setTimeout(() => openWatchlist(null), 60); }
+  else if (kind === "check") { showView("checking"); setTimeout(() => $("acNewBtn").click(), 60); }
+});
 
 // ---- Triage: star / hide / NEW ----
 // "Seen" watermark per scope (client or kind): matches found after it are NEW; viewing a scope clears it.
@@ -3461,7 +3565,7 @@ function evalCond(c, hit, cs) {
   if (!ok) return;                         // shutting down — leave the overlay up
   const boot = $("bootScreen");
   if (boot) { boot.classList.add("hidden"); setTimeout(() => { boot.style.display = "none"; }, 400); }
-  showView(localStorage.getItem("se_view") || "clients"); // restore last tab; loads its config + stats + matches
+  showView(localStorage.getItem("se_view") || "home"); // default to the Accounts home; returning users keep their last tab
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   refreshUnseenBadges(); // sidebar NEW badges from the last-seen watermarks
   // Config refreshes on EVERY view (the Matched-by dropdown + builder monitor options stay current);

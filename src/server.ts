@@ -216,6 +216,17 @@ export function startServer(port: number): void {
     if (!domain) return res.status(400).json({ error: "domain required" });
     res.json({ domain, flags: dbGetDomainFlags(domain) });
   });
+  // Batch of current HIT flags for many domains at once — powers the Accounts home "why now" chips
+  // (one call for a page of companies instead of one per row). Only positive flags, with their summary.
+  app.get("/api/domain-flags", (req, res) => {
+    const domains = String(req.query.domains ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 100);
+    const flags: Record<string, Array<{ producer: string; summary: string | null }>> = {};
+    for (const d of new Set(domains)) {
+      const hits = dbGetDomainFlags(d).filter((f) => f.hit).map((f) => ({ producer: f.producer, summary: f.summary }));
+      if (hits.length) flags[d] = hits;
+    }
+    res.json({ flags });
+  });
   // On-demand check of ONE domain across all (or the chosen) producers — runs now, returns per-producer
   // facts + flags, and persists flags + new signals (so the job-view filters pick it up immediately).
   app.post("/api/signals/check-domain", async (req, res) => {
