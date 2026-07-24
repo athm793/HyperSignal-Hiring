@@ -64,6 +64,10 @@
       <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg></span>
       <span class="si-label">System</span>
     </button>
+    <button class="side-item side-item-guide" data-view="guide" title="Guide">
+      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+      <span class="si-label">Guide</span>
+    </button>
   </div>
   <div class="side-foot">
     <button class="side-mini" id="settingsBtn" title="Settings">
@@ -286,7 +290,6 @@
 
     <!-- SCREEN: saved searches list -->
     <div id="acScreenList">
-      <div class="guide">Check whether your target accounts are hiring for a role. Every check is <b>saved here</b> — named, searchable, and re-openable. Results build live as the check runs, you can stop it anytime, and export the matches to CSV.</div>
       <div class="ac-listbar">
         <input type="search" id="acSearch" placeholder="Search saved checks by name…" />
         <button class="btn primary" id="acNewBtn" type="button">+ New check</button>
@@ -297,13 +300,12 @@
     <!-- SCREEN: new check -->
     <div id="acScreenNew" style="display:none">
       <a class="ac-back" id="acNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
-      <div class="guide" id="acGuide">Name this check, upload a CSV of your target accounts (pick the <b>domain column</b> — e.g. <code>stripe.com</code>), then set the role &amp; filters. Each company is looked up directly by its domain, and you can optionally pull each matched role's full description.</div>
 
       <input type="text" id="acName" class="inline-title" placeholder="Name this check…" aria-label="Check name" />
 
-      <div class="sec" id="acSecList">1 · Company domains <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/careers) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
+      <div class="sec" id="acSecList">Company domains <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/careers) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
       <div class="field">
-        <div class="ac-drop" id="acDrop">Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">one bare domain per row — e.g. stripe.com</span></div>
+        <div class="ac-drop" id="acDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">one bare domain per row — e.g. stripe.com</span></div></div>
         <input type="file" id="acFile" accept=".csv,text/csv,text/plain" style="display:none" />
         <div id="acMapWrap" style="display:none; margin-top:10px">
           <div class="grid2">
@@ -324,7 +326,7 @@
         </div>
       </div>
 
-      <div class="sec">2 · Role &amp; filters</div>
+      <div class="sec">Role &amp; filters</div>
       <div class="field">
         <label>Role keywords <span class="hint">one per line — blank = any role</span></label>
         <textarea id="acKeywords" rows="2" placeholder="customer support&#10;data entry"></textarea>
@@ -370,6 +372,45 @@
       </div>
     </div>
 
+  </div>
+</section>
+
+<section class="view" id="viewGuide" hidden>
+  <div class="view-head"><h2>Guide</h2><p class="view-sub">What every part of HyperSignal does, and what every signal means — in plain English.</p></div>
+  <div class="wrap">
+    <div class="g-intro">
+      <p><b>HyperSignal watches companies for buying signals.</b> It finds who's hiring (from public job boards) and layers on other signs a company is in motion — funding, tool changes, layoffs, launches — all from free public sources, so you reach out at the right moment.</p>
+    </div>
+
+    <div class="g-sec-title">The surfaces</div>
+    <div class="g-cards">
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span><b>Client Monitoring</b></div><p>Keyword-first. You describe roles (e.g. "customer support") and HyperSignal finds <i>everyone</i> hiring for them, anywhere. Use it to discover new companies you didn't know about.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg></span><b>Account Monitoring</b></div><p>Domain-first. You give a list of companies you already care about and HyperSignal watches <i>them</i> continuously — their hiring plus any signals you enable. Use it for named target accounts.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span><b>Account Checking</b></div><p>A one-off snapshot. Upload a CSV of domains, pick the signals to run, and get an instant "who's hiring / what's their current state" grid. Nothing repeats — it runs once and is saved for reference.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="m8 22 4-11 4 11"/></svg></span><b>Signals</b></div><p>The sales-signal feed beyond hiring. <b>Feed</b> shows changes over time (a company just raised, switched tools, launched). <b>Checks</b> runs a chosen set of signals on an uploaded list on demand.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span><b>Jobs database</b></div><p>Every raw job record HyperSignal has stored, across all monitors and checks. Search, filter, edit, or bulk-delete directly — the source data behind everything else.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span><b>Technologies</b></div><p>Which tools each company's job posts mention (or their website runs). Browse the leaderboard, then drill into the companies using any given technology.</p></div>
+    </div>
+
+    <div class="g-sec-title">Signals explained</div>
+    <div class="g-note">A <b>signal</b> is a sign a company is in motion. Two ways they show up: as a <b>current-state flag</b> ("do they run ads right now?" — used to filter jobs & companies) and as a <b>feed event</b> ("they <i>just started</i> running ads" — a dated change vs the last scan). A company's first scan sets the baseline and emits no events, so you never get a flood of old news. Every signal below is 100% free and public.</div>
+    <div class="g-search"><input type="search" id="guideSigSearch" placeholder="Filter signals — e.g. funding, ats, layoffs…" aria-label="Filter signals" /></div>
+    <div id="guideSignals" class="g-signals"></div>
+
+    <div class="g-sec-title">Fetch schedules</div>
+    <div class="g-note">Every monitor decides <b>when</b> it auto-fetches. Three modes:</div>
+    <ul class="g-list">
+      <li><b>Every…</b> — a simple interval: every 90 minutes, every 3 days, whatever number you type.</li>
+      <li><b>At set times</b> — specific time(s) of day on chosen days: 9:00 &amp; 17:00 on weekdays, the 1st of each month, etc.</li>
+      <li><b>Once</b> — a single run at an exact date &amp; time, then it's done.</li>
+    </ul>
+    <div class="g-note">The builder shows a live <b>"Next run"</b> so you always know when it'll fire next.</div>
+
+    <div class="g-sec-title">Webhooks &amp; delivery</div>
+    <div class="g-note">A monitor can POST new matches and signals to a URL you set (Zapier, Make, your own endpoint). <b>Realtime</b> sends each batch as it's found; <b>scheduled</b> batches them into a digest. You can also route specific signal families to different webhooks. Only <b>new</b> events are sent — never old jobs, never duplicates.</div>
+
+    <div class="g-sec-title">Glossary</div>
+    <div class="g-gloss" id="guideGlossary"></div>
   </div>
 </section>
 
@@ -528,7 +569,6 @@
     <div id="sigTabChecks" style="display:none">
       <!-- SCREEN: saved checks -->
       <div id="scScreenList">
-        <div class="guide">Check <b>multiple signals at once</b> on a list of company domains — upload or paste the list, tick the signal types, run. Results build live per domain, are <b>saved here</b>, and export to CSV.</div>
         <!-- Quick single-domain check: run every producer on one company right now (no saved check). -->
         <div class="sig-quickcheck">
           <input type="text" id="sigQuickDomain" placeholder="Check one company now — e.g. stripe.com" aria-label="Domain to check" />
@@ -546,18 +586,18 @@
         <a class="ac-back" id="scNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
         <input type="text" id="scName" class="inline-title" placeholder="Name this signal check…" aria-label="Check name" />
 
-        <div class="sec">1 · Company domains <span class="tip" data-tip="One bare domain per row (e.g. stripe.com). Scheme, www and paths are auto-cleaned; duplicates collapse.">i</span></div>
+        <div class="sec">Company domains <span class="tip" data-tip="One bare domain per row (e.g. stripe.com). Scheme, www and paths are auto-cleaned; duplicates collapse.">i</span></div>
         <div class="field">
-          <div class="ac-drop" id="scDrop">Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span></div>
+          <div class="ac-drop" id="scDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
           <input type="file" id="scFile" accept=".csv,text/csv,text/plain" style="display:none" />
           <textarea id="scDomains" rows="5" placeholder="stripe.com&#10;notion.so&#10;acme.io" style="margin-top:8px"></textarea>
           <div class="hint" id="scCount" style="margin-top:6px">No domains yet</div>
         </div>
 
-        <div class="sec">2 · Signals to check <span class="hint">all selected signals run per domain</span></div>
+        <div class="sec">Signals to check <span class="hint">all selected signals run per domain</span></div>
         <div class="field"><div class="chkrow" id="scSignals"><span class="hint">Loading signal types…</span></div></div>
 
-        <div class="sec">3 · Deliver <span class="hint">optional — POST every signal found to a webhook (Slack/Zapier/CRM)</span></div>
+        <div class="sec">Deliver <span class="hint">optional — POST every signal found to a webhook (Slack/Zapier/CRM)</span></div>
         <div class="field"><input type="url" id="scWebhook" placeholder="https://hooks.example.com/… (blank = dashboard + CSV only)" style="width:100%" /></div>
 
         <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
@@ -762,15 +802,15 @@
 
     <input type="text" id="wlName" class="inline-title" placeholder="Name this watchlist…" aria-label="Watchlist name" />
 
-    <div class="sec">1 · Domains to watch <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/jobs) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
+    <div class="sec">Domains to watch <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/jobs) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
     <div class="field">
-      <div class="ac-drop" id="wlDrop">Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span></div>
+      <div class="ac-drop" id="wlDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
       <input type="file" id="wlFile" accept=".csv,text/csv,text/plain" style="display:none" />
       <textarea id="wlDomains" rows="5" placeholder="stripe.com&#10;notion.so&#10;fpc-global.com" style="margin-top:8px"></textarea>
       <div class="hint" id="wlCount" style="margin-top:6px">No domains yet</div>
     </div>
 
-    <div class="sec">2 · Role filter <span class="hint">applied locally to each account's openings</span></div>
+    <div class="sec">Role filter <span class="hint">applied locally to each account's openings</span></div>
     <div class="field">
       <label>Role keywords <span class="hint">one per line — blank = any role at the account</span></label>
       <textarea id="wlKeywords" rows="2" placeholder="customer support&#10;sales development"></textarea>
@@ -803,7 +843,7 @@
     <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <span class="tip" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</span></div>
     <div class="field"><div class="chkrow" id="wlSignals"><span class="hint">Loading signal types…</span></div></div>
 
-    <div class="sec">3 · Notify</div>
+    <div class="sec">Notify</div>
     <div class="field">
       <label>Webhook <span class="hint">Slack/Zapier/CRM — blank = dashboard only</span></label>
       <div class="inline"><input type="url" id="wlWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="wlTest" type="button">Test</button></div>

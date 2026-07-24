@@ -165,6 +165,8 @@ function showView(view) {
   $("viewSystem").hidden = (view !== "system");
   $("viewTechnologies").hidden = (view !== "technologies");
   $("viewSignals").hidden = (view !== "signals");
+  $("viewGuide").hidden = (view !== "guide");
+  if (view === "guide") { renderGuide(); return; }
   if (view === "checking") { renderProminentFetch(); renderFetchDock(); ensureMeta(); acCloseStream(); acShow("list"); acLoadList(); return; }
   if (view === "admin") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadAdmin(); return; }
   if (view === "system") { renderProminentFetch(); renderFetchDock(); loadSystem(); return; }
@@ -576,6 +578,76 @@ const sigExplain = (type) => SIGNAL_EXPLAIN[type] || "";
 let sigWired = false, sigRowsById = {};
 const sigParseDetail = (s) => { try { return s.detail ? (typeof s.detail === "string" ? JSON.parse(s.detail) : s.detail) : null; } catch { return null; } };
 
+// ── Guide page ──────────────────────────────────────────────────────────────────────────────────────
+// The signal glossary is rendered from the SAME SIGNAL_TYPES / SIGNAL_EXPLAIN maps the feed uses, so it
+// can never drift out of sync with the real signals. Feature prose lives in index.html.
+const GUIDE_FAMILIES = [
+  ["velocity", "Hiring velocity", "Derived from the jobs we already track — no extra fetching."],
+  ["dns", "Email & DNS", "From public DNS records (MX = mail provider, SPF = who may send email as them)."],
+  ["ats", "Hiring tools", "Which applicant-tracking system they run."],
+  ["tech", "Website technology", "Tools detected on their public homepage."],
+  ["subdomain", "Web presence", "New subdomains from public certificate logs (crt.sh)."],
+  ["funding", "Funding & SEC filings", "From the SEC's free EDGAR database. US companies."],
+  ["filing", "Funding & SEC filings", ""],
+  ["app", "Mobile apps", "From the public App Store & Google Play."],
+  ["news", "News mentions", "From Google News headlines, keyword-classified."],
+  ["warn", "Layoffs", "State-filed advance layoff notices (WARN)."],
+  ["ph", "Launches", "From Product Hunt's public feed."],
+  ["ads", "Advertising", "From Meta's public Ad Library."],
+];
+const guideFamilyLabel = (type) => (GUIDE_FAMILIES.find(([k]) => type.startsWith(k)) || [, "Other"])[1];
+let guideBuilt = false;
+function renderGuide() {
+  if (guideBuilt) return; guideBuilt = true;
+  const host = $("guideSignals"); if (!host) return;
+  host.innerHTML = "";
+  // Group signal types by family label, preserving SIGNAL_TYPES order (already family-clustered).
+  const order = [], byLabel = {};
+  for (const [t, lab] of SIGNAL_TYPES) {
+    const label = guideFamilyLabel(t);
+    if (!byLabel[label]) { byLabel[label] = { label, blurb: (GUIDE_FAMILIES.find(([, l]) => l === label) || [, , ""])[2] || "", rows: [] }; order.push(byLabel[label]); }
+    byLabel[label].rows.push([t, lab]);
+  }
+  for (const grp of order) {
+    const fam = document.createElement("div"); fam.className = "g-fam";
+    fam.innerHTML = `<div class="g-fam-h">${esc(grp.label)}${grp.blurb ? ` <span class="g-fam-blurb">${esc(grp.blurb)}</span>` : ""}</div>`;
+    for (const [t, lab] of grp.rows) {
+      const row = document.createElement("div"); row.className = "g-sig"; row.dataset.q = (t + " " + lab + " " + sigExplain(t)).toLowerCase();
+      row.innerHTML = `<span class="g-sig-label">${esc(lab)}</span><span class="g-sig-desc">${esc(sigExplain(t) || "—")}</span>`;
+      fam.appendChild(row);
+    }
+    host.appendChild(fam);
+  }
+  // glossary
+  const gl = $("guideGlossary");
+  if (gl) {
+    const terms = [
+      ["ATS", "Applicant-Tracking System — the software a company runs its hiring through (Greenhouse, Lever, Ashby, Workday…)."],
+      ["MX record", "The DNS record that says which service handles a domain's email (Google, Microsoft, Zoho…)."],
+      ["SPF record", "A DNS record listing which tools are allowed to send email as a company — reveals tools like Klaviyo, HubSpot, Outreach."],
+      ["Form D", "The SEC filing a company submits when it raises private capital — a funding round, even with no press release."],
+      ["8-K", "An SEC filing for a major corporate event: an acquisition, an executive change, big news."],
+      ["S-1", "The SEC registration a company files to go public (IPO prep)."],
+      ["CIK", "Central Index Key — the SEC's unique ID number for a filer."],
+      ["WARN notice", "A state government filing large employers must submit in advance before layoffs or a plant closure."],
+      ["crt.sh", "A public log of SSL certificates — new subdomains show up here first (app., shop., docs.)."],
+      ["Baseline", "The first scan of a company. It records current state but emits no feed events, so you never get flooded with old news."],
+      ["Webhook", "A URL HyperSignal POSTs new matches/signals to, so they flow into your own tools automatically."],
+    ];
+    gl.innerHTML = terms.map(([t, d]) => `<div class="g-term"><span class="g-term-k">${esc(t)}</span><span class="g-term-d">${esc(d)}</span></div>`).join("");
+  }
+  // search filter
+  const box = $("guideSigSearch");
+  if (box) box.addEventListener("input", () => {
+    const q = box.value.trim().toLowerCase();
+    host.querySelectorAll(".g-fam").forEach((fam) => {
+      let any = false;
+      fam.querySelectorAll(".g-sig").forEach((r) => { const hit = !q || r.dataset.q.includes(q); r.style.display = hit ? "" : "none"; if (hit) any = true; });
+      fam.style.display = any ? "" : "none";
+    });
+  });
+}
+
 async function loadSignalStats() {
   const box = $("sigStats"); if (!box) return;
   let s;
@@ -852,7 +924,23 @@ function scUpdateCount() {
   $("scCount").textContent = n ? `${n} domain${n === 1 ? "" : "s"} to check` : "No domains yet";
 }
 $("scDomains").oninput = scUpdateCount;
-$("scDrop").onclick = () => $("scFile").click();
+// Shared upload dropzone: default markup (icon + drag copy), a "file chosen" state, and drag-and-drop.
+const DROP_ICON = '<svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>';
+const dropDefaultHtml = (note) => `${DROP_ICON}<div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">${note}</span></div>`;
+const dropChosenHtml = (name, detail) => `${DROP_ICON}<div class="ac-drop-txt"><b>${esc(name)}</b> — ${detail}<span class="rnote">click or drop to replace</span></div>`;
+function wireDrop(dropId, fileId) {
+  const drop = $(dropId), file = $(fileId);
+  drop.onclick = () => file.click();
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("dragover"); }));
+  ["dragleave", "dragend"].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove("dragover")));
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault(); drop.classList.remove("dragover");
+    const f = e.dataTransfer?.files?.[0]; if (!f) return;
+    const dt = new DataTransfer(); dt.items.add(f); file.files = dt.files;
+    file.dispatchEvent(new Event("change")); // reuse the existing file-select handler
+  });
+}
+wireDrop("scDrop", "scFile");
 $("scFile").onchange = async () => {
   const f = $("scFile").files[0]; if (!f) return;
   const rows = acParseCSV(await f.text());
@@ -872,12 +960,12 @@ $("scFile").onchange = async () => {
   const cells = (looksHeader ? rows.slice(1) : rows).map((r) => r[col] || "");
   const domains = wlSplitDomains(cells.join("\n"));
   $("scDomains").value = domains.join("\n");
-  $("scDrop").innerHTML = `${icon('file')} <b>${esc(f.name)}</b> — ${domains.length} domain${domains.length === 1 ? "" : "s"} · click to replace`;
+  $("scDrop").innerHTML = dropChosenHtml(f.name, `${domains.length} domain${domains.length === 1 ? "" : "s"}`);
   scUpdateCount();
 };
 async function scOpenNew() {
   $("scName").value = ""; $("scDomains").value = ""; $("scMsg").textContent = "";
-  $("scDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span>';
+  $("scDrop").innerHTML = dropDefaultHtml('we auto-pick the domain/website column');
   scUpdateCount();
   const items = await sigProducers();
   $("scSignals").innerHTML = items.length
@@ -2224,7 +2312,7 @@ function wlUpdateCount() {
   $("wlCount").textContent = n ? `${n} domain${n === 1 ? "" : "s"} to watch` : "No domains yet";
 }
 $("wlDomains").oninput = wlUpdateCount;
-$("wlDrop").onclick = () => $("wlFile").click();
+wireDrop("wlDrop", "wlFile");
 $("wlFile").onchange = async () => {
   const f = $("wlFile").files[0]; if (!f) return;
   const rows = acParseCSV(await f.text());
@@ -2245,7 +2333,7 @@ $("wlFile").onchange = async () => {
   const cells = (looksHeader ? rows.slice(1) : rows).map(r => r[col] || "");
   const domains = wlSplitDomains(cells.join("\n"));
   $("wlDomains").value = domains.join("\n");
-  $("wlDrop").innerHTML = `${icon('file')} <b>${esc(f.name)}</b> — ${domains.length} domain${domains.length === 1 ? "" : "s"} · click to replace`;
+  $("wlDrop").innerHTML = dropChosenHtml(f.name, `${domains.length} domain${domains.length === 1 ? "" : "s"}`);
   wlUpdateCount();
 };
 // Signal-producer catalog (for the watchlist editor's checkboxes + the Signals view) — cached.
@@ -2270,7 +2358,7 @@ async function openWatchlist(name) {
   $("wlTitle").textContent = name ? "Edit watchlist · " + name : "New watchlist";
   $("wlDelete").style.display = name ? "inline-flex" : "none";
   $("wlMsg").textContent = "";
-  $("wlDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">we auto-pick the domain/website column</span>';
+  $("wlDrop").innerHTML = dropDefaultHtml('we auto-pick the domain/website column');
   let wlSignalsSel = [];
   if (name) {
     const c = await (await fetch("/api/clients/" + encodeURIComponent(name))).json();
@@ -2578,12 +2666,12 @@ function acUpdateCount() {
   $("acCount").innerHTML = `${values.length} ${noun} selected`
     + (drops.length ? ` <span style="color:var(--faint)">· ${drops.join(" & ")} skipped</span>` : "");
 }
-$("acDrop").onclick = () => $("acFile").click();
+wireDrop("acDrop", "acFile");
 $("acFile").onchange = async () => {
   const f = $("acFile").files[0]; if (!f) return;
   acRows = acParseCSV(await f.text()); acMode = "file";
   $("acNames").style.display = "none";
-  $("acDrop").innerHTML = `${icon('file')} <b>${esc(f.name)}</b> — ${acRows.length} row${acRows.length === 1 ? "" : "s"} · click to replace`;
+  $("acDrop").innerHTML = dropChosenHtml(f.name, `${acRows.length} row${acRows.length === 1 ? "" : "s"}`);
   $("acHeader").checked = acDetectHeader(acRows);
   acRenderMap(true);
 };
@@ -2597,7 +2685,7 @@ $("acPasteToggle").onclick = () => {
   } else {
     acMode = "paste"; acRows = null; $("acMapWrap").style.display = "none";
     $("acNames").style.display = "block"; $("acNames").focus();
-    $("acDrop").innerHTML = 'Click to upload a <b>.csv</b> of domains<span class="rnote" style="display:block">one bare domain per row — e.g. stripe.com</span>';
+    $("acDrop").innerHTML = dropDefaultHtml('one bare domain per row — e.g. stripe.com');
     $("acPasteToggle").textContent = "use a CSV upload instead";
     acUpdateCount();
   }
