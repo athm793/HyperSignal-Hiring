@@ -801,6 +801,12 @@
   .roster .rnote { display: block; color: var(--faint); font-size: 11px; font-weight: 400; }
   @media (max-width: 520px) { .roster { grid-template-columns: 1fr; } }
 
+  /* signal title → source link (external article/filing/board the signal came from) */
+  .sig-title .sig-src { color: var(--ink); text-decoration: none; }
+  .sig-title .sig-src:hover { color: var(--accent); text-decoration: underline; }
+  .sig-title .sig-src .ic { width: 12px; height: 12px; vertical-align: -1px; margin-left: 2px; color: var(--faint); }
+  .sig-title .sig-src:hover .ic { color: var(--accent); }
+
   /* empty-state call-to-action row: real buttons instead of "go do X" prose */
   .empty-cta { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
 

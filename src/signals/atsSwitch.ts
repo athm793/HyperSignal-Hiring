@@ -29,9 +29,18 @@ export const atsSwitchProducer: SignalProducer = {
       // NOT signalled: an empty board (hiring freeze), a wrong-slug miss, and a transient outage are
       // indistinguishable, so "vendor → none" would fabricate a switch from a benign state.
       if (before !== after && after) {
+        // Source link: the NEW vendor's public job board (proof the switch is live).
+        const BOARD_URL: Record<string, (slug: string) => string> = {
+          greenhouse: (s) => `https://boards.greenhouse.io/${encodeURIComponent(s)}`,
+          lever: (s) => `https://jobs.lever.co/${encodeURIComponent(s)}`,
+          ashby: (s) => `https://jobs.ashbyhq.com/${encodeURIComponent(s)}`,
+        };
+        const newVendor = Object.keys(state).find((v) => !priorVendors.includes(v)) ?? Object.keys(state)[0]!;
+        const url = BOARD_URL[newVendor]?.(state[newVendor]!) ?? null;
         signals.push({
           dedupKey: `ats-switched:${domain}:${after}`, type: "ats-switched",
           title: `ATS changed: ${before || "none"} → ${after}`,
+          url,
           detail: { from: before || null, to: after, boards: state },
         });
       }

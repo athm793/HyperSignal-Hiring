@@ -783,11 +783,14 @@ async function loadSignals() {
     const detail = sigParseDetail(s);
     const sub = detail && typeof detail === "object"
       ? Object.entries(detail).filter(([, v]) => v != null && v !== "").slice(0, 2).map(([k, v]) => esc(String(v))).join(" · ") : "";
+    const safeUrl = s.url && /^https?:\/\//i.test(s.url) ? s.url : "";
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<span class="dom">${esc(s.domain)}</span>` : ""}</td>
+      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(s.domain)}</a>` : ""}</td>
       <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
-      <td><div class="sig-title">${esc(s.title)}</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
+      <td><div class="sig-title">${safeUrl
+        ? `<a class="sig-src" href="${esc(safeUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" data-tip="Open the source where this signal was found">${esc(s.title)} ${icon("external")}</a>`
+        : esc(s.title)}</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
       <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : (s.checkId ? '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">check</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" data-tip="Dismiss this signal" aria-label="Dismiss signal">${icon('x')}</button></td>
     </tr>`;
@@ -830,7 +833,7 @@ async function renderCurrentSignalsFallback() {
   $("sigFallbackNote").innerHTML = 'No signal <b>changes</b> to report yet — showing the <b>current</b> signals for your tracked companies. This feed fills with new rows as things change (a company starts running ads, switches hiring tools, raises money…).';
   $("sigRows").innerHTML = d.items.map((s, i) => `<tr class="sig-row sig-current" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgo(s.checkedAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<span class="dom">${esc(s.domain)}</span>` : ""}</td>
+      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
       <td><span class="sig-pill pill-cur">${esc(PRODUCER_LABELS[s.producer] || s.producer)}</span></td>
       <td><div class="sig-title">${esc(s.summary || "—")}</div></td>
       <td><span class="chip" style="background:var(--accent-soft);color:var(--accent)">now</span></td>

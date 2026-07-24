@@ -20,9 +20,13 @@ const serial = <T>(task: () => Promise<T>): Promise<T> => {
   return r as Promise<T>;
 };
 
+/** Public Ad Library search URL for a company — also emitted as each signal's source link. */
+const adLibraryUrl = (company: string) =>
+  `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&q=${encodeURIComponent(`"${company}"`)}&search_type=keyword_unordered&media_type=all`;
+
 /** Load the public search page for the company and read the active-ad picture from the rendered DOM. */
 async function adLibraryCount(company: string): Promise<{ count: number | null; note: string }> {
-  const url = `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&q=${encodeURIComponent(`"${company}"`)}&search_type=keyword_unordered&media_type=all`;
+  const url = adLibraryUrl(company);
   return runPage({ site: "metaads", timeoutMs: PAGE_TIMEOUT }, async (page) => {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: PAGE_TIMEOUT });
     await page.waitForTimeout(4500); // results hydrate client-side
@@ -91,13 +95,13 @@ export const adActivityProducer: SignalProducer = {
         signals.push({
           dedupKey: `ads-started:${domain}:${month}`, type: "ads-started",
           title: `Now running Meta ads (${result.count} active) — none at the previous checks`, company,
-          detail: { active: result.count },
+          url: adLibraryUrl(company), detail: { active: result.count },
         });
       } else {
         signals.push({
           dedupKey: `ads-stopped:${domain}:${month}`, type: "ads-stopped",
           title: `No active Meta ads — was running some at the previous checks`, company,
-          detail: { active: 0 },
+          url: adLibraryUrl(company), detail: { active: 0 },
         });
       }
     }

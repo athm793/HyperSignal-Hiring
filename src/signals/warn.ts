@@ -175,6 +175,9 @@ export const warnProducer: SignalProducer = {
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
       title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${h.date})`,
       company, observedAt: h.date || null, // preserve the notice date as the event date (was dropped → null)
+      // Source link: NY notices have an official state listing; everything else links the public
+      // aggregate dataset the notice came from (per-notice URLs aren't in the feeds).
+      url: h.state === "NY" ? "https://dol.ny.gov/warn-notices" : "https://layoffdata.com/data/",
       detail: {
         listedAs: h.company, summary: summarize(h), jobsAffected: h.jobs, type: h.isClosure ? "closure" : "layoff",
         temporary: h.isTemporary, state: h.state, city: h.city, noticeDate: h.date, effectiveDate: h.effective || null, source: h.source,

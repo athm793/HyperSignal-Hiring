@@ -86,10 +86,16 @@ export const edgarProducer: SignalProducer = {
       for (const f of recent) {
         if (prior.has(`filed:${f.accession}`)) continue;
         const meta = SIGNAL_FORMS[f.form]!;
+        // Deep link straight to THIS filing's document index (cik as int, accession without dashes);
+        // fall back to the filer's filing list when the accession is missing.
+        const acc = (f.accession || "").replace(/[^0-9-]/g, "");
+        const url = f.cik && acc
+          ? `https://www.sec.gov/Archives/edgar/data/${Number(f.cik)}/${acc.replace(/-/g, "")}/${acc}-index.htm`
+          : f.cik ? `https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${f.cik}&type=${encodeURIComponent(f.form)}&dateb=&owner=include&count=10` : null;
         signals.push({
           dedupKey: `${meta.type}:${domain}:${f.accession}`, type: meta.type,
           title: `${meta.label} — filed ${f.date}`, company: f.name, observedAt: f.date,
-          url: f.cik ? `https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${f.cik}&type=${encodeURIComponent(f.form)}&dateb=&owner=include&count=10` : null,
+          url,
           detail: { form: f.form, date: f.date, accession: f.accession, cik: f.cik || null },
         });
       }
