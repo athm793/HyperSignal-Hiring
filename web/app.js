@@ -35,6 +35,61 @@ const kindNoun = (n) => state.kind === "watchlist" ? (n === 1 ? "watchlist" : "w
 const scopeParam = () => state.client ? "?client=" + encodeURIComponent(state.client) : "?kind=" + state.kind;
 
 const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
+
+// ── Tooltip portal: ONE fixed-position on-design bubble reused for every [data-tip] element ──────
+// Replaces every native title= (OS tooltip) and the old CSS-only ::after bubble. Delegated, so rows
+// re-rendered via innerHTML need no re-wiring. Hover shows after 250ms; keyboard focus is immediate.
+const tipPortal = (() => {
+  const el = document.createElement("div");
+  el.id = "tipPortal"; el.setAttribute("role", "tooltip"); el.hidden = true;
+  document.body.appendChild(el);
+  return el;
+})();
+let tipTarget = null, tipTimer = null;
+function positionTip(target) {
+  const r = target.getBoundingClientRect();
+  tipPortal.style.visibility = "hidden"; tipPortal.hidden = false;
+  const w = tipPortal.offsetWidth, h = tipPortal.offsetHeight;
+  const cx = r.left + r.width / 2;
+  let top = r.top - h - 9;
+  const below = top < 6;
+  if (below) top = r.bottom + 9;
+  tipPortal.classList.toggle("below", below);
+  const left = Math.max(8, Math.min(cx - w / 2, window.innerWidth - w - 8));
+  tipPortal.style.left = left + "px"; tipPortal.style.top = top + "px";
+  tipPortal.style.setProperty("--arrow-x", Math.max(12, Math.min(cx - left, w - 12)) + "px");
+  tipPortal.style.visibility = "";
+}
+function showTip(target) {
+  const text = target.getAttribute("data-tip"); if (!text) return;
+  tipTarget = target;
+  tipPortal.textContent = text;
+  positionTip(target);
+  tipPortal.classList.add("on");
+  target.setAttribute("aria-describedby", "tipPortal");
+}
+function hideTip() {
+  clearTimeout(tipTimer); tipTimer = null;
+  if (tipTarget) tipTarget.removeAttribute("aria-describedby");
+  tipTarget = null;
+  tipPortal.classList.remove("on"); tipPortal.hidden = true;
+}
+document.addEventListener("mouseover", (e) => {
+  const t = e.target.closest?.("[data-tip]");
+  if (!t || t === tipTarget) return;
+  hideTip();
+  tipTimer = setTimeout(() => showTip(t), 250);
+});
+document.addEventListener("mouseout", (e) => {
+  const t = e.target.closest?.("[data-tip]");
+  if (t && (!e.relatedTarget || !t.contains(e.relatedTarget))) hideTip();
+});
+document.addEventListener("focusin", (e) => { const t = e.target.closest?.("[data-tip]"); if (t) { hideTip(); showTip(t); } });
+document.addEventListener("focusout", hideTip);
+document.addEventListener("scroll", hideTip, true);   // any scroll container (capture)
+window.addEventListener("resize", hideTip);
+document.addEventListener("click", hideTip, true);    // also covers the target being re-rendered away
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
 const fmtNum = (n) => Number(n).toLocaleString();
 const fmtTime = (s) => s ? new Date(s.replace(" ", "T") + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 function fmtAgo(s) {
@@ -221,7 +276,7 @@ async function loadStats() {
         const cl = c.clients ? String(c.clients).split(",") : [];
         // In the combined ("All") view, tag which search(es) flagged the company (deduped across them).
         const tag = (!state.client && cl.length) ? ` · ${esc(cl[0])}${cl.length > 1 ? ` +${cl.length - 1}` : ''}` : '';
-        return `<div class="vrow"><span class="co">${esc(c.company)}${c.has_repeat ? `<span class="badge" title="re-posted role">${icon('repeat')} repeat</span>` : ''}</span><span class="n">${c.open_roles} roles${tag}</span></div>`;
+        return `<div class="vrow"><span class="co">${esc(c.company)}${c.has_repeat ? `<span class="badge" data-tip="re-posted role">${icon('repeat')} repeat</span>` : ''}</span><span class="n">${c.open_roles} roles${tag}</span></div>`;
       }).join("")
     : '<div class="vempty">No company has ≥2 matched roles in this view yet.</div>';
 }
@@ -304,8 +359,8 @@ async function loadMatches() {
   $("rows").innerHTML = data.items.map((r, i) => `
     <tr class="job-row${Number(r.starred) ? ' is-starred' : ''}" data-jobid="${esc(r.id)}" style="--i:${i}">
       <td class="col-triage">
-        <button class="tri-btn tri-star${Number(r.starred) ? ' on' : ''}" data-star="${esc(r.id)}" title="${Number(r.starred) ? 'Unstar' : 'Star'}">${icon(Number(r.starred) ? 'starFill' : 'star')}</button>
-        <button class="tri-btn tri-hide" data-hide="${esc(r.id)}" title="Not interested (hide)">${icon('hide')}</button>
+        <button class="tri-btn tri-star${Number(r.starred) ? ' on' : ''}" data-star="${esc(r.id)}" data-tip="${Number(r.starred) ? 'Unstar' : 'Star'}" aria-label="${Number(r.starred) ? 'Unstar' : 'Star'}">${icon(Number(r.starred) ? 'starFill' : 'star')}</button>
+        <button class="tri-btn tri-hide" data-hide="${esc(r.id)}" data-tip="Not interested (hide)" aria-label="Hide">${icon('hide')}</button>
       </td>
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
       <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
@@ -364,7 +419,7 @@ async function loadRuns() {
       <td style="font-variant-numeric:tabular-nums">${fmtNum(r.fresh)}</td>
       <td style="font-variant-numeric:tabular-nums">${fmtNum(r.matched)}</td>
       <td style="white-space:nowrap">${r.finishedAt ? fmtDur(r.durationSec) : '<span style="color:var(--accent)">running…</span>'}</td>
-      <td>${r.error ? `<span class="chip closed" title="${esc(r.error)}">error</span>` : (r.finishedAt ? '<span class="chip open">ok</span>' : '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">live</span>')}</td>
+      <td>${r.error ? `<span class="chip closed" data-tip="${esc(r.error)}">error</span>` : (r.finishedAt ? '<span class="chip open">ok</span>' : '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">live</span>')}</td>
     </tr>`).join("");
   wireSortHeaders("#viewSystem thead", "data-rsort", () => runs.sort, () => runs.dir,
     (k, dir) => { runs.sort = k; runs.dir = dir; runs.offset = 0; loadRuns(); });
@@ -404,7 +459,7 @@ function techLbRows(items) {
   if (!items.length) return '<div class="empty" style="padding:18px">No technologies detected in matched postings yet. Run a fetch, or widen the scope.</div>';
   const max = items[0].jobs || 1;
   return items.map((t) => `
-    <button type="button" class="tlb-row" data-tech="${esc(t.name)}" title="Show jobs using ${esc(t.name)}${t.category ? " · " + esc(t.category) : ""}">
+    <button type="button" class="tlb-row" data-tech="${esc(t.name)}" data-tip="Show jobs using ${esc(t.name)}${t.category ? " · " + esc(t.category) : ""}">
       <span class="tlb-name">${esc(t.name)}</span>
       <span class="tlb-bar"><span class="tlb-fill" style="width:${Math.max(4, Math.round((t.jobs / max) * 100))}%"></span></span>
       <span class="tlb-n">${fmtNum(t.jobs)}</span>
@@ -426,7 +481,7 @@ function techViewRender(items, emptyMsg) {
   const body = $("techViewRows");
   body.innerHTML = items.length
     ? items.map((it) => `
-      <tr class="tech-row" data-tech="${esc(it.name)}" title="Show jobs that mention ${esc(it.name)}">
+      <tr class="tech-row" data-tech="${esc(it.name)}" data-tip="Show jobs that mention ${esc(it.name)}">
         <td class="tech-nm">${esc(it.name)}</td>
         <td class="tech-cat">${it.category ? esc(it.category) : '<span class="qb-dash">—</span>'}</td>
       </tr>`).join("")
@@ -674,7 +729,7 @@ function renderSigBreakdown(byType) {
   box.innerHTML = byType.map((t) => {
     const active = sigState.typeSel.length === 1 && sigState.typeSel[0] === t.type;
     const fresh = t.last24h > 0 ? `<span class="sb-new">+${fmtNum(t.last24h)} today</span>` : "";
-    return `<button class="sb-cell${active ? " on" : ""}" data-type="${esc(t.type)}" title="${esc(sigExplain(t.type) || sigLabel(t.type))}">
+    return `<button class="sb-cell${active ? " on" : ""}" data-type="${esc(t.type)}" data-tip="${esc(sigExplain(t.type) || sigLabel(t.type))}">
       <span class="sb-dot sig-${sigFamily(t.type)}"></span>
       <span class="sb-label">${esc(sigLabel(t.type))}</span>
       <span class="sb-meta">${fresh}<span class="sb-count">${fmtNum(t.c)}</span></span>
@@ -731,10 +786,10 @@ async function loadSignals() {
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
       <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<span class="dom">${esc(s.domain)}</span>` : ""}</td>
-      <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" title="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
+      <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${esc(s.title)}</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
       <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : (s.checkId ? '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">check</span>' : '<span style="color:var(--faint)">—</span>')}</td>
-      <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" title="Dismiss this signal">${icon('x')}</button></td>
+      <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" data-tip="Dismiss this signal" aria-label="Dismiss signal">${icon('x')}</button></td>
     </tr>`;
   }).join("");
   // whole row → detail drawer; the dismiss button stops propagation
@@ -764,7 +819,8 @@ async function renderCurrentSignalsFallback() {
     $("sigFallbackNote").style.display = "none";
     $("sigRows").innerHTML = "";
     $("sigEmpty").style.display = "block";
-    $("sigEmpty").innerHTML = 'No signals yet. Signals come from <b>watchlists</b> (Account Monitoring → Edit → “Signals to monitor”): turn some on and run a fetch, or check a company from the <b>Checks</b> tab. The feed then fills as things change.';
+    $("sigEmpty").innerHTML = 'No signals yet. Signals come from <b>watchlists</b>: turn signal types on, run a fetch, and the feed fills as things change — or check a company right now.'
+      + '<div class="empty-cta"><button class="btn" type="button" onclick="showView(\'accounts\')">Open Account Monitoring</button><button class="btn" type="button" onclick="sigShowTab(\'checks\')">Run a check</button></div>';
     $("sigMeta").textContent = "0 signals";
     $("sigPageInfo").textContent = ""; $("sigPageNum").textContent = ""; $("sigPrev").disabled = true; $("sigNext").disabled = true;
     return;
@@ -951,7 +1007,7 @@ async function scLoadList() {
         <div class="ac-row-sub">${chip}<span>${fmtNum(s.checked)}/${fmtNum(s.total)} domains</span><span>${fmtNum(s.totalHits)} signal${s.totalHits === 1 ? "" : "s"}</span><span class="ac-ago">${fmtTime(s.createdAt)}</span></div>
         ${s.status === "running" ? `<div class="ac-mini-bar"><div style="width:${pct}%"></div></div>` : ""}
       </div>
-      <button class="ac-row-del" data-del="${esc(s.id)}" title="Delete">&times;</button>
+      <button class="ac-row-del" data-del="${esc(s.id)}" data-tip="Delete" aria-label="Delete">&times;</button>
     </div>`;
   }).join("") : '<div class="ac-empty">No signal checks yet. Run your first with “+ New signal check”.</div>';
   $("scSavedList").querySelectorAll(".ac-row").forEach((r) => r.onclick = (e) => { if (!e.target.closest("[data-del]")) scOpenDetail(r.dataset.id); });
@@ -1015,7 +1071,7 @@ async function scOpenNew() {
   scUpdateCount();
   const items = await sigProducers();
   $("scSignals").innerHTML = items.length
-    ? items.map((p) => `<label title="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" checked/> ${esc(p.label)}</label>`).join("")
+    ? items.map((p) => `<label data-tip="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" checked/> ${esc(p.label)}</label>`).join("")
     : '<span class="hint">No signal types available.</span>';
   scShow("new");
 }
@@ -1173,9 +1229,9 @@ async function loadCompanies() {
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
     const domCell = domain
       ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
-        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" title="Auto-resolved from the company name — a best guess, verified against the site. Click to confirm or change it." onclick="event.stopPropagation()">auto</button>` : "")
-        + ` <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
-      : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a best guess, verified against the site. Click to confirm or change it." onclick="event.stopPropagation()">auto</button>` : "")
+        + ` <button class="co-sig-check" data-domain="${esc(domain)}" data-tip="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
+      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
     return `<tr class="co-row" data-company="${esc(c.company)}" style="--i:${i}">
       <td class="company">${bulkCbHtml("companies", c.company, domain)}${esc(c.company)}</td>
       <td class="co-dom-cell">${domCell}</td>
@@ -1294,9 +1350,9 @@ async function loadHome() {
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
     const domCell = domain
       ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
-        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" title="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
-        + ` <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
-      : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
+        + ` <button class="co-sig-check" data-domain="${esc(domain)}" data-tip="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
+      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
     return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
       <td class="company"><div class="home-co-cell">${bulkCbHtml("home", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
       <td class="home-why">${homeWhyNow(c)}</td>
@@ -1328,7 +1384,7 @@ async function homeEnrichSignals(items, rowsElId = "homeRows") {
     if (!hits || !hits.length) return;
     const cell = tr.querySelector(".home-why"); if (!cell) return;
     cell.querySelector(".why-empty")?.remove();
-    cell.insertAdjacentHTML("beforeend", hits.slice(0, 3).map(h => `<span class="why-chip why-sig" title="${esc(h.producer)}">${esc(h.summary || h.producer)}</span>`).join(""));
+    cell.insertAdjacentHTML("beforeend", hits.slice(0, 3).map(h => `<span class="why-chip why-sig" data-tip="${esc(h.producer)}">${esc(h.summary || h.producer)}</span>`).join(""));
   });
 }
 function homePager() {
@@ -1389,8 +1445,8 @@ async function loadSigCompanies() {
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
     const domCell = domain
       ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
-        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" title="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
-      : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
+      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
     return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
       <td class="company"><div class="home-co-cell">${bulkCbHtml("sigco", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
       <td class="home-why">${homeWhyNow(c)}</td>
@@ -1434,7 +1490,7 @@ const bulkRowsEl = () => bulkSC.surf ? $(BULK_ROWS[bulkSC.surf]) : null;
 // Checkbox that prepends into a company cell — only while THIS surface is in bulk mode.
 function bulkCbHtml(surf, company, domain) {
   if (bulkSC.surf !== surf) return "";
-  if (!domain) return `<span class="bulk-cb bulk-cb-off" title="Add this company's website first — signals need a domain to check">–</span>`;
+  if (!domain) return `<span class="bulk-cb bulk-cb-off" data-tip="Add this company's website first — signals need a domain to check">–</span>`;
   return `<label class="bulk-cb" onclick="event.stopPropagation()"><input type="checkbox" class="bulk-row-cb" data-domain="${esc(domain)}" data-company="${esc(company)}" ${bulkSC.sel.has(domain) ? "checked" : ""}/></label>`;
 }
 // Wire every checkbox in a freshly-rendered rows container + refresh the floating bar.
@@ -1501,8 +1557,8 @@ function bulkBar() {
     el.id = "bulkBar"; el.className = "bulk-bar"; el.hidden = true;
     el.innerHTML = `<span class="bulk-bar-count" id="bulkBarCount">0 selected</span>
       <div class="bulk-bar-actions">
-        <button class="linklike" id="bulkBarAll" type="button" title="Tick every company shown on this page">Select page</button>
-        <button class="linklike" id="bulkBarAllMatches" type="button" title="Tick every matching company across all pages (only those with a website)">Select all</button>
+        <button class="linklike" id="bulkBarAll" type="button" data-tip="Tick every company shown on this page">Select page</button>
+        <button class="linklike" id="bulkBarAllMatches" type="button" data-tip="Tick every matching company across all pages (only those with a website)">Select all</button>
         <button class="btn primary" id="bulkBarRun" type="button">Check signals</button>
         <button class="linklike" id="bulkBarCancel" type="button">Cancel</button>
       </div>`;
@@ -1864,7 +1920,7 @@ function enhanceSelect(sel) {
   btn.className = 'od-btn ' + [...sel.classList].filter((c) => c !== 'od-native').join(' '); // inherit class-based width rules (.sig-monitor, .qb-field…)
   btn.setAttribute('role', 'combobox'); btn.setAttribute('aria-haspopup', 'listbox'); btn.setAttribute('aria-expanded', 'false');
   const al = sel.getAttribute('aria-label') || sel.getAttribute('title'); if (al) btn.setAttribute('aria-label', al);
-  if (sel.title) btn.title = sel.title;
+  if (sel.dataset.tip) btn.dataset.tip = sel.dataset.tip;
   const valEl = document.createElement('span'); valEl.className = 'od-val';
   const caret = document.createElement('span'); caret.className = 'od-caret'; caret.innerHTML = icon('chevron');
   btn.append(valEl, caret);
@@ -2035,7 +2091,7 @@ function refreshMsBtn(p, f) {
 }
 function renderLocChips(p) {
   const box = $(p + "_locChips");
-  box.innerHTML = hcState[p].locations.map((pl, i) => `<span class="hc-chip"><b>${esc(pl.formatted_address || "")}</b><button type="button" data-i="${i}" title="Remove">×</button></span>`).join("");
+  box.innerHTML = hcState[p].locations.map((pl, i) => `<span class="hc-chip"><b>${esc(pl.formatted_address || "")}</b><button type="button" data-i="${i}" data-tip="Remove">×</button></span>`).join("");
   box.querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].locations.splice(Number(b.dataset.i), 1); renderLocChips(p); });
 }
 function wireLocationAc(p) {
@@ -2568,7 +2624,7 @@ function renderScheduleBuilder(hostId, sched) {
   // recurring — times
   const addTime = (val) => {
     const row = document.createElement("div"); row.className = "sched-timerow";
-    row.innerHTML = `<input type="time" class="sched-time" value="${val || "09:00"}"><button type="button" class="sched-x" title="Remove">${icon("x") || "✕"}</button>`;
+    row.innerHTML = `<input type="time" class="sched-time" value="${val || "09:00"}"><button type="button" class="sched-x" data-tip="Remove" aria-label="Remove time">${icon("x") || "✕"}</button>`;
     row.querySelector(".sched-time").addEventListener("input", preview);
     row.querySelector(".sched-x").addEventListener("click", () => { if (host.querySelectorAll(".sched-time").length > 1) { row.remove(); preview(); } });
     q(".sched-times").appendChild(row);
@@ -2727,7 +2783,7 @@ async function renderWlSignals(selected) {
   const box = $("wlSignals"); if (!box) return;
   const items = await sigProducers();
   box.innerHTML = items.length
-    ? items.map((p) => `<label title="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" ${selected.includes(p.key) ? "checked" : ""}/> ${esc(p.label)}</label>`).join("")
+    ? items.map((p) => `<label data-tip="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" ${selected.includes(p.key) ? "checked" : ""}/> ${esc(p.label)}</label>`).join("")
     : '<span class="hint">No signal types available.</span>';
 }
 const wlSelectedSignals = () => [...document.querySelectorAll('#wlSignals input[data-sig]:checked')].map((i) => i.dataset.sig);
@@ -3152,7 +3208,7 @@ function acRowHtml(r) {
         <span class="ac-ago">${acAgo(r.createdAt)}</span></div>
       ${r.status === "running" ? `<div class="ac-mini-bar"><div style="width:${pct}%"></div></div>` : ""}
     </div>
-    <button class="ac-row-del" data-del="${esc(r.id)}" title="Delete">${icon('x')}</button>
+    <button class="ac-row-del" data-del="${esc(r.id)}" data-tip="Delete" aria-label="Delete">${icon('x')}</button>
   </div>`;
 }
 async function acLoadList() {
@@ -3408,7 +3464,7 @@ function admRowHtml(r, i) {
     <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
-    <td>${r.matchCount ? `<span class="chip client" title="${esc(r.clients || "")}">${r.matchCount}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
+    <td>${r.matchCount ? `<span class="chip client" data-tip="${esc(r.clients || "")}">${r.matchCount}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
     <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
     <td style="white-space:nowrap"><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
   </tr>`;
@@ -3507,7 +3563,8 @@ if (localStorage.getItem(SB_KEY) === "1") $("sidebar").classList.add("collapsed"
 $("sideCollapse").onclick = () => {
   const collapsed = $("sidebar").classList.toggle("collapsed");
   localStorage.setItem(SB_KEY, collapsed ? "1" : "0");
-  $("sideCollapse").title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  $("sideCollapse").dataset.tip = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  $("sideCollapse").setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
 };
 // ---- Startup / shutdown loading screens ----
 function showShutdown(title, msg, done) {
@@ -3683,7 +3740,7 @@ function renderCond(cond, group) {
     else if (fd.type === "tech") row.appendChild(qbTechValue(cond));
     else { const inp = document.createElement("input"); inp.type = "text"; inp.value = cond.value ?? ""; inp.placeholder = fd.type === "list" ? "tool name…" : "value…"; inp.className = "qb-val"; inp.oninput = () => cond.value = inp.value; row.appendChild(inp); }
   }
-  const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "×"; rm.title = "Remove condition"; rm.onclick = () => { group.children.splice(group.children.indexOf(cond), 1); renderBuilder(); };
+  const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "×"; rm.dataset.tip = "Remove condition"; rm.setAttribute("aria-label", "Remove condition"); rm.onclick = () => { group.children.splice(group.children.indexOf(cond), 1); renderBuilder(); };
   row.appendChild(rm);
   return row;
 }

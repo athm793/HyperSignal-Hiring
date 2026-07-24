@@ -194,7 +194,10 @@
   .drawer.open { transform: translateX(0); }
   .drawer header { padding: 18px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; position: static; }
   .drawer header h2 { margin: 0; font-size: 16px; font-weight: 680; }
-  .drawer header .x { border: none; background: none; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1; }
+  .drawer header .x { border: none; background: none; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1;
+    border-radius: var(--r-sm); padding: 2px 6px; transition: background var(--dur-fast), color var(--dur-fast); }
+  .drawer header .x:hover { background: var(--bg); color: var(--ink); }
+  .drawer header .x:active { transform: translateY(1px); }
   .drawer .body { padding: 18px 22px; overflow-y: auto; flex: 1; }
   .drawer footer { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
   .field { margin-bottom: 16px; }
@@ -798,19 +801,26 @@
   .roster .rnote { display: block; color: var(--faint); font-size: 11px; font-weight: 400; }
   @media (max-width: 520px) { .roster { grid-template-columns: 1fr; } }
 
-  /* inline help tooltip (ⓘ badge with hover bubble) */
+  /* empty-state call-to-action row: real buttons instead of "go do X" prose */
+  .empty-cta { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+
+  /* inline help ⓘ badge — the bubble itself renders via the shared #tipPortal (app.js) */
   .tip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
     border-radius: 50%; background: #e7e9ee; color: #6b7280; font-size: 10px; font-weight: 700; cursor: help; margin-left: 5px; vertical-align: middle; flex: none; }
   .tip:hover { background: var(--accent); color: #fff; }
-  /* On-design help bubble: light card + hairline + crisp elevation + a small arrow (matches menus/popovers). */
-  .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 9px); left: 50%; transform: translateX(-50%);
-    width: max-content; max-width: 260px; background: var(--card); color: var(--ink); border: 1px solid var(--line-strong);
-    font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; padding: 9px 11px; border-radius: var(--r-md);
-    box-shadow: var(--elev-3); opacity: 0; pointer-events: none; transition: opacity .14s; z-index: 61; white-space: normal; }
-  .tip::before { content: ""; position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%) rotate(45deg);
-    width: 9px; height: 9px; background: var(--card); border-right: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong);
-    opacity: 0; pointer-events: none; transition: opacity .14s; z-index: 62; }
-  .tip:hover::after, .tip:hover::before { opacity: 1; }
+  /* Shared tooltip portal: ONE on-design bubble (light card + hairline + crisp elevation + arrow)
+     positioned by app.js for every [data-tip] element — portal-rendered, flips near edges. */
+  #tipPortal { position: fixed; z-index: 300; width: max-content; max-width: 260px; background: var(--card); color: var(--ink);
+    border: 1px solid var(--line-strong); font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left;
+    padding: 9px 11px; border-radius: var(--r-md); box-shadow: var(--elev-3); pointer-events: none;
+    opacity: 0; transition: opacity .12s; white-space: normal; }
+  #tipPortal.on { opacity: 1; }
+  #tipPortal::before { content: ""; position: absolute; left: var(--arrow-x, 50%); bottom: -5px; margin-left: -4.5px;
+    width: 9px; height: 9px; transform: rotate(45deg); background: var(--card);
+    border-right: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); }
+  #tipPortal.below::before { bottom: auto; top: -5px; border-right: none; border-bottom: none;
+    border-left: 1px solid var(--line-strong); border-top: 1px solid var(--line-strong); }
+  @media (prefers-reduced-motion: reduce) { #tipPortal { transition: none; } }
 
   /* "how it works" help banner */
   .help-banner { background: linear-gradient(135deg, #f0fdfa, #ecfeff); border: 1px solid var(--accent-line); border-radius: var(--r-lg);
@@ -821,7 +831,9 @@
   .help-banner p { margin: 0; font-size: 12.5px; color: var(--muted); }
   .help-banner ul { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--muted); }
   .help-banner ul li { margin: 3px 0; }
-  .help-banner .x { margin-left: auto; border: none; background: none; color: var(--faint); font-size: 20px; cursor: pointer; line-height: 1; align-self: flex-start; }
+  .help-banner .x { margin-left: auto; border: none; background: none; color: var(--faint); font-size: 20px; cursor: pointer; line-height: 1; align-self: flex-start;
+    border-radius: var(--r-sm); padding: 2px 6px; transition: background var(--dur-fast), color var(--dur-fast); }
+  .help-banner .x:hover { background: rgba(0,0,0,.05); color: var(--ink); }
 
   /* settings guide blocks */
   .guide { background: #f7f8fb; border: 1px solid var(--line2); border-radius: 9px; padding: 10px 12px; font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; }
