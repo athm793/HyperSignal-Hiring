@@ -97,6 +97,10 @@
     <div class="home-bar">
       <input type="search" id="homeSearch" placeholder="Search companies…" aria-label="Search companies" />
       <div class="home-actions">
+        <button class="pill bulk-toggle" data-bulk-toggle="home" type="button" title="Pick several companies and check all their sales signals in one run">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          Bulk check signals
+        </button>
         <button class="linklike" id="homeResolve" title="Auto-find a website for companies missing one — guessed from the name and verified. Resolved domains are marked 'auto'.">Resolve domains</button>
         <div class="home-add-wrap">
           <button class="btn primary" id="homeAddBtn" type="button" aria-haspopup="true" aria-expanded="false">+ Add companies</button>
@@ -217,6 +221,7 @@
         <div class="ph-actions">
           <button class="linklike" id="verifyBtn" title="Re-check open postings' URLs; close any that return 404/gone">Verify open</button>
           <button class="linklike" id="dedupeBtn" title="Merge duplicate postings — the same role appearing more than once — into a single row">Remove duplicates</button>
+          <button class="linklike bulk-toggle" id="coBulk" data-bulk-toggle="companies" style="display:none" title="Pick several companies and check all their sales signals in one run">Bulk check signals</button>
           <button class="linklike" id="coResolve" style="display:none" title="Auto-find a website for companies missing one — guessed from the name and verified. Resolved domains are marked 'auto'.">Resolve domains</button>
           <button class="linklike" id="coExport" style="display:none" title="Download every company in view as CSV">Export CSV</button>
           <button class="linklike" id="coCopy" style="display:none" title="Copy company + domain list to the clipboard">Copy list</button>
@@ -560,7 +565,7 @@
     <div class="ctrlbar">
       <label class="client-sel" title="Feed or Checks">
         <span class="cs-ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
-        <select id="sigTabSel" aria-label="Signals view"><option value="feed">Feed</option><option value="checks">Checks</option></select>
+        <select id="sigTabSel" aria-label="Signals view"><option value="feed">Feed</option><option value="sigco">Companies</option><option value="checks">Checks</option></select>
       </label>
       <!-- feed-only filters (hidden on the Checks view) -->
       <span id="sigFeedControls" style="display:contents">
@@ -673,6 +678,36 @@
         <div class="ac-results" id="scResults">
           <table class="ac"><thead id="scHead"></thead><tbody id="scBody"></tbody></table>
         </div>
+      </div>
+    </div>
+
+    <!-- SUB-TAB: companies list — pick a batch, run one signal check across all of them -->
+    <div id="sigTabCompanies" style="display:none">
+      <div class="home-bar">
+        <input type="search" id="sigcoSearch" placeholder="Search companies…" aria-label="Search companies" />
+        <div class="home-actions">
+          <button class="pill bulk-toggle" data-bulk-toggle="sigco" type="button" title="Pick several companies and check all their sales signals in one run">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            Bulk check signals
+          </button>
+        </div>
+      </div>
+      <div class="tbl-scroll">
+        <table>
+          <thead><tr id="sigcoHead">
+            <th data-sort="company">Company</th>
+            <th>Why now</th>
+            <th data-sort="score" style="width:84px">Hot score</th>
+            <th data-sort="openRoles" style="width:92px">Open roles</th>
+            <th data-sort="lastSeen" style="width:92px">Last seen</th>
+          </tr></thead>
+          <tbody id="sigcoRows"><tr><td colspan="5" class="skel">Loading…</td></tr></tbody>
+        </table>
+        <div class="empty" id="sigcoEmpty" style="display:none">No companies tracked yet. Add some from Home or the Monitoring tabs.</div>
+      </div>
+      <div class="pager">
+        <span class="info" id="sigcoPageInfo"></span>
+        <div class="ctrls"><button id="sigcoPrev">‹ Prev</button><span class="page" id="sigcoPageNum"></span><button id="sigcoNext">Next ›</button></div>
       </div>
     </div>
   </div>

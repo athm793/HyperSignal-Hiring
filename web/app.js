@@ -155,7 +155,7 @@ function showView(view) {
   const changing = state.view !== view;
   // Leaving Signals/Checking must tear down any open detail SSE stream — otherwise a running
   // signal-check / account-check keeps an EventSource consuming after the view is hidden.
-  if (changing) { scCloseStream(); acCloseStream(); }
+  if (changing) { scCloseStream(); acCloseStream(); if (typeof bulkExit === "function") bulkExit(); }
   state.view = view;
   localStorage.setItem("se_view", view); // persist the active tab across reload/restart
   document.querySelectorAll(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
@@ -915,12 +915,15 @@ async function loadSignalsView() {
 // ---- Signals → Checks sub-tab: one-off multi-signal checks on an uploaded domain list ----
 let sigTab = "feed", scScreen = "list", scId = null, scEs = null, scSnapshot = null;
 function sigShowTab(tab) {
+  if (tab !== "sigco") bulkExit();       // leaving the Companies sub-tab drops any bulk selection
   sigTab = tab;
   const sel = $("sigTabSel"); if (sel && sel.value !== tab) sel.value = tab;
-  $("sigFeedControls").style.display = tab === "feed" ? "contents" : "none"; // hide feed filters on Checks
+  $("sigFeedControls").style.display = tab === "feed" ? "contents" : "none"; // hide feed filters off the Feed
   $("sigTabFeed").style.display = tab === "feed" ? "" : "none";
   $("sigTabChecks").style.display = tab === "checks" ? "" : "none";
+  $("sigTabCompanies").style.display = tab === "sigco" ? "" : "none";
   if (tab === "checks") { scCloseStream(); scShow("list"); scLoadList(); }
+  if (tab === "sigco") { sigcoState.offset = 0; loadSigCompanies(); }
 }
 $("sigTabSel").onchange = () => sigShowTab($("sigTabSel").value);
 function scShow(screen) {
@@ -1118,9 +1121,11 @@ function postTabHtml(tab) {
   const showCo = tab === "companies";
   $("tblScroll").style.display = showCo ? "none" : "";
   $("coScroll").style.display = showCo ? "" : "none";
+  $("coBulk").style.display = showCo ? "" : "none";
   $("coResolve").style.display = showCo ? "" : "none";
   $("coExport").style.display = showCo ? "" : "none";
   $("coCopy").style.display = showCo ? "" : "none";
+  if (!showCo) bulkExit(); // leaving the Companies sub-tab drops any bulk selection
   // postings-only actions hide in companies mode
   for (const id of ["verifyBtn", "dedupeBtn"]) $(id).style.display = showCo ? "none" : "";
   $("postSeg").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
@@ -1172,7 +1177,7 @@ async function loadCompanies() {
         + ` <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
       : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
     return `<tr class="co-row" data-company="${esc(c.company)}" style="--i:${i}">
-      <td class="company">${esc(c.company)}</td>
+      <td class="company">${bulkCbHtml("companies", c.company, domain)}${esc(c.company)}</td>
       <td class="co-dom-cell">${domCell}</td>
       <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
@@ -1203,6 +1208,7 @@ async function loadCompanies() {
       coState.offset = 0; loadCompanies();
     };
   });
+  bulkWire("companies", $("coRows"));
   coPager();
 }
 function coPager() {
@@ -1292,7 +1298,7 @@ async function loadHome() {
         + ` <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
       : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
     return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
-      <td class="company"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></td>
+      <td class="company"><div class="home-co-cell">${bulkCbHtml("home", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
       <td class="home-why">${homeWhyNow(c)}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
       <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
@@ -1308,15 +1314,16 @@ async function loadHome() {
     th.setAttribute("aria-sort", th.dataset.sort === homeState.sort ? (homeState.dir === "asc" ? "ascending" : "descending") : "none");
     th.onclick = () => { if (homeState.sort === th.dataset.sort) homeState.dir = homeState.dir === "asc" ? "desc" : "asc"; else { homeState.sort = th.dataset.sort; homeState.dir = th.dataset.sort === "company" ? "asc" : "desc"; } homeState.offset = 0; loadHome(); };
   });
+  bulkWire("home", $("homeRows"));
   homePager();
   homeEnrichSignals(d.items); // async: batch-fetch current signal flags → inject "why now" signal chips
 }
-async function homeEnrichSignals(items) {
+async function homeEnrichSignals(items, rowsElId = "homeRows") {
   const domains = [...new Set(items.map(c => String(c.domains || "").split(",").filter(Boolean)[0]).filter(Boolean))];
   if (!domains.length) return;
   let data; try { data = await fjson("/api/domain-flags?domains=" + encodeURIComponent(domains.join(","))); } catch { return; }
   const flags = data.flags || {};
-  $("homeRows").querySelectorAll(".home-row").forEach(tr => {
+  $(rowsElId).querySelectorAll(".home-row").forEach(tr => {
     const hits = tr.dataset.domain && flags[tr.dataset.domain];
     if (!hits || !hits.length) return;
     const cell = tr.querySelector(".home-why"); if (!cell) return;
@@ -1361,6 +1368,158 @@ $("homeAddMenu").querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
   else if (kind === "watch") { showView("accounts"); setTimeout(() => openWatchlist(null), 60); }
   else if (kind === "check") { showView("checking"); setTimeout(() => $("acNewBtn").click(), 60); }
 });
+
+// ── Signals → Companies sub-tab: the same cross-kind account list, built for bulk signal-checking ──
+// Mirrors the Home list (unified /api/companies + "why now") into its own container so an SDR can sit
+// in the Signals area, pick a batch of companies, and run one check across all of them.
+const sigcoState = { offset: 0, limit: 15, total: 0, sort: "score", dir: "desc", q: "" };
+async function loadSigCompanies() {
+  showTableSkeleton("sigcoRows", 5, sigcoState.limit);
+  const p = new URLSearchParams(); // no kind/client → unified list across Client + Account monitoring
+  if (sigcoState.q) p.set("q", sigcoState.q);
+  p.set("sort", sigcoState.sort); p.set("dir", sigcoState.dir);
+  p.set("limit", sigcoState.limit); p.set("offset", sigcoState.offset);
+  let d; try { d = await fjson("/api/companies?" + p); }
+  catch { $("sigcoRows").innerHTML = `<tr><td colspan="5" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("sigco", loadSigCompanies); return; }
+  sigcoState.total = d.total;
+  $("sigcoEmpty").style.display = d.items.length ? "none" : "block";
+  $("sigcoRows").innerHTML = d.items.map((c, i) => {
+    const domain = String(c.domains || "").split(",").filter(Boolean)[0] || "";
+    const isAuto = c.domainSource === "auto";
+    const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
+    const domCell = domain
+      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" title="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
+      : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+    return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
+      <td class="company"><div class="home-co-cell">${bulkCbHtml("sigco", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
+      <td class="home-why">${homeWhyNow(c)}</td>
+      <td><span class="heat heat-${heat}">${c.score}</span></td>
+      <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
+      <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
+    </tr>`;
+  }).join("");
+  $("sigcoRows").querySelectorAll(".home-row").forEach(tr => tr.onclick = () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company); });
+  $("sigcoRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadSigCompanies); });
+  $("sigcoHead").querySelectorAll("[data-sort]").forEach(th => {
+    th.classList.toggle("sorted", th.dataset.sort === sigcoState.sort);
+    th.setAttribute("aria-sort", th.dataset.sort === sigcoState.sort ? (sigcoState.dir === "asc" ? "ascending" : "descending") : "none");
+    th.onclick = () => { if (sigcoState.sort === th.dataset.sort) sigcoState.dir = sigcoState.dir === "asc" ? "desc" : "asc"; else { sigcoState.sort = th.dataset.sort; sigcoState.dir = th.dataset.sort === "company" ? "asc" : "desc"; } sigcoState.offset = 0; loadSigCompanies(); };
+  });
+  bulkWire("sigco", $("sigcoRows"));
+  sigcoPager();
+  homeEnrichSignals(d.items, "sigcoRows");
+}
+function sigcoPager() {
+  const start = sigcoState.total ? sigcoState.offset + 1 : 0, end = Math.min(sigcoState.offset + sigcoState.limit, sigcoState.total);
+  $("sigcoPageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(sigcoState.total)} companies`;
+  $("sigcoPageNum").textContent = `Page ${Math.floor(sigcoState.offset / sigcoState.limit) + 1} of ${Math.max(1, Math.ceil(sigcoState.total / sigcoState.limit))}`;
+  $("sigcoPrev").disabled = sigcoState.offset === 0; $("sigcoNext").disabled = end >= sigcoState.total;
+}
+$("sigcoPrev").onclick = () => { sigcoState.offset = Math.max(0, sigcoState.offset - sigcoState.limit); loadSigCompanies(); };
+$("sigcoNext").onclick = () => { sigcoState.offset += sigcoState.limit; loadSigCompanies(); };
+let sigcoSearchT;
+$("sigcoSearch").oninput = () => { clearTimeout(sigcoSearchT); sigcoSearchT = setTimeout(() => { sigcoState.q = $("sigcoSearch").value.trim(); sigcoState.offset = 0; loadSigCompanies(); }, 250); };
+
+// ══ Bulk signal check ═══════════════════════════════════════════════════════════════════════════
+// Pick companies on ANY list (Home, Companies, Signals→Companies) and run ONE saved Signal Check
+// across all their websites at once — reusing the Checks harness (progress bar, results grid, saved).
+// Row checkboxes stay hidden until the surface's "Bulk check signals" button is pressed. Selection is
+// keyed by domain, so it survives paging. Companies with no website can't be picked (nothing to check).
+const bulkSC = { surf: null, sel: new Map() }; // sel: domain -> company name
+const BULK_ROWS = { home: "homeRows", companies: "coRows", sigco: "sigcoRows" };
+const bulkReload = (surf) => ({ home: loadHome, companies: loadCompanies, sigco: loadSigCompanies }[surf] || (() => {}));
+const bulkRowsEl = () => bulkSC.surf ? $(BULK_ROWS[bulkSC.surf]) : null;
+
+// Checkbox that prepends into a company cell — only while THIS surface is in bulk mode.
+function bulkCbHtml(surf, company, domain) {
+  if (bulkSC.surf !== surf) return "";
+  if (!domain) return `<span class="bulk-cb bulk-cb-off" title="Add this company's website first — signals need a domain to check">–</span>`;
+  return `<label class="bulk-cb" onclick="event.stopPropagation()"><input type="checkbox" class="bulk-row-cb" data-domain="${esc(domain)}" data-company="${esc(company)}" ${bulkSC.sel.has(domain) ? "checked" : ""}/></label>`;
+}
+// Wire every checkbox in a freshly-rendered rows container + refresh the floating bar.
+function bulkWire(surf, rowsEl) {
+  if (bulkSC.surf !== surf || !rowsEl) return;
+  rowsEl.querySelectorAll(".bulk-row-cb").forEach(cb => {
+    cb.onclick = (e) => e.stopPropagation();
+    cb.onchange = () => {
+      if (cb.checked) bulkSC.sel.set(cb.dataset.domain, cb.dataset.company);
+      else bulkSC.sel.delete(cb.dataset.domain);
+      bulkBarSync();
+    };
+  });
+  bulkBarSync();
+}
+// Enter/leave bulk mode for a surface; reload() re-renders its rows with/without checkboxes.
+function bulkToggle(surf) {
+  bulkSC.surf = bulkSC.surf === surf ? null : surf;
+  bulkSC.sel.clear();
+  document.querySelectorAll("[data-bulk-toggle]").forEach(b => b.classList.toggle("on", b.dataset.bulkToggle === bulkSC.surf));
+  bulkBarSync();
+  bulkReload(surf)();
+}
+// Leave bulk mode without re-rendering (used when the surface is being hidden anyway).
+function bulkExit() {
+  if (!bulkSC.surf) return;
+  bulkSC.surf = null; bulkSC.sel.clear();
+  document.querySelectorAll("[data-bulk-toggle]").forEach(b => b.classList.remove("on"));
+  bulkBarSync();
+}
+function bulkSelectAllPage() {
+  const rowsEl = bulkRowsEl(); if (!rowsEl) return;
+  rowsEl.querySelectorAll(".bulk-row-cb").forEach(cb => { cb.checked = true; bulkSC.sel.set(cb.dataset.domain, cb.dataset.company); });
+  bulkBarSync();
+}
+// One shared floating action bar (created lazily on <body>).
+function bulkBar() {
+  let el = $("bulkBar");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "bulkBar"; el.className = "bulk-bar"; el.hidden = true;
+    el.innerHTML = `<span class="bulk-bar-count" id="bulkBarCount">0 selected</span>
+      <div class="bulk-bar-actions">
+        <button class="linklike" id="bulkBarAll" type="button">Select all on page</button>
+        <button class="btn primary" id="bulkBarRun" type="button">Check signals</button>
+        <button class="linklike" id="bulkBarCancel" type="button">Cancel</button>
+      </div>`;
+    document.body.appendChild(el);
+    $("bulkBarRun").onclick = bulkRun;
+    $("bulkBarCancel").onclick = () => { const s = bulkSC.surf; bulkExit(); if (s) bulkReload(s)(); };
+    $("bulkBarAll").onclick = bulkSelectAllPage;
+  }
+  return el;
+}
+function bulkBarSync() {
+  const el = bulkBar();
+  if (!bulkSC.surf) { el.hidden = true; return; }
+  const n = bulkSC.sel.size;
+  el.hidden = false;
+  $("bulkBarCount").textContent = `${fmtNum(n)} compan${n === 1 ? "y" : "ies"} selected`;
+  $("bulkBarRun").disabled = n === 0;
+}
+async function bulkRun() {
+  const domains = [...bulkSC.sel.keys()];
+  if (!domains.length) return toast("Pick at least one company first", true);
+  const signals = (await sigProducers()).map(p => p.key);
+  if (!signals.length) return toast("No signal types available", true);
+  const n = domains.length;
+  const runBtn = $("bulkBarRun"), orig = runBtn.textContent;
+  runBtn.disabled = true; runBtn.textContent = "Starting…";
+  try {
+    const res = await fetch("/api/signal-checks", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: `Bulk check — ${n} compan${n === 1 ? "y" : "ies"}`, domains, signals }) });
+    const d = await res.json();
+    if (!res.ok) { toast(d.error || "Couldn't start the check", true); return; }
+    toast(`Checking ${fmtNum(d.count)} compan${d.count === 1 ? "y" : "ies"} across every signal…`);
+    bulkExit();                 // clears surf so showView's exit is a no-op
+    showView("signals");
+    sigShowTab("checks");
+    scOpenDetail(d.id);          // stream the running check
+  } catch (e) { toast("Couldn't start: " + e.message, true); }
+  finally { runBtn.textContent = orig; runBtn.disabled = false; }
+}
+// Wire the per-surface toggle buttons (all present in static markup at load).
+document.querySelectorAll("[data-bulk-toggle]").forEach(b => b.onclick = (e) => { e.stopPropagation(); bulkToggle(b.dataset.bulkToggle); });
 
 // ---- Triage: star / hide / NEW ----
 // "Seen" watermark per scope (client or kind): matches found after it are NEW; viewing a scope clears it.

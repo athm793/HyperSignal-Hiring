@@ -457,6 +457,27 @@
   .why-sal { background: var(--bg); color: var(--muted); border-color: var(--line); }
   .why-sig { background: #fff7ed; color: var(--warn); border-color: #fed7aa; }
   .why-empty { color: var(--faint); }
+  /* ── Bulk signal check: toggle button · row checkboxes · floating action bar ── */
+  .bulk-toggle.pill.on, .cb-side-toggle.bulk-toggle.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
+  .bulk-toggle.linklike.on { text-decoration: underline; }
+  .home-co-cell { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+  .home-co-txt { min-width: 0; }
+  .bulk-cb { display: inline-flex; align-items: center; flex: none; margin-top: 1px; }
+  .bulk-cb input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+  .bulk-cb-off { color: var(--faint); font-size: 13px; width: 15px; justify-content: center; user-select: none; }
+  /* companies-table checkbox (single-cell company column) sits inline before the name */
+  td.company > .bulk-cb { margin-right: 8px; vertical-align: middle; }
+  .bulk-bar { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60;
+    display: flex; align-items: center; gap: 18px; background: var(--card); border: 1px solid var(--line-strong);
+    border-radius: var(--r-lg); box-shadow: var(--elev-3); padding: 10px 10px 10px 16px; max-width: calc(100vw - 24px); }
+  .bulk-bar[hidden] { display: none; }
+  .bulk-bar-count { font-size: 13px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bulk-bar-actions { display: inline-flex; align-items: center; gap: 12px; }
+  .bulk-bar .btn.primary:disabled { opacity: .5; cursor: not-allowed; }
+  @media (max-width: 560px) {
+    .bulk-bar { left: 12px; right: 12px; transform: none; flex-direction: column; align-items: stretch; gap: 10px; bottom: 12px; }
+    .bulk-bar-actions { justify-content: space-between; }
+  }
   /* Quick single-domain check box (Checks tab) */
   .sig-quickcheck { display: flex; gap: 8px; margin: 10px 0; }
   .sig-quickcheck input { flex: 1 1 auto; min-width: 0; }
