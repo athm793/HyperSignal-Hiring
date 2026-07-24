@@ -419,6 +419,22 @@
     transition: background var(--dur-fast); vertical-align: middle; }
   .co-sig-check:hover { background: var(--accent-line); }
   .co-sig-check:active { transform: translateY(.5px); }
+  /* Auto-resolved domain badge — signals the domain is a verified best-guess, click to confirm/change */
+  .dom-auto { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--warn);
+    background: #fff7ed; border: 1px solid #fed7aa; border-radius: 4px; padding: 0 4px; cursor: pointer; margin-left: 5px;
+    vertical-align: middle; transition: background var(--dur-fast); }
+  .dom-auto:hover { background: #ffedd5; }
+  /* "+ Add domain" affordance for companies with no domain */
+  .co-addom { font-size: 11px; font-weight: 500; color: var(--muted); background: transparent; border: 1px dashed var(--line-strong);
+    border-radius: 6px; padding: 1px 8px; cursor: pointer; transition: border-color var(--dur-fast), color var(--dur-fast); }
+  .co-addom:hover { border-color: var(--accent); color: var(--accent); }
+  /* Inline domain editor */
+  .co-dom-edit { display: inline-flex; align-items: center; gap: 5px; }
+  .co-dom-input { width: 150px; font-size: 12px; padding: 3px 7px; border: 1px solid var(--accent); border-radius: 6px; outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+  .co-dom-save, .co-dom-cancel { font-size: 11px; font-weight: 600; border-radius: 6px; padding: 2px 8px; cursor: pointer; border: 1px solid var(--line); background: #fff; }
+  .co-dom-save { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .co-dom-save:hover { background: var(--accent-strong); }
+  .co-dom-cancel:hover { border-color: var(--line-strong); }
   /* Quick single-domain check box (Checks tab) */
   .sig-quickcheck { display: flex; gap: 8px; margin: 10px 0; }
   .sig-quickcheck input { flex: 1 1 auto; min-width: 0; }

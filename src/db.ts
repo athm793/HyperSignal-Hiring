@@ -181,6 +181,16 @@ db.exec(`
     PRIMARY KEY (domain, producer)
   );
   CREATE INDEX IF NOT EXISTS idx_domain_flags_producer_hit ON domain_flags(producer, hit);
+  -- Company → domain overrides. Fills the Companies view's Domain when the job records carry none
+  -- (a company that only posts through a third-party ATS has no own-domain on its rows). source =
+  -- 'manual' (user typed it) or 'auto' (guessed + verified by the resolver) so the UI can badge guesses.
+  CREATE TABLE IF NOT EXISTS company_domains (
+    company_key TEXT PRIMARY KEY,          -- LOWER(company), matches the companies GROUP BY key
+    company TEXT NOT NULL,                 -- original display name (for reference)
+    domain TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual', -- 'manual' | 'auto'
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
@@ -816,6 +826,24 @@ export interface DomainFlagRow { producer: string; hit: number; summary: string 
 export function dbGetDomainFlags(domain: string): DomainFlagRow[] {
   return db.prepare("SELECT producer, hit, summary, checked_at AS checkedAt FROM domain_flags WHERE domain = ? ORDER BY producer").all(domain) as unknown as DomainFlagRow[];
 }
+// ---- company_domains: fill a company's Domain when its job records carry none. ----
+const upsertCompanyDomain = db.prepare(`
+  INSERT INTO company_domains (company_key, company, domain, source, created_at)
+  VALUES (?, ?, ?, ?, datetime('now'))
+  ON CONFLICT(company_key) DO UPDATE SET domain = excluded.domain, source = excluded.source, created_at = excluded.created_at
+`);
+/** Store a company→domain override. `source`: 'manual' (user typed) or 'auto' (resolver guess). A manual
+ *  entry always replaces an auto one; an auto entry never overwrites a manual one (guarded by caller). */
+export function dbSetCompanyDomain(company: string, domain: string, source: "manual" | "auto"): void {
+  const key = company.trim().toLowerCase();
+  if (!key || !domain) return;
+  upsertCompanyDomain.run(key, company.trim(), domain, source);
+}
+/** The current override for a company, if any. */
+export function dbGetCompanyDomain(company: string): { domain: string; source: string } | undefined {
+  return db.prepare("SELECT domain, source FROM company_domains WHERE company_key = ?").get(company.trim().toLowerCase()) as { domain: string; source: string } | undefined;
+}
+
 /** SQL fragment (+ params) matching jobs whose domain is currently flagged for ANY of `producers`.
  * Empty list → null (no constraint). Used as an EXISTS clause in the job/match queries. */
 export function domainFlagExists(producers: string[], jobAlias = "j"): { clause: string; params: string[] } | null {
@@ -1392,7 +1420,8 @@ export function dbCompanies(f: CompanyFilter): Array<Record<string, unknown>> {
   // all counted server-side over the group. A company hiring many recent roles ranks hottest.
   const sql = `
     SELECT j.company AS company,
-           GROUP_CONCAT(DISTINCT j.domain) AS domains,
+           COALESCE(NULLIF(GROUP_CONCAT(DISTINCT NULLIF(j.domain, '')), ''), cd.domain) AS domains,
+           CASE WHEN NULLIF(GROUP_CONCAT(DISTINCT NULLIF(j.domain, '')), '') IS NULL AND cd.domain IS NOT NULL THEN cd.source END AS domainSource,
            GROUP_CONCAT(DISTINCT m.client) AS monitors,
            COUNT(DISTINCT j.id) AS roles,
            SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) AS openRoles,
@@ -1403,6 +1432,7 @@ export function dbCompanies(f: CompanyFilter): Array<Record<string, unknown>> {
             + SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) * 2
             + (COUNT(DISTINCT j.id) - COUNT(DISTINCT j.title)) * 2) AS score
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+    LEFT JOIN company_domains cd ON cd.company_key = LOWER(j.company)
     ${clause}
     GROUP BY LOWER(j.company)
     ORDER BY ${sortKey} ${dir}, LOWER(j.company) ASC

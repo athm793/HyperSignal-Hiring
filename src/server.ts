@@ -6,7 +6,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport,
+  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
@@ -27,6 +27,7 @@ import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { safeFetch } from "./safeFetch.ts";
+import { resolveCompanyDomain } from "./domainResolver.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
 
@@ -282,6 +283,42 @@ export function startServer(port: number): void {
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="companies-${new Date().toISOString().slice(0, 10)}.csv"`);
     res.send(csv);
+  });
+  // Manually set a company's domain (fills the Companies view + unlocks "Check signals"). Always 'manual'.
+  // normalizeOrgDomain only strips scheme/www/path — it does NOT validate shape, so a stricter
+  // domain-shape check gates junk like "not a domain" (the resolver's domains are already fetch-verified).
+  const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
+  app.post("/api/companies/domain", (req, res) => {
+    const company = String(req.body?.company ?? "").trim();
+    const domain = normalizeOrgDomain(String(req.body?.domain ?? ""));
+    if (!company) return res.status(400).json({ error: "company required" });
+    if (!domain || !DOMAIN_RE.test(domain)) return res.status(400).json({ error: "provide a valid domain, e.g. stripe.com" });
+    dbSetCompanyDomain(company, domain, "manual");
+    res.json({ ok: true, company, domain, source: "manual" });
+  });
+  // Auto-resolve domains for companies that have none: guess candidates from the name, fetch each
+  // homepage, and store ONLY a verified match (source 'auto', badged in the UI). Bounded concurrency;
+  // never overwrites a manual override. Fetches are async I/O so the server stays responsive throughout.
+  app.post("/api/companies/resolve-domains", async (req, res) => {
+    const names = Array.isArray(req.body?.companies)
+      ? [...new Set((req.body.companies as unknown[]).map((x) => String(x).trim()).filter(Boolean))].slice(0, 60) : [];
+    if (!names.length) return res.status(400).json({ error: "provide companies[]" });
+    const resolved: Array<{ company: string; domain: string }> = [];
+    const failed: string[] = [];
+    let idx = 0;
+    const worker = async () => {
+      while (idx < names.length) {
+        const company = names[idx++]!;
+        if (dbGetCompanyDomain(company)?.source === "manual") continue; // don't override a user-set domain
+        try {
+          const domain = await resolveCompanyDomain(company);
+          if (domain) { dbSetCompanyDomain(company, domain, "auto"); resolved.push({ company, domain }); }
+          else failed.push(company);
+        } catch { failed.push(company); }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(5, names.length) }, worker));
+    res.json({ ok: true, resolved, failed });
   });
 
   // Triage: star / unstar a job (per-job flag; starred jobs sort first everywhere).

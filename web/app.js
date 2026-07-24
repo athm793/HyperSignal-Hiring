@@ -1075,6 +1075,7 @@ function postTabHtml(tab) {
   const showCo = tab === "companies";
   $("tblScroll").style.display = showCo ? "none" : "";
   $("coScroll").style.display = showCo ? "" : "none";
+  $("coResolve").style.display = showCo ? "" : "none";
   $("coExport").style.display = showCo ? "" : "none";
   $("coCopy").style.display = showCo ? "" : "none";
   // postings-only actions hide in companies mode
@@ -1119,11 +1120,17 @@ async function loadCompanies() {
   $("coEmpty").style.display = d.items.length ? "none" : "block";
   $("coRows").innerHTML = d.items.map((c, i) => {
     const domain = String(c.domains || "").split(",").filter(Boolean)[0] || "";
+    const isAuto = c.domainSource === "auto";
     const monitors = String(c.monitors || "").split(",").filter(Boolean);
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
+    const domCell = domain
+      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" title="Auto-resolved from the company name — a best guess, verified against the site. Click to confirm or change it." onclick="event.stopPropagation()">auto</button>` : "")
+        + ` <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
+      : `<button class="co-addom" data-company="${esc(c.company)}" title="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
     return `<tr class="co-row" data-company="${esc(c.company)}" style="--i:${i}">
       <td class="company">${esc(c.company)}</td>
-      <td>${domain ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a> <button class="co-sig-check" data-domain="${esc(domain)}" title="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>` : '<span style="color:var(--faint)">—</span>'}</td>
+      <td class="co-dom-cell">${domCell}</td>
       <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
       <td>${monitors.slice(0, 3).map(m => `<span class="chip client">${esc(m)}</span>`).join(" ")}${monitors.length > 3 ? ` +${monitors.length - 3}` : ""}</td>
@@ -1138,6 +1145,11 @@ async function loadCompanies() {
     $("q").value = co; resetAndLoad();
   });
   $("coRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
+  // click-to-add (empty) / click-to-edit (auto) domain → inline editor in the cell
+  $("coRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    coEditDomain(b.closest(".co-dom-cell"), b.dataset.company, b.dataset.domain || "");
+  });
   // sortable headers
   $("coHead").querySelectorAll("[data-sort]").forEach(th => {
     th.classList.toggle("sorted", th.dataset.sort === coState.sort);
@@ -1166,6 +1178,44 @@ $("coCopy").onclick = async () => {
     toast(`Copied ${Math.max(0, lines.length - 1)} companies to clipboard`);
   } catch (e) { toast("Copy failed: " + e.message, true); }
 };
+// Inline add/edit of a company's domain (empty cell → add; "auto" chip → confirm/replace). Saving
+// always stores a 'manual' override, which drops the auto badge and unlocks "Check signals".
+function coEditDomain(cell, company, current) {
+  if (!cell) return;
+  cell.innerHTML = `<span class="co-dom-edit"><input class="co-dom-input" type="text" placeholder="stripe.com" value="${esc(current)}" aria-label="Domain for ${esc(company)}"/><button class="co-dom-save">Save</button><button class="co-dom-cancel">Cancel</button></span>`;
+  const input = cell.querySelector(".co-dom-input");
+  input.onclick = (e) => e.stopPropagation();
+  input.focus(); input.select();
+  const save = async () => {
+    const domain = input.value.trim();
+    if (!domain) return;
+    try {
+      const res = await fetch("/api/companies/domain", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ company, domain }) });
+      const data = await res.json();
+      if (!res.ok) return toast(data.error || "Could not save domain", true);
+      toast(`Saved ${data.domain} for ${company}`); loadCompanies();
+    } catch (e) { toast("Save failed: " + e.message, true); }
+  };
+  cell.querySelector(".co-dom-save").onclick = (e) => { e.stopPropagation(); save(); };
+  cell.querySelector(".co-dom-cancel").onclick = (e) => { e.stopPropagation(); loadCompanies(); };
+  input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } else if (e.key === "Escape") { e.preventDefault(); loadCompanies(); } };
+}
+// Auto-resolve every domain-less company shown on this page (guess + verify server-side).
+async function coResolveDomains() {
+  const missing = [...$("coRows").querySelectorAll(".co-addom")].map(b => b.dataset.company);
+  if (!missing.length) return toast("Every company on this page already has a domain");
+  const btn = $("coResolve"), orig = btn.textContent;
+  btn.disabled = true; btn.textContent = `Resolving ${missing.length}…`;
+  try {
+    const res = await fetch("/api/companies/resolve-domains", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ companies: missing }) });
+    const data = await res.json();
+    if (!res.ok) return toast(data.error || "Resolve failed", true);
+    toast(`Found ${data.resolved.length} domain${data.resolved.length === 1 ? "" : "s"}${data.failed.length ? ` · ${data.failed.length} not found` : ""}`);
+    loadCompanies();
+  } catch (e) { toast("Resolve failed: " + e.message, true); }
+  finally { btn.disabled = false; btn.textContent = orig; }
+}
+$("coResolve").onclick = coResolveDomains;
 
 // ---- Triage: star / hide / NEW ----
 // "Seen" watermark per scope (client or kind): matches found after it are NEW; viewing a scope clears it.
