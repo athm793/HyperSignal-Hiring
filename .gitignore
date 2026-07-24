@@ -6,3 +6,4 @@ data/
 start-test.mjs
 data/theirstack-technologies.csv
 .buggie/
+run.log
