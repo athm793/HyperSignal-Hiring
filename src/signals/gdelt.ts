@@ -1,0 +1,113 @@
+// Global funding news via GDELT DOC 2.0 (free, no key) — catches funding coverage in regional and
+// non-English press (German/French/Japanese trade media…) that the Google News English editions miss.
+// Recall comes from funding-intent terms in the API query; PRECISION comes from our own two-part
+// filter: the title must (a) mention the company as a whole word and (b) match a funding-keyword /
+// currency-amount pattern. Same baseline-diff contract as the news producer.
+import { createHash } from "node:crypto";
+import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import { companyNameMatches } from "./company.ts";
+import { normTitleKey } from "./news.ts";
+import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
+
+const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
+const MAX_SIGNALS = 5;
+const hash = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 16);
+
+// GDELT allows ONE request per ~5s per IP (a 200 text page otherwise). Serialize all calls through a
+// promise chain with a 5.2s gap so bulk checks across many domains queue instead of getting limited.
+let gdeltQueue: Promise<unknown> = Promise.resolve();
+let gdeltLastCall = 0;
+function gdeltSerial<T>(task: () => Promise<T>): Promise<T> {
+  const run = async () => {
+    const wait = gdeltLastCall + 5200 - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    gdeltLastCall = Date.now();
+    return task();
+  };
+  const r = gdeltQueue.then(run, run);
+  gdeltQueue = r.then(() => {}, () => {});
+  return r as Promise<T>;
+}
+
+// The API query is JUST the quoted company name: long OR-joined intent queries trip GDELT's
+// "larger query" throttle, and English-only intent terms would exclude the non-English articles this
+// producer exists to catch. All funding filtering happens client-side (FUNDING_RE below).
+// Multilingual-lite precision filter applied to titles after the fact.
+const FUNDING_RE = /\b(raises?|raised|funding|investment|invests?|series\s+[a-e]\b|seed\s+(round|funding)|levée de fonds|finanzierung(srunde)?|financiación|raccolta fondi)\b|[€£$¥₹]\s?\d|\d+\s?(million|billion|mn|bn|m€|crore|億円?)/i;
+
+interface GdeltArticle { url?: string; title?: string; seendate?: string; sourcecountry?: string; language?: string; domain?: string }
+
+// seendate is YYYYMMDDTHHMMSSZ → ISO.
+const seendateToIso = (d: string | undefined): string | null =>
+  d && /^\d{8}T\d{6}Z$/.test(d)
+    ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${d.slice(9, 11)}:${d.slice(11, 13)}:${d.slice(13, 15)}Z`
+    : null;
+
+export const gdeltProducer: SignalProducer = {
+  key: "gdelt",
+  label: "Global funding news (GDELT)",
+  description: "Funding headlines from GDELT's worldwide news index — regional and non-English press the Google News editions miss. Free, no key.",
+  needsCompany: true,
+  async check(domain, ctx): Promise<ProducerResult> {
+    const company = (ctx.company ?? "").trim();
+    if (!company) return { facts: { GDELT: "no company name resolved" }, signals: [] };
+    if (ctx.stop?.()) return { facts: {}, signals: [] };
+
+    let articles: GdeltArticle[] = [];
+    try {
+      articles = await gdeltSerial(async () => {
+        const res = await fetch(
+          `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(`"${company}"`)}&mode=artlist&maxrecords=50&format=json&sort=datedesc&timespan=45d`,
+          { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(12000) },
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        // GDELT returns its rate-limit/error pages WITH status 200 — never res.json() directly.
+        const text = await res.text();
+        let data: { articles?: GdeltArticle[] };
+        try { data = JSON.parse(text); } catch { throw new Error("non-JSON response"); }
+        return Array.isArray(data?.articles) ? data.articles : [];
+      });
+    } catch {
+      return { facts: { GDELT: "feed unavailable — will retry next scan" }, signals: [] }; // state untouched
+    }
+
+    // Precision filter + in-batch dedupe (GDELT is heavily syndicated — same wire story on 20 domains).
+    const seenUrl = new Set<string>(), seenTitle = new Set<string>();
+    const matched: GdeltArticle[] = [];
+    for (const a of articles) {
+      const title = String(a.title ?? ""), url = String(a.url ?? "");
+      if (!title || !url) continue;
+      if (!companyNameMatches(company, title) || !FUNDING_RE.test(title)) continue;
+      const uk = hash(url), tk = hash(normTitleKey(title));
+      if (seenUrl.has(uk) || seenTitle.has(tk)) continue;
+      seenUrl.add(uk); seenTitle.add(tk); matched.push(a);
+    }
+
+    const facts: Record<string, string> = {
+      "GDELT funding (45d)": String(matched.length),
+      ...(matched.length ? { Notable: matched.slice(0, 2).map((a) => String(a.title).slice(0, 70)).join(" · ") } : {}),
+    };
+
+    const state: Record<string, string> = {};
+    for (const a of matched) { state[`seen:${hash(String(a.url))}`] = "1"; state[`t:${hash(normTitleKey(String(a.title)))}`] = "1"; }
+    const prior = dbGetDomainState(domain, "gdelt");
+    const signals: SignalDraft[] = [];
+    if (prior.size > 0) {
+      let n = 0;
+      for (const a of matched) {
+        if (prior.has(`seen:${hash(String(a.url))}`) || prior.has(`t:${hash(normTitleKey(String(a.title)))}`)) continue;
+        if (++n > MAX_SIGNALS) break;
+        signals.push({
+          dedupKey: `gdelt-funding:${domain}:${hash(String(a.url))}`, type: "gdelt-funding",
+          title: String(a.title).slice(0, 140), company, url: String(a.url),
+          observedAt: seendateToIso(a.seendate),
+          detail: { sourceCountry: a.sourcecountry || null, language: a.language || null, source: a.domain || null },
+        });
+      }
+    }
+    if (!ctx.readonly) dbReplaceDomainState(domain, "gdelt", state); // readonly probe: don't consume the diff baseline
+
+    return { facts, signals,
+      flag: { hit: matched.length > 0, summary: matched.length ? `Funding coverage: ${String(matched[0]!.title).slice(0, 60)}` : "No recent funding coverage" } };
+  },
+};

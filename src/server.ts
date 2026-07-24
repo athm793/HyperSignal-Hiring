@@ -459,9 +459,11 @@ export function startServer(port: number): void {
     const days = Math.max(1, Math.min(3650, Number(b.retentionDays) || DEFAULT_SETTINGS.retentionDays));
     const batch = Math.max(0, Math.min(10000, Number(b.webhookBatchSize) ?? DEFAULT_SETTINGS.webhookBatchSize));
     const speed = ["gentle", "normal", "aggressive"].includes(b.fetchSpeed) ? b.fetchSpeed : DEFAULT_SETTINGS.fetchSpeed;
-    // Preserve autoShutdown when a partial PUT (e.g. the settings drawer) omits it, so it isn't reset.
-    const autoShutdown = typeof b.autoShutdown === "boolean" ? b.autoShutdown : dbGetSettings().autoShutdown;
-    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown };
+    // Preserve fields a partial PUT (e.g. the settings drawer) omits, so they aren't reset.
+    const cur = dbGetSettings();
+    const autoShutdown = typeof b.autoShutdown === "boolean" ? b.autoShutdown : cur.autoShutdown;
+    const companiesHouseKey = typeof b.companiesHouseKey === "string" ? b.companiesHouseKey.trim().slice(0, 200) : cur.companiesHouseKey;
+    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey };
     dbSaveSettings(next);
     setGateProfile(next.fetchSpeed); // apply the speed dial to the live gate immediately
     res.json({ ok: true, ...next, oldJobCount: dbCountOldJobs(days) });

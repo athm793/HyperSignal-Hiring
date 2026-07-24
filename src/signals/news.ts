@@ -11,6 +11,19 @@ const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
 const WINDOW_DAYS = 45;
 const MAX_SIGNALS = 5; // per scan — a press blitz shouldn't flood the feed
 
+// Regional Google News editions queried in parallel — surfaces region-exclusive stories (a UK company's
+// funding often only makes the UK edition). English editions only, so the CLASSES regexes stay valid.
+const EDITIONS = [
+  { gl: "US", hl: "en-US", ceid: "US:en" },
+  { gl: "GB", hl: "en-GB", ceid: "GB:en" },
+  { gl: "IN", hl: "en-IN", ceid: "IN:en" },
+  { gl: "AU", hl: "en-AU", ceid: "AU:en" },
+];
+// Cross-edition story key: the same story carries a DIFFERENT Google link per edition, so dedupe by
+// normalized title too — lowercase, drop the trailing " - Source" suffix, strip non-alphanumerics.
+export const normTitleKey = (title: string): string =>
+  title.toLowerCase().replace(/\s+-\s+[^-]{2,60}$/, "").replace(/[^a-z0-9]+/g, " ").trim();
+
 const CLASSES: Array<[string, RegExp]> = [
   ["news-leadership", /\b(appoints?|names?( \w+)? as|hires?|joins as|new (ceo|cfo|cmo|cro|coo|cto|chief \w+|vp |president)|promotes?|steps? down|departs?|resigns?)\b/i],
   ["news-layoffs", /\b(lay ?offs?|job cuts?|cuts \d+|restructur\w+|downsiz\w+|workforce reduction)\b/i],
@@ -48,15 +61,27 @@ export const newsProducer: SignalProducer = {
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { News: "no company name resolved" }, signals: [] };
-    let items: NewsItem[] = [];
-    try {
-      const res = await fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(`"${company}"`)}&hl=en-US&gl=US&ceid=US:en`, {
-        headers: { "User-Agent": UA }, signal: AbortSignal.timeout(12000),
+    // All editions in parallel; tolerate individual failures — only bail when EVERY edition fails.
+    const fetchEdition = async (ed: (typeof EDITIONS)[number]): Promise<NewsItem[]> => {
+      const res = await fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(`"${company}"`)}&hl=${ed.hl}&gl=${ed.gl}&ceid=${ed.ceid}`, {
+        headers: { "User-Agent": UA }, signal: AbortSignal.timeout(9000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      items = parseRss(await res.text());
-    } catch {
+      return parseRss(await res.text());
+    };
+    const settled = await Promise.allSettled(EDITIONS.map(fetchEdition));
+    const okBatches = settled.filter((s): s is PromiseFulfilledResult<NewsItem[]> => s.status === "fulfilled");
+    if (!okBatches.length) {
       return { facts: { News: "feed unavailable — will retry next scan" }, signals: [] }; // state untouched
+    }
+    // Merge + dedupe across editions (link hash primary, normalized title secondary). EDITIONS order is
+    // preserved by allSettled, so the US variant of a syndicated story is the canonical survivor.
+    const seenLink = new Set<string>(), seenTitle = new Set<string>();
+    const items: NewsItem[] = [];
+    for (const batch of okBatches) for (const i of batch.value) {
+      const lk = hash(i.link), tk = hash(normTitleKey(i.title));
+      if (seenLink.has(lk) || seenTitle.has(tk)) continue;
+      seenLink.add(lk); seenTitle.add(tk); items.push(i);
     }
     const now = Date.now();
     // Window + relevance: the headline must mention the company as a WHOLE WORD/PHRASE, not a bare
@@ -73,15 +98,17 @@ export const newsProducer: SignalProducer = {
       ...(interesting.length ? { "Notable": interesting.slice(0, 2).map((i) => i.title.slice(0, 70)).join(" · ") } : {}),
     };
 
-    const state: Record<string, string> = {};
-    for (const i of classed) state[`seen:${hash(i.link)}`] = i.type;
+    const state: Record<string, string> = { _v: "2" };
+    for (const i of classed) { state[`seen:${hash(i.link)}`] = i.type; state[`t:${hash(normTitleKey(i.title))}`] = i.type; }
     const prior = dbGetDomainState(domain, "news");
+    // v1→v2 upgrade: an old baseline only holds US link hashes, so every GB/IN/AU item would read as
+    // "new" and flood the feed. Re-baseline silently for one scan (same cost as any first scan).
+    const upgrading = prior.size > 0 && !prior.has("_v");
     const signals: SignalDraft[] = [];
-    if (prior.size > 0) {
+    if (prior.size > 0 && !upgrading) {
       let n = 0;
       for (const i of interesting) {
-        const key = `seen:${hash(i.link)}`;
-        if (prior.has(key)) continue;
+        if (prior.has(`seen:${hash(i.link)}`) || prior.has(`t:${hash(normTitleKey(i.title))}`)) continue;
         if (++n > MAX_SIGNALS) break;
         const t = new Date(i.date).getTime();
         signals.push({

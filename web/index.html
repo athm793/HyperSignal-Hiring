@@ -808,6 +808,13 @@
       <div class="guide" id="autoQuitGuide"></div>
     </div>
 
+    <div class="sec">UK filings (Companies House)</div>
+    <div class="field">
+      <label>API key <span class="tip" data-tip="Powers the 'Raised (UK filing)' signal — new share-issue filings at UK Companies House, the UK equivalent of SEC filings. Get a free key: register at developer.company-information.service.gov.uk and create a REST API application. Leave empty and this signal simply stays off — nothing breaks.">i</span></label>
+      <input type="password" id="setChKey" autocomplete="off" placeholder="empty = UK filings signal off" style="max-width:300px" />
+      <div class="guide">Free from <b>developer.company-information.service.gov.uk</b> — takes ~2 minutes. Only needed for the UK share-allotment signal.</div>
+    </div>
+
     <div class="sec">Old jobs</div>
     <div class="field">
       <label>When a job gets old… <span class="tip" data-tip="Applies to every search. 'Old' is measured from the posted date, or when we first saw it if the source gave no date.">i</span></label>

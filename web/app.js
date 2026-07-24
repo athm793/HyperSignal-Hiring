@@ -579,6 +579,8 @@ const SIGNAL_TYPES = [
   ["funding-form-d", "Raised (Form D)"],
   ["filing-8k", "8-K filed"],
   ["filing-s1", "IPO prep (S-1)"],
+  ["ch-share-allotment", "Raised (UK filing)"],
+  ["gdelt-funding", "Funding (global news)"],
   ["app-published", "App published"],
   ["app-stale", "App gone stale"],
   ["news-leadership", "Leadership change"],
@@ -608,6 +610,8 @@ const SIGNAL_EXPLAIN = {
   "funding-form-d": "Form D is the SEC filing companies submit when they raise private capital (a funding round) — even when there's no press release.",
   "filing-8k": "An 8-K is the SEC filing for a major corporate event (acquisition, executive change, big news) — worth a look.",
   "filing-s1": "An S-1 is the SEC registration a company files to go public (IPO prep).",
+  "ch-share-allotment": "An SH01 filing at UK Companies House — the statement a UK company files after issuing new shares, which usually means they just raised money. The UK equivalent of a Form D.",
+  "gdelt-funding": "A funding-related headline from GDELT's worldwide news index — catches regional and non-English press that the Google News editions miss.",
   "app-published": "They now ship a mobile app we didn't see before — a new channel/investment.",
   "app-stale": "Their mobile app hasn't been updated in a long time — a possibly deprioritized product.",
   "news-leadership": "A news headline suggests a leadership change (new exec, departure) — a new decision-maker.",
@@ -809,7 +813,8 @@ async function loadSignals() {
 }
 // Friendly labels for the current-state pills (domain_flags.producer keys → human names).
 const PRODUCER_LABELS = { velocity: "Hiring", dns: "Email tools", ats: "Hiring tools", tech: "Website tech",
-  subdomains: "Web presence", edgar: "SEC / funding", apps: "Mobile apps", news: "News", warn: "Layoffs", ph: "Product Hunt", ads: "Ads" };
+  subdomains: "Web presence", edgar: "SEC / funding", companieshouse: "UK filings", apps: "Mobile apps", news: "News",
+  gdelt: "Global news", warn: "Layoffs", ph: "Product Hunt", ads: "Ads" };
 // Fallback when the change-feed is empty: show CURRENT signals so the tab is never blank (and explains itself).
 async function renderCurrentSignalsFallback() {
   const p = new URLSearchParams();
@@ -2980,6 +2985,7 @@ async function openSettings() {
   paintSpeed(s.fetchSpeed);
   $("setNotify").checked = localStorage.getItem(NOTIFY_KEY) === "1"; paintNotifyGuide();
   $("setAutoQuit").checked = !!s.autoShutdown; paintAutoQuitGuide();
+  $("setChKey").value = s.companiesHouseKey || "";
   $("settingsMsg").textContent = "";
   refreshTechCount();
   $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
@@ -3012,7 +3018,7 @@ $("settingsBtn").onclick = openSettings;
 $("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
 $("settingsSave").onclick = async () => {
   setMsg("Saving…", false);
-  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal };
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, companiesHouseKey: $("setChKey").value.trim() };
   const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json();
   if (!res.ok) return setMsg(data.error || "Save failed", true);
