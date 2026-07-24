@@ -9,7 +9,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
-  dbListSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
+  dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
   dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
@@ -205,6 +205,15 @@ export function startServer(port: number): void {
       history: q.history === "1" || q.history === "true", // include dismissed = full record
       limit: Math.min(Number(q.limit) || 15, 200),
       offset: Math.max(Number(q.offset) || 0, 0),
+    }));
+  });
+  // CURRENT signals (present state, from domain_flags) — the feed's fallback when there are no change
+  // events yet, so the Signals tab shows what's true right now instead of a blank feed.
+  app.get("/api/signals/current", (req, res) => {
+    res.json(dbListCurrentSignals({
+      q: req.query.q ? String(req.query.q) : undefined,
+      limit: Math.min(Number(req.query.limit) || 15, 200),
+      offset: Math.max(Number(req.query.offset) || 0, 0),
     }));
   });
   app.get("/api/signals/stats", (req, res) => {

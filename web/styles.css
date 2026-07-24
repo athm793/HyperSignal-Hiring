@@ -485,6 +485,10 @@
   /* Signal feed — solid per-family type pills (family = the type's first segment) */
   .sig-pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 9px;
     font-size: 11px; font-weight: 700; color: #fff; white-space: nowrap; background: #475569; }
+  .sig-pill.pill-cur { background: var(--accent-soft); color: var(--accent-strong); border: 1px solid var(--accent-line); }
+  .sig-fallback-note { font-size: 12px; line-height: 1.5; color: var(--muted); background: var(--accent-soft);
+    border: 1px solid var(--accent-line); border-radius: 8px; padding: 8px 12px; margin: 6px 0 2px; }
+  .sig-fallback-note b { color: var(--accent-strong); }
   .sig-velocity { background: #2563eb; }
   .sig-tech { background: var(--accent); }
   .sig-dns { background: #0e7490; }

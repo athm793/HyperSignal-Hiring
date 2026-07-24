@@ -764,6 +764,23 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
 export function dbDismissSignal(id: number, dismissed = true): boolean {
   return Number(db.prepare("UPDATE signals SET dismissed = ? WHERE id = ?").run(dismissed ? 1 : 0, id).changes) > 0;
 }
+/** CURRENT signals (present state), not the diff feed: every domain currently flagged for a producer,
+ *  one row per (domain, producer), newest check first, with the company name resolved. Powers the
+ *  Signals feed's "no changes yet — here's the current state" fallback so the tab is never blank. */
+export function dbListCurrentSignals(f: { q?: string; limit?: number; offset?: number }): { total: number; items: Array<Record<string, unknown>> } {
+  const companyExpr = `COALESCE(
+      (SELECT cd.company FROM company_domains cd WHERE cd.domain = df.domain LIMIT 1),
+      (SELECT j.company FROM raw_jobs j WHERE j.domain = df.domain AND j.company IS NOT NULL AND j.company <> '' LIMIT 1))`;
+  const w = ["df.hit = 1"]; const p: (string | number)[] = [];
+  if (f.q) { w.push(`(df.domain LIKE ? OR df.summary LIKE ? OR ${companyExpr} LIKE ?)`); const like = `%${f.q}%`; p.push(like, like, like); }
+  const clause = `WHERE ${w.join(" AND ")}`;
+  const total = (db.prepare(`SELECT COUNT(*) c FROM domain_flags df ${clause}`).get(...p) as { c: number }).c;
+  const items = db.prepare(
+    `SELECT df.domain, df.producer, df.summary, df.checked_at AS checkedAt, ${companyExpr} AS company
+     FROM domain_flags df ${clause} ORDER BY df.checked_at DESC, df.domain ASC LIMIT ? OFFSET ?`,
+  ).all(...p, Math.min(f.limit ?? 15, 200), Math.max(f.offset ?? 0, 0)) as Array<Record<string, unknown>>;
+  return { total, items };
+}
 /** Feed KPI strip: totals in scope. Same scoping as dbListSignals (watchlist client, else all). */
 export function dbSignalStats(f: { client?: string }): {
   total: number; last24h: number; companies: number;

@@ -716,6 +716,10 @@ async function loadSignals() {
   try { d = await fjson("/api/signals?" + p); }
   catch { $("sigRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("signals", loadSignals); return; }
   sigState.total = d.total;
+  // No change-events yet → never leave the tab blank: show CURRENT signals (present state) instead.
+  // Only when the plain feed is empty (not in history mode, no type filter that would explain it).
+  if (d.total === 0 && !sigState.history && !sigState.typeSel.length) return renderCurrentSignalsFallback();
+  $("sigFallbackNote").style.display = "none";
   sigRowsById = {};
   for (const r of d.items) sigRowsById[r.id] = r;
   $("sigEmpty").style.display = d.items.length ? "none" : "block";
@@ -742,6 +746,43 @@ async function loadSignals() {
   });
   const start = d.total ? sigState.offset + 1 : 0, end = Math.min(sigState.offset + sigState.limit, d.total);
   $("sigPageInfo").textContent = d.total ? `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(d.total)}` : "";
+  $("sigPageNum").textContent = `Page ${Math.floor(sigState.offset / sigState.limit) + 1} of ${Math.max(1, Math.ceil(d.total / sigState.limit))}`;
+  $("sigPrev").disabled = sigState.offset === 0; $("sigNext").disabled = end >= d.total;
+}
+// Friendly labels for the current-state pills (domain_flags.producer keys → human names).
+const PRODUCER_LABELS = { velocity: "Hiring", dns: "Email tools", ats: "Hiring tools", tech: "Website tech",
+  subdomains: "Web presence", edgar: "SEC / funding", apps: "Mobile apps", news: "News", warn: "Layoffs", ph: "Product Hunt", ads: "Ads" };
+// Fallback when the change-feed is empty: show CURRENT signals so the tab is never blank (and explains itself).
+async function renderCurrentSignalsFallback() {
+  const p = new URLSearchParams();
+  if (sigState.q) p.set("q", sigState.q);
+  p.set("limit", sigState.limit); p.set("offset", sigState.offset);
+  let d; try { d = await fjson("/api/signals/current?" + p); }
+  catch { $("sigRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("signals", loadSignals); return; }
+  sigState.total = d.total;
+  if (!d.total) { // truly nothing yet — helpful empty state
+    $("sigFallbackNote").style.display = "none";
+    $("sigRows").innerHTML = "";
+    $("sigEmpty").style.display = "block";
+    $("sigEmpty").innerHTML = 'No signals yet. Signals come from <b>watchlists</b> (Account Monitoring → Edit → “Signals to monitor”): turn some on and run a fetch, or check a company from the <b>Checks</b> tab. The feed then fills as things change.';
+    $("sigMeta").textContent = "0 signals";
+    $("sigPageInfo").textContent = ""; $("sigPageNum").textContent = ""; $("sigPrev").disabled = true; $("sigNext").disabled = true;
+    return;
+  }
+  $("sigEmpty").style.display = "none";
+  $("sigFallbackNote").style.display = "block";
+  $("sigFallbackNote").innerHTML = 'No signal <b>changes</b> to report yet — showing the <b>current</b> signals for your tracked companies. This feed fills with new rows as things change (a company starts running ads, switches hiring tools, raises money…).';
+  $("sigRows").innerHTML = d.items.map((s, i) => `<tr class="sig-row sig-current" style="--i:${i}">
+      <td style="white-space:nowrap">${fmtAgo(s.checkedAt)}</td>
+      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<span class="dom">${esc(s.domain)}</span>` : ""}</td>
+      <td><span class="sig-pill pill-cur">${esc(PRODUCER_LABELS[s.producer] || s.producer)}</span></td>
+      <td><div class="sig-title">${esc(s.summary || "—")}</div></td>
+      <td><span class="chip" style="background:var(--accent-soft);color:var(--accent)">now</span></td>
+      <td style="text-align:right"><span style="color:var(--faint)">—</span></td>
+    </tr>`).join("");
+  $("sigMeta").textContent = `${fmtNum(d.total)} current signal${d.total === 1 ? "" : "s"}`;
+  const start = sigState.offset + 1, end = Math.min(sigState.offset + sigState.limit, d.total);
+  $("sigPageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(d.total)}`;
   $("sigPageNum").textContent = `Page ${Math.floor(sigState.offset / sigState.limit) + 1} of ${Math.max(1, Math.ceil(d.total / sigState.limit))}`;
   $("sigPrev").disabled = sigState.offset === 0; $("sigNext").disabled = end >= d.total;
 }
