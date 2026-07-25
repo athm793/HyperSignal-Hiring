@@ -6,8 +6,13 @@ import { autoResolveAfterFetch } from "./domainResolver.ts";
 import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
-/** Anything the scheduler holds that can be torn down on reload (cron task, interval, or timeout). */
-type Stoppable = { stop: () => void };
+/** Anything the scheduler holds that can be torn down on reload (cron task, interval, or timeout).
+ *  `destroy` is optional because only node-cron tasks have one — and they need it: node-cron keeps a
+ *  module-global registry and removes a task only on its "task:destroyed" event. stop() emits
+ *  "task:stopped", so a stopped-but-undestroyed task stays in that map for the life of the process,
+ *  pinning the clients array it closed over. Stopped tasks provably cannot fire, so this leaked
+ *  memory rather than misfiring — but every config reload stranded another generation. */
+type Stoppable = { stop: () => void; destroy?: () => void };
 let tasks: Stoppable[] = [];
 
 const MAX_TIMEOUT = 2 ** 31 - 1; // setTimeout ceiling (~24.8 days) — chain for further-out one-offs
@@ -37,8 +42,20 @@ function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[]
     const unitMs = sched.unit === "minute" ? 60_000 : sched.unit === "hour" ? 3_600_000 : 86_400_000;
     const ms = Math.max(MIN_INTERVAL_MS, Math.round(sched.every * unitMs));
     log(`every ${sched.every} ${sched.unit}(s)`);
-    const t = setInterval(onFire, ms);
-    return [{ stop: () => clearInterval(t) }];
+    // setInterval's delay is a 32-bit signed int: anything past MAX_TIMEOUT (~24.8 days) overflows
+    // and silently becomes a 1 ms timer that fires continuously. Both the schedule form and the
+    // validator accept >= 25 days, so "every 30 days" used to hammer the engine forever. The `once`
+    // branch below already chains across the same ceiling; this one now does too.
+    let handle: ReturnType<typeof setTimeout>;
+    const armEvery = (remaining: number) => {
+      handle = setTimeout(() => {
+        if (remaining > MAX_TIMEOUT) { armEvery(remaining - MAX_TIMEOUT); return; }  // still counting down
+        armEvery(ms);   // re-arm BEFORE firing so the period doesn't drift by the handler's duration
+        onFire();
+      }, Math.min(remaining, MAX_TIMEOUT));
+    };
+    armEvery(ms);
+    return [{ stop: () => clearTimeout(handle) }];
   }
 
   if (sched.mode === "once") {
@@ -132,6 +149,6 @@ export function startSchedules(clients: ClientConfig[]): number {
 }
 
 export function stopSchedules(): void {
-  for (const t of tasks) t.stop();
+  for (const t of tasks) { t.stop(); t.destroy?.(); }   // destroy() is what actually frees a cron task
   tasks = [];
 }

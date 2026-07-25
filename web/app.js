@@ -2765,7 +2765,15 @@ function uiDialog(msg, { title = "", confirmLabel = "OK", cancelLabel = "Cancel"
     };
     const onKey = (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(!alertOnly ? false : undefined); }
-      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(true); }
+      if (e.key === "Enter") {
+        // Never hijack Enter while a button has focus — a focused button must activate ITSELF.
+        // This ran done(true) for EVERY Enter regardless of focus, in the capture phase with
+        // preventDefault + stopPropagation, so a focused Cancel never got its own activation and
+        // the keyboard-natural way to back out of a destructive confirm performed the deletion.
+        const a = document.activeElement;
+        const onButton = a && bg.contains(a) && a.tagName === "BUTTON";
+        if (!onButton) { e.preventDefault(); e.stopPropagation(); done(true); }
+      }
       if (e.key === "Tab") cfmTrap(e, bg);   // a modal must not let Tab wander into the page behind it
     };
     bg.addEventListener("mousedown", (e) => { if (e.target === bg && !alertOnly) done(false); });
@@ -2776,7 +2784,12 @@ function uiDialog(msg, { title = "", confirmLabel = "OK", cancelLabel = "Cancel"
     requestAnimationFrame(() => bg.classList.add("in"));
     // Focus is a correctness contract, not decoration — don't gate it on a frame callback,
     // which a background/unfocused window can defer indefinitely.
-    setTimeout(() => { if (document.contains(bg)) bg.querySelector(".cfm-ok").focus(); }, 0);
+    // A DANGER dialog focuses Cancel, not the destructive button: the pre-selected action of a
+    // destructive confirm must be the safe one, so Enter-on-open can never delete.
+    setTimeout(() => {
+      if (!document.contains(bg)) return;
+      ((danger && bg.querySelector(".cfm-cancel")) || bg.querySelector(".cfm-ok")).focus();
+    }, 0);
   });
 }
 const uiConfirm = (msg, opts = {}) => uiDialog(msg, { confirmLabel: opts.confirmLabel || "Confirm", ...opts });
@@ -2799,7 +2812,16 @@ function uiPrompt(msg, { title = "", placeholder = "", confirmLabel = "Save" } =
       </div>`;
     const inp = bg.querySelector(".cfm-input");
     const done = (v) => { bg.classList.remove("in"); setTimeout(() => bg.remove(), 160); document.removeEventListener("keydown", onKey, true); if (opener && document.contains(opener)) opener.focus?.(); resolve(v); };
-    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); done(null); } if (e.key === "Enter") { e.preventDefault(); done(inp.value || null); } if (e.key === "Tab") cfmTrap(e, bg); };
+    // Same contract as uiDialog: Enter submits from the text field (expected), but a focused button
+    // activates itself — otherwise Enter on Cancel saves.
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); done(null); }
+      if (e.key === "Enter") {
+        const a = document.activeElement;
+        if (!(a && bg.contains(a) && a.tagName === "BUTTON")) { e.preventDefault(); done(inp.value || null); }
+      }
+      if (e.key === "Tab") cfmTrap(e, bg);
+    };
     bg.addEventListener("mousedown", (e) => { if (e.target === bg) done(null); });
     bg.querySelector(".cfm-ok").onclick = () => done(inp.value || null);
     bg.querySelector(".cfm-cancel").onclick = () => done(null);

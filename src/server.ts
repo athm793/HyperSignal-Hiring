@@ -130,9 +130,31 @@ export function startServer(port: number): void {
     // exactly that and served the error JSON instead of the app). It is safe because a navigation
     // only reads, and the attacker gains nothing they could not get by telling the user to click.
     // A cross-site form POST also navigates, so the exemption is restricted to GET/HEAD.
+    //
+    // The security headers are set FIRST, before any early return. They were previously set at the
+    // bottom of this middleware, after the navigation exemption's `return` — so the one response that
+    // needed them most, the dashboard HTML document itself, was served with none of them and the CSP
+    // was inert. Subresources got all four (they take the long path); the document got zero.
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    // SAMEORIGIN, not DENY: cross-origin framing is the clickjacking threat and is still blocked,
+    // while the app being able to frame itself keeps same-origin responsive testing possible.
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    // No inline scripts anywhere (the few inline onclick= handlers were moved into app.js so this
+    // can stay strict); inline style attributes are still generated, hence unsafe-inline on styles.
+    res.setHeader("Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+      "connect-src 'self'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'");
+
     const method = req.method.toUpperCase();
     const safeMethod = method === "GET" || method === "HEAD";
-    if (safeMethod && req.headers["sec-fetch-mode"] === "navigate"
+    // ...and the exemption must never cover /api/. "A navigation only reads" is true of the dashboard
+    // document; it is NOT true of the API, where GET /api/jobs/verify-stream runs
+    // UPDATE raw_jobs SET status='closed' over every open posting. A cross-site link straight to that
+    // URL is a top-level document navigation by a safe method, so it walked through this exemption and
+    // started a full sweep. The exemption exists to let a bookmark reach the app shell — nothing else.
+    if (safeMethod && !req.path.startsWith("/api/")
+        && req.headers["sec-fetch-mode"] === "navigate"
         && req.headers["sec-fetch-dest"] === "document") { next(); return; }
     // So: an Origin, if present, must be one of ours ("null" never is. It means "opaque").
     const origin = req.headers.origin;
@@ -151,16 +173,6 @@ export function startServer(port: number): void {
         res.status(403).json({ error: "Cross-site requests are not allowed." }); return;
       }
     }
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    // SAMEORIGIN, not DENY: cross-origin framing is the clickjacking threat and is still blocked,
-    // while the app being able to frame itself keeps same-origin responsive testing possible.
-    res.setHeader("X-Frame-Options", "SAMEORIGIN");
-    res.setHeader("Referrer-Policy", "no-referrer");
-    // No inline scripts anywhere (the few inline onclick= handlers were moved into app.js so this
-    // can stay strict); inline style attributes are still generated, hence unsafe-inline on styles.
-    res.setHeader("Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-      "connect-src 'self'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'");
     next();
   });
 
