@@ -143,6 +143,18 @@ db.exec(`
     updated_at TEXT DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_account_searches_created ON account_searches(created_at DESC);
+  -- One row per matching opening, replacing the ever-growing JSON blob on the parent row. The PK is
+  -- what makes a resumed run idempotent: re-found hits collide and are ignored, and hits the rebuild
+  -- can no longer see survive instead of being wiped. account_searches.hits stays as a legacy column
+  -- so an older build can still read a run it wrote; nothing writes it any more.
+  CREATE TABLE IF NOT EXISTS account_search_hits (
+    search_id     TEXT NOT NULL,
+    input_company TEXT NOT NULL DEFAULT '',
+    url           TEXT NOT NULL DEFAULT '',
+    hit           TEXT NOT NULL,
+    PRIMARY KEY (search_id, input_company, url)
+  );
+  CREATE INDEX IF NOT EXISTS idx_account_search_hits_sid ON account_search_hits(search_id);
   -- Generic sales signals beyond hiring (funding, tech changes, DNS tools, news, …). One table for
   -- every producer; dedup_key makes emission idempotent (a re-scan can never double-fire).
   CREATE TABLE IF NOT EXISTS signals (
@@ -401,6 +413,33 @@ export async function dbMigrate(): Promise<void> {
     if (cleared) console.log(`[jobs] country backfill cleared ${cleared} wrongly-derived US state(s) on non-US locations`);
   }
 
+  // 2b. Move account-check results out of the per-run JSON blob and into account_search_hits, one row
+  //     per opening. Runs once, gated on its own marker. The blob column is left in place (an older
+  //     build can still read a run it wrote) but is blanked here so the 36 MB it holds on a real run
+  //     stops being carried in every backup and every SELECT that touches the parent row.
+  if (!getMeta("migrate:account-hits")) {
+    const rows = db.prepare("SELECT id, hits FROM account_searches WHERE hits IS NOT NULL AND hits <> '' AND hits <> '[]'")
+      .all() as Array<{ id: string; hits: string }>;
+    let moved = 0;
+    for (const r of rows) {
+      let hits: Record<string, unknown>[] = [];
+      try { hits = JSON.parse(r.hits); } catch { continue; }   // unparseable legacy blob: leave it alone
+      if (!Array.isArray(hits) || !hits.length) continue;
+      db.exec("BEGIN");
+      try {
+        for (const h of hits) {
+          insertAccountHit.run(r.id, String(h?.input_company ?? ""), String(h?.url ?? ""), JSON.stringify(h));
+          moved++;
+        }
+        db.prepare("UPDATE account_searches SET hits = '[]', total_hits = (SELECT COUNT(*) FROM account_search_hits WHERE search_id = ?) WHERE id = ?").run(r.id, r.id);
+        db.exec("COMMIT");
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+      await yieldToLoop();
+    }
+    setMeta("migrate:account-hits", "1");
+    if (moved) console.log(`[account] moved ${moved} hit(s) from ${rows.length} run(s) into account_search_hits`);
+  }
+
   // 3. Repair rows written by the OLD insert path, which (unlike the backfill) did not apply
   //    "a US state implies US" — leaving a state with a NULL country, so a Country=US filter dropped
   //    jobs the State facet simultaneously listed under NY/CA/TX. One-shot; the write path agrees now.
@@ -604,12 +643,55 @@ export function dbCreateAccountSearch(id: string, name: string, params: unknown,
   insertAccountSearch.run(id, name, JSON.stringify(params ?? {}), total);
 }
 
-const updateAccountProgress = db.prepare(
-  `UPDATE account_searches SET checked = ?, found = ?, total_hits = ?, hits = ?, updated_at = datetime('now') WHERE id = ?`,
+const insertAccountHit = db.prepare(
+  `INSERT OR IGNORE INTO account_search_hits (search_id, input_company, url, hit) VALUES (?, ?, ?, ?)`,
 );
-/** Persist a progress snapshot mid-run (counters + the full results array so far). */
-export function dbAccountProgress(id: string, p: { checked: number; found: number; totalHits: number; hits: unknown[] }): void {
-  updateAccountProgress.run(p.checked, p.found, p.totalHits, JSON.stringify(p.hits ?? []), id);
+// `found` uses max(): a resumed run rebuilds its counters from scratch and must never revise the
+// stored figure downward. total_hits is derived from the rows that actually exist, so the number on
+// screen can no longer disagree with the table behind it.
+const updateAccountProgress = db.prepare(
+  `UPDATE account_searches SET checked = ?, found = max(found, ?),
+     total_hits = (SELECT COUNT(*) FROM account_search_hits WHERE search_id = ?),
+     updated_at = datetime('now') WHERE id = ?`,
+);
+/** Persist a progress snapshot mid-run: append only the NEW hits, then refresh the counters.
+ *
+ *  This used to re-serialise and rewrite the entire cumulative hits array into one TEXT column on
+ *  every callback, so a run's write cost was O(domains x hits). The real production row held a
+ *  36.3 MB blob at 1,659 of 9,588 domains — meaning it had been rewritten 1,659 times. Replayed
+ *  against a real on-disk file with these pragmas: 167.9 s of synchronous time and 25.8 GB written
+ *  to store 32 MB of results, freezing the whole dashboard in multi-second bursts throughout
+ *  (node:sqlite is synchronous and Node is single-threaded).
+ *
+ *  Appending also fixes the resume wipe: startAccountRun begins with an empty in-memory array, and
+ *  the first progress write used to replace the whole column with it, so anything the first run had
+ *  found that the rebuild could not re-find was gone. INSERT OR IGNORE on (search_id, input_company,
+ *  url) makes a resume idempotent — re-found hits are no-ops, unfindable ones survive. */
+export function dbAccountProgress(
+  id: string,
+  p: { checked: number; found: number; totalHits?: number; newHits?: unknown[] },
+): void {
+  // This signature changed from `hits` (the whole cumulative array) to `newHits` (the delta). tsc
+  // catches every caller in src/, but .mjs callers are untyped — start-test.mjs kept passing `hits`
+  // and silently seeded nothing, which is exactly the kind of quiet miss this change was meant to end.
+  if ("hits" in p && !("newHits" in p)) {
+    throw new TypeError("dbAccountProgress: `hits` was replaced by `newHits` (pass only the new hits, not the cumulative array)");
+  }
+  dbTransaction(() => {
+    for (const h of (p.newHits ?? []) as Record<string, unknown>[]) {
+      insertAccountHit.run(id, String(h?.input_company ?? ""), String(h?.url ?? ""), JSON.stringify(h));
+    }
+    updateAccountProgress.run(p.checked, p.found, id, id);
+  });
+}
+/** Every hit for a search, oldest first. Kept unpaginated deliberately: the detail view and the CSV
+ *  export both expect the whole set, and capping here would trade a slow response for a silently
+ *  short one. Paginating it is a UI change, not a storage change. */
+export function dbAccountSearchHits(id: string): unknown[] {
+  const rows = db.prepare(`SELECT hit FROM account_search_hits WHERE search_id = ? ORDER BY rowid`).all(id) as { hit: string }[];
+  const out: unknown[] = [];
+  for (const r of rows) { try { out.push(JSON.parse(r.hit)); } catch { /* skip a corrupt row rather than fail the whole read */ } }
+  return out;
 }
 
 const finishAccountSearch = db.prepare(
@@ -638,11 +720,16 @@ export function dbGetAccountSearch(id: string): AccountSearchFull | null {
   ).get(id) as Record<string, unknown> | undefined;
   if (!r) return null;
   const safeJson = (s: unknown, fb: unknown) => { try { return JSON.parse(String(s)); } catch { return fb; } };
+  const rowHits = dbAccountSearchHits(id);
   return {
     id: r.id as string, name: r.name as string, status: r.status as string,
     total: r.total as number, checked: r.checked as number, found: r.found as number,
     totalHits: r.totalHits as number, createdAt: r.createdAt as string, updatedAt: r.updatedAt as string,
-    params: safeJson(r.params, {}), hits: safeJson(r.hits, []), error: (r.error as string) ?? null,
+    params: safeJson(r.params, {}), error: (r.error as string) ?? null,
+    // Hits come from account_search_hits now. The legacy blob is still read when that table has
+    // nothing for this run, so a row written by an older build still renders. (`?? []` would never
+    // fall through — dbAccountSearchHits returns an empty array, not null.)
+    hits: rowHits.length ? rowHits : safeJson(r.hits, []),
   };
 }
 

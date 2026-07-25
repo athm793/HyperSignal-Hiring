@@ -1030,9 +1030,12 @@ export function startServer(port: number): void {
           originTag: "ac:" + id, // stamp newly-inserted jobs → "Matched by" attribution in the Jobs database
           control: run.control,
           onProgress: (p: AccountProgress) => {
-            run.hits.push(...p.newHits);
+            run.hits.push(...p.newHits);   // in-memory only: the SSE snapshot for a late-joining tab
             lastP = p;
-            dbAccountProgress(id, { checked: p.checked, found: p.found, totalHits: p.totalHits, hits: run.hits });
+            // Append the DELTA. This used to hand over the whole cumulative array, which the DB layer
+            // re-serialised into one column on every callback — 25.8 GB of writes on a real 9,588-domain
+            // run. It also meant a resumed run's empty starting array overwrote everything found before.
+            dbAccountProgress(id, { checked: p.checked, found: p.found, newHits: p.newHits });
             broadcast("progress", p); // newHits delta + cumulative counters
             fetchProgress(acKey, { completed: p.checked, fetched: p.totalHits, fresh: p.totalHits, matched: p.found });
           },
