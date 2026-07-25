@@ -20,6 +20,18 @@ const MX_PROVIDERS: Array<[string, string]> = [
   ["barracuda", "barracuda"], ["yahoodns", "yahoo"], ["fastmail", "fastmail"],
   ["mailgun.org", "mailgun"], ["messagingengine", "fastmail"], ["icloud.com", "apple"],
   ["secureserver.net", "godaddy"], ["mail.ovh", "ovh"], ["yandex", "yandex"],
+  // European + Indian hosters. Without these, a German company on IONOS or an Indian one on Rediff
+  // came back as "other:<domain>" and never matched a known provider, so a real mail-provider switch
+  // (a strong buying signal) read as noise.
+  ["ionos", "ionos"], ["1and1", "ionos"], ["kundenserver", "ionos"], ["perfora.net", "ionos"],
+  ["strato", "strato"], ["mailbox.org", "mailbox.org"], ["hosteurope", "host-europe"],
+  ["all-inkl", "all-inkl"], ["df.eu", "domainfactory"], ["netcup", "netcup"], ["hetzner", "hetzner"],
+  ["gandi.net", "gandi"], ["infomaniak", "infomaniak"], ["open-xchange", "open-xchange"],
+  ["one.com", "one.com"], ["loopia", "loopia"], ["binero", "binero"], ["simply.com", "simply.com"],
+  ["home.pl", "home.pl"], ["nazwa.pl", "nazwa.pl"], ["seznam.cz", "seznam"],
+  ["rediffmailpro", "rediff"], ["mithi", "mithi"], ["net4india", "net4"],
+  ["qq.com", "tencent"], ["exmail.qq", "tencent-exmail"], ["aliyun", "alibaba"], ["mxhichina", "alibaba"],
+  ["sakura.ne.jp", "sakura"], ["cybozu", "cybozu"], ["naver.com", "naver"], ["daum.net", "kakao"],
 ];
 // SPF include host → tool name (substring match). GTM-relevant senders first.
 const SPF_TOOLS: Array<[string, string]> = [
@@ -37,6 +49,21 @@ const SPF_TOOLS: Array<[string, string]> = [
   ["qualtrics", "Qualtrics"], ["surveymonkey", "SurveyMonkey"], ["greenhouse.io", "Greenhouse"],
   ["lever.co", "Lever"], ["ashbyhq", "Ashby"], ["gusto.com", "Gusto"], ["rippling", "Rippling"],
   ["docusign", "DocuSign"], ["pandadoc", "PandaDoc"], ["netsuite", "NetSuite"],
+  // Non-US senders. A European or Indian company's marketing stack is invisible to a US-only list —
+  // it would show an SPF record full of includes and recognise none of them.
+  ["mailjet", "Mailjet"], ["mjt.lu", "Mailjet"], ["sarbacane", "Sarbacane"], ["sendinblue.net", "Brevo"],
+  ["cleverreach", "CleverReach"], ["rapidmail", "Rapidmail"], ["inxmail", "Inxmail"],
+  ["episerver", "Optimizely Campaign"], ["optimizely", "Optimizely"], ["emarsys", "Emarsys"],
+  ["mailup", "MailUp"], ["contactlab", "ContactLab"], ["mailerlite", "MailerLite"],
+  ["getresponse", "GetResponse"], ["freshmail", "FreshMail"], ["sendpulse", "SendPulse"],
+  ["unisender", "UniSender"], ["dotdigital", "Dotdigital"], ["dotmailer", "Dotdigital"],
+  ["adestra", "Adestra"], ["pure360", "Pure360"], ["mapp.com", "Mapp"], ["teradata", "Mapp"],
+  ["zoho.eu", "Zoho"], ["zeptomail", "Zoho ZeptoMail"], ["netcorecloud", "Netcore"], ["pepipost", "Netcore"],
+  ["kaleyra", "Kaleyra"], ["gupshup", "Gupshup"], ["msg91", "MSG91"], ["exotel", "Exotel"],
+  ["moengage", "MoEngage"], ["clevertap", "CleverTap"], ["webengage", "WebEngage"],
+  ["personio", "Personio"], ["smartrecruiters", "SmartRecruiters"], ["workable", "Workable"],
+  ["recruitee", "Recruitee"], ["teamtailor", "Teamtailor"], ["factorialhr", "Factorial"],
+  ["mollie", "Mollie"], ["adyen", "Adyen"], ["gocardless", "GoCardless"], ["razorpay", "Razorpay"],
 ];
 const mxProvider = (host: string): string => {
   const h = host.toLowerCase();

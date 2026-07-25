@@ -13,7 +13,19 @@ import { makeJob, normalizeOrgDomain } from "../normalize.ts";
 import { dbGetAtsBoards, dbSaveAtsProbe } from "../db.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
-export type AtsVendor = "greenhouse" | "lever" | "ashby";
+// Vendors are probed in two waves (see discoverAtsBoards): the three US-centric ones first, and the
+// European pair only when those find nothing — so an existing US-only watchlist pays no extra requests.
+//
+// Deliberately NOT added, with reasons (re-probe before revisiting):
+//   • Workable  — apply.workable.com answers 200 for a valid account but returned `jobs: []` / `{total:0}`
+//                 on all 8 real boards probed (both the v1 widget and the v3 jobs endpoint), so the job
+//                 object's shape is unconfirmed and any parser would be written blind.
+//   • Recruitee — the documented `https://<slug>.recruitee.com/api/offers/` path returned 404 on all 13
+//                 slugs probed; the public path appears to have changed.
+//   • Teamtailor / Keka / Darwinbox / Workday — all require an API key or per-tenant auth.
+export type AtsVendor = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "personio";
+const US_WAVE: AtsVendor[] = ["greenhouse", "lever", "ashby"];
+const EU_WAVE: AtsVendor[] = ["smartrecruiters", "personio"];
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0; +local hiring-signal tool)";
 const TIMEOUT_MS = Math.max(3000, Number(process.env.ATS_TIMEOUT_MS ?? 15000));
 
@@ -117,8 +129,83 @@ export async function fetchAshby(slug: string, domain: string | null): Promise<R
   }).filter((j: RawJob | null): j is RawJob => !!j);
 }
 
+/** SmartRecruiters: api.smartrecruiters.com/v1/companies/<slug>/postings — the public posting list.
+ *  Heavily used across Europe (Bosch, Visa, Ubisoft…), keyless, and it returns a real country per job.
+ *  Descriptions live behind a per-posting call, so we don't fetch them: 1 request per board beats 200. */
+export async function fetchSmartRecruiters(slug: string, domain: string | null): Promise<RawJob[]> {
+  const out: RawJob[] = [];
+  const LIMIT = 100, MAX_PAGES = 5; // 500 postings/board is far past any watchlist company's real board
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
+    const items = Array.isArray(data?.content) ? data.content : [];
+    for (const j of items) {
+      if (!j?.id || !j?.name) continue;
+      const loc = j.location ?? {};
+      const company = j.company?.name ?? j.company?.identifier ?? null;
+      const raw: Record<string, unknown> = {
+        ats: "smartrecruiters", department: j.department?.label ?? null,
+        industry: j.industry?.label ?? null, job_category: j.function?.label ?? null,
+        commitment: j.typeOfEmployment?.label ?? null, experience_level: j.experienceLevel?.label ?? null,
+        hc_url: null,
+      };
+      out.push(makeJob({
+        source: `ats:smartrecruiters:${slug}`, externalId: `sr:${j.id}`, title: String(j.name),
+        company, location: loc.fullLocation ?? ([loc.city, loc.region, loc.country].filter(Boolean).join(", ") || null),
+        url: `https://jobs.smartrecruiters.com/${encodeURIComponent(j.company?.identifier ?? slug)}/${j.id}`,
+        postedAt: j.releasedDate ?? null, remote: loc.remote === true ? true : undefined,
+        domain: domain ?? undefined, raw,
+      }));
+    }
+    if (items.length < LIMIT) break;
+  }
+  return out;
+}
+
+/** Personio: <slug>.jobs.personio.de/xml — the public board feed of the dominant German-speaking HR
+ *  suite, so it reaches DACH companies none of the US ATS vendors carry. XML, keyless, one request. */
+export async function fetchPersonio(slug: string, domain: string | null): Promise<RawJob[]> {
+  const r = await fetch(`https://${encodeURIComponent(slug)}.jobs.personio.de/xml`, {
+    headers: { "User-Agent": UA, Accept: "application/xml, text/xml" }, signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!r.ok) throw new Error(`ats-http-${r.status}`);
+  const $ = load(await r.text(), { xmlMode: true });
+  const out: RawJob[] = [];
+  $("position").each((_i, el) => {
+    const p = $(el);
+    const id = p.find("> id").first().text().trim();
+    const title = p.find("> name").first().text().trim();
+    if (!id || !title) return;
+    // Offices are separate elements — the main one plus any additional; join so the geo layer sees them all.
+    const offices = [p.find("> office").first().text().trim(), ...p.find("additionalOffices > office").map((_j, o) => $(o).text().trim()).get()]
+      .filter(Boolean);
+    const desc = p.find("jobDescriptions jobDescription").map((_j, d) => {
+      const name = $(d).find("name").first().text().trim(), value = htmlToText($(d).find("value").first().text());
+      return [name, value].filter(Boolean).join("\n");
+    }).get().filter(Boolean).join("\n\n");
+    const raw: Record<string, unknown> = {
+      ats: "personio", department: p.find("> department").first().text().trim() || null,
+      job_category: p.find("> recruitingCategory").first().text().trim() || null,
+      seniority: p.find("> seniority").first().text().trim() || null,
+      commitment: p.find("> schedule").first().text().trim() || null,
+      employmentType: p.find("> employmentType").first().text().trim() || null,
+      hc_url: null,
+    };
+    if (desc) raw.description = desc;
+    out.push(makeJob({
+      source: `ats:personio:${slug}`, externalId: `pe:${id}`, title,
+      company: p.find("> subcompany").first().text().trim() || null,
+      location: offices.join(", ") || null,
+      url: `https://${slug}.jobs.personio.de/job/${id}`,
+      postedAt: p.find("> createdAt").first().text().trim() || null,
+      domain: domain ?? undefined, raw,
+    }));
+  });
+  return out;
+}
+
 const FETCHERS: Record<AtsVendor, (slug: string, domain: string | null) => Promise<RawJob[]>> = {
   greenhouse: fetchGreenhouse, lever: fetchLever, ashby: fetchAshby,
+  smartrecruiters: fetchSmartRecruiters, personio: fetchPersonio,
 };
 
 // ───────────────────────── discovery ─────────────────────────
@@ -146,12 +233,16 @@ async function probe(vendor: AtsVendor, slug: string, domain: string): Promise<{
 export async function discoverAtsBoards(domain: string): Promise<Array<{ vendor: AtsVendor; slug: string }>> {
   const slugs = candidateSlugs(domain);
   if (!slugs.length) return [];
-  const vendors: AtsVendor[] = ["greenhouse", "lever", "ashby"];
-  const probes = vendors.flatMap((v) => slugs.map((s) => probe(v, s, domain)));
-  const results = await Promise.all(probes);
-  // First hit per vendor (don't double-count hyphen/no-hyphen variants of the same board).
   const byVendor = new Map<AtsVendor, { vendor: AtsVendor; slug: string }>();
-  for (const r of results) if (r && !byVendor.has(r.vendor)) byVendor.set(r.vendor, r);
+  const runWave = async (vendors: AtsVendor[]) => {
+    const results = await Promise.all(vendors.flatMap((v) => slugs.map((s) => probe(v, s, domain))));
+    // First hit per vendor (don't double-count hyphen/no-hyphen variants of the same board).
+    for (const r of results) if (r && !byVendor.has(r.vendor)) byVendor.set(r.vendor, r);
+  };
+  await runWave(US_WAVE);
+  // Second wave only when the first found nothing: a company already on Greenhouse isn't also on
+  // Personio, so existing (mostly US) watchlists pay zero extra requests for the wider coverage.
+  if (!byVendor.size) await runWave(EU_WAVE);
   return [...byVendor.values()];
 }
 

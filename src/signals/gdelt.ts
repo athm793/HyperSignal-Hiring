@@ -33,7 +33,22 @@ function gdeltSerial<T>(task: () => Promise<T>): Promise<T> {
 // "larger query" throttle, and English-only intent terms would exclude the non-English articles this
 // producer exists to catch. All funding filtering happens client-side (FUNDING_RE below).
 // Multilingual-lite precision filter applied to titles after the fact.
-const FUNDING_RE = /\b(raises?|raised|funding|investment|invests?|series\s+[a-e]\b|seed\s+(round|funding)|levée de fonds|finanzierung(srunde)?|financiación|raccolta fondi)\b|[€£$¥₹]\s?\d|\d+\s?(million|billion|mn|bn|m€|crore|億円?)/i;
+// Word-boundary alternation for scripts that have word boundaries, plus a separate no-boundary
+// alternation for the ones that don't (CJK/Arabic/Hebrew write 資金調達 with no spaces around it, so
+// \b would never fire), plus any currency amount. Widened well past the original 4 languages —
+// GDELT's whole reason for existing here is the non-English press.
+const FUNDING_RE = new RegExp([
+  String.raw`\b(raises?|raised|funding|investment|invests?|series\s+[a-e]\b|seed\s+(round|funding)|valuation`,
+  String.raw`|levée de fonds|lève des fonds|financement|finanzierung(srunde)?|kapitalerhöhung|finanzspritze`,
+  String.raw`|financiación|ronda de inversión|capta|raccolta fondi|round di finanziamento|finanziamento`,
+  String.raw`|financieringsronde|investeringsronde|kapitalrunda|emisjonen|rahoituskierros|runda finansowania`,
+  String.raw`|rodada de investimento|captação|yatırım turu|sermaye artırımı)\b`,
+  String.raw`|(資金調達|億円|調達|投資ラウンド|시리즈|투자 유치|융자|融资|轮融资|募資|جولة تمويل|تمويل|استثمار|גיוס)`,
+  String.raw`|[€£$¥₹₪₺]\s?\d|\d+\s?(million|billion|mn|bn|m€|crore|lakh|億円?|万円)`,
+].join(""), "i");
+/** Does this headline look like a funding story, in any of the languages GDELT indexes? Exported for
+ *  the classify-table test — this regex is the entire precision half of the producer. */
+export const looksLikeFunding = (title: string): boolean => FUNDING_RE.test(title);
 
 interface GdeltArticle { url?: string; title?: string; seendate?: string; sourcecountry?: string; language?: string; domain?: string }
 

@@ -662,7 +662,7 @@ export function dbGetAtsBoards(domain: string): AtsBoardRow[] {
 export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; slug: string }>): void {
   const hitV = new Set(found.map((f) => f.vendor));
   for (const f of found) atsUpsert.run(domain, f.vendor, f.slug, 1);
-  for (const v of ["greenhouse", "lever", "ashby"]) if (!hitV.has(v)) atsUpsert.run(domain, v, null, 0);
+  for (const v of ["greenhouse", "lever", "ashby", "smartrecruiters", "personio"]) if (!hitV.has(v)) atsUpsert.run(domain, v, null, 0);
 }
 
 // Fast id-existence probe for the scrapers' incremental early-stop (a page of already-stored jobs

@@ -3,7 +3,7 @@
 // Facts = the recent news picture; signals = NEW post-baseline items of a classified type (the
 // "other" bucket stays in facts but never signals — headline noise isn't a sales trigger).
 import { createHash } from "node:crypto";
-import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import { dbGetDomainState, dbReplaceDomainState, dbDomainCountries } from "../db.ts";
 import { companyNameMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
@@ -19,24 +19,56 @@ const EDITIONS = [
   { gl: "IN", hl: "en-IN", ceid: "IN:en" },
   { gl: "AU", hl: "en-AU", ceid: "AU:en" },
 ];
+// Local-language editions, added only for the countries a company actually operates in (never all of
+// them — that would be 20+ requests per company). A German company's funding round is usually reported
+// first, and sometimes only, in German. The CLASSES table below carries the matching vocabularies.
+const LOCAL_EDITIONS: Record<string, { gl: string; hl: string; ceid: string }> = {
+  DE: { gl: "DE", hl: "de", ceid: "DE:de" }, AT: { gl: "AT", hl: "de", ceid: "AT:de" }, CH: { gl: "CH", hl: "de", ceid: "CH:de" },
+  FR: { gl: "FR", hl: "fr", ceid: "FR:fr" }, BE: { gl: "BE", hl: "fr", ceid: "BE:fr" },
+  ES: { gl: "ES", hl: "es", ceid: "ES:es" }, MX: { gl: "MX", hl: "es-419", ceid: "MX:es-419" },
+  AR: { gl: "AR", hl: "es-419", ceid: "AR:es-419" }, CL: { gl: "CL", hl: "es-419", ceid: "CL:es-419" }, CO: { gl: "CO", hl: "es-419", ceid: "CO:es-419" },
+  IT: { gl: "IT", hl: "it", ceid: "IT:it" }, NL: { gl: "NL", hl: "nl", ceid: "NL:nl" },
+  PT: { gl: "PT", hl: "pt-PT", ceid: "PT:pt-150" }, BR: { gl: "BR", hl: "pt-BR", ceid: "BR:pt-419" },
+  SE: { gl: "SE", hl: "sv", ceid: "SE:sv" }, NO: { gl: "NO", hl: "no", ceid: "NO:no" },
+  DK: { gl: "DK", hl: "da", ceid: "DK:da" }, FI: { gl: "FI", hl: "fi", ceid: "FI:fi" },
+  PL: { gl: "PL", hl: "pl", ceid: "PL:pl" }, TR: { gl: "TR", hl: "tr", ceid: "TR:tr" },
+  JP: { gl: "JP", hl: "ja", ceid: "JP:ja" }, KR: { gl: "KR", hl: "ko", ceid: "KR:ko" },
+  TW: { gl: "TW", hl: "zh-TW", ceid: "TW:zh-Hant" }, HK: { gl: "HK", hl: "zh-HK", ceid: "HK:zh-Hant" },
+  AE: { gl: "AE", hl: "ar", ceid: "AE:ar" }, SA: { gl: "SA", hl: "ar", ceid: "SA:ar" }, EG: { gl: "EG", hl: "ar", ceid: "EG:ar" },
+  IL: { gl: "IL", hl: "he", ceid: "IL:he" }, GR: { gl: "GR", hl: "el", ceid: "GR:el" },
+  CZ: { gl: "CZ", hl: "cs", ceid: "CZ:cs" }, RO: { gl: "RO", hl: "ro", ceid: "RO:ro" }, HU: { gl: "HU", hl: "hu", ceid: "HU:hu" },
+};
+const MAX_LOCAL_EDITIONS = 3;
 // Cross-edition story key: the same story carries a DIFFERENT Google link per edition, so dedupe by
 // normalized title too — lowercase, drop the trailing " - Source" suffix, strip non-alphanumerics.
 export const normTitleKey = (title: string): string =>
   title.toLowerCase().replace(/\s+-\s+[^-]{2,60}$/, "").replace(/[^a-z0-9]+/g, " ").trim();
 
+// Each class carries its English pattern followed by a local-language one, in the same priority slot,
+// so a German or Japanese headline classifies exactly like its English equivalent. Without these the
+// local editions above would fetch stories and then file every one of them under "other" (= no signal).
 const CLASSES: Array<[string, RegExp]> = [
   ["news-leadership", /\b(appoints?|names?( \w+)? as|hires?|joins as|new (ceo|cfo|cmo|cro|coo|cto|chief \w+|vp |president)|promotes?|steps? down|departs?|resigns?)\b/i],
-  ["news-layoffs", /\b(lay ?offs?|job cuts?|cuts \d+|restructur\w+|downsiz\w+|workforce reduction)\b/i],
+  ["news-leadership", /(ernennt|neuer? (ceo|cfo|geschäftsführer|vorstand)|tritt zurück|nomme|nouveau (ceo|directeur)|démissionne|nombra|nuevo (consejero|director)|dimite|nomina|nuovo amministratore|benoemt|nieuwe (ceo|directeur)|utser|udnævner|nimittää|powołuje|atar|就任|新社長|退任|사임|선임|يعين|رئيس تنفيذي جديد)/i],
+  // "lays off" / "laid off" were missing — only "lay off"/"layoffs" matched, so the most common
+  // headline phrasing ("Acme lays off 200 staff") fell through to "other" and never signalled.
+  ["news-layoffs", /\b(lays? ?offs?|laid off|job cuts?|cuts \d+|restructur\w+|downsiz\w+|workforce reduction)\b/i],
+  ["news-layoffs", /(entlass\w+|stellenabbau|kurzarbeit|licenci\w+|suppression de postes|despid\w+|recorte de empleo|licenzia\w+|esuberi|ontslag\w+|banenverlies|varsl\w+|uppsäg\w+|afskedig\w+|irtisano\w+|zwolnien\w+|işten çıkar\w+|人員削減|リストラ|解雇|정리해고|감원|تسريح)/i],
   ["news-funding", /\b(raises? \$|raises? \d+|series [a-e]\b|seed round|funding round|secures? \$|valuation)\b/i],
+  ["news-funding", /(finanzierungsrunde|sammelt .{0,12}(millionen|mio)|kapitalerhöhung|lève .{0,20}fonds|lève .{0,12}(millions|m€)|levée de fonds|financement de|ronda de financiación|capta .{0,12}millones|round di finanziamento|raccoglie .{0,12}milioni|financieringsronde|haalt .{0,12}miljoen op|kapitalrunda|reser .{0,12}miljoner|rahoituskierros|runda finansowania|yatırım turu|資金調達|億円を調達|시리즈 [a-e]|투자 유치|جولة تمويل)/i],
   // Two regexes, not one: everything here is case-INSENSITIVE except "launches in <Country>", whose
   // capital letter is the whole heuristic (it separates "launches in Germany" from "launches in beta").
   // They used to share one case-sensitive class, so "Expands" at the start of a headline never matched.
   ["news-expansion", /\b(expands?|expansion|opens? (a )?(new )?(office|hq|headquarters|facility|plant)|enters? the \w+ market)\b/i],
   ["news-expansion", /\blaunches? in [A-Z]/],
+  ["news-expansion", /(expandiert|eröffnet .{0,15}(büro|standort|werk)|neuer standort|s'implante|ouvre .{0,12}bureau|se expande|abre .{0,12}oficina|si espande|apre .{0,12}sede|opent .{0,12}kantoor|expanderar|laajentaa|ekspansja|genişliyor|進出|拠点を開設|해외 진출|توسع)/i],
   ["news-partnership", /\b(partners? with|partnership|teams? up with|collaborat\w+|integrat(es|ion) with|joint venture)\b/i],
+  ["news-partnership", /(partnerschaft|kooperiert|zusammenarbeit mit|partenariat|s'associe à|alianza con|se asocia con|partnership con|collabora con|samenwerking met|samarbet\w+|kumppanuus|współpraca z|ortaklık|業務提携|パートナーシップ|협력|제휴|شراكة)/i],
   ["news-launch", /\b(launches?|unveils?|introduces?|releases?|debuts?|announces? (its |the )?(new )?\w+ (product|platform|feature|app|tool))\b/i],
+  ["news-launch", /(stellt .{0,15}vor|bringt .{0,15}auf den markt|lanciert|lance .{0,15}(produit|plateforme|application)|dévoile|lanza .{0,15}(producto|plataforma)|presenta .{0,15}nuev|lancia|lanceert|lanserar|lancerer|julkaisee|wprowadza|tanıttı|を発表|新製品|출시|신제품|تطلق)/i],
 ];
-const classify = (title: string): string => {
+/** Headline → signal type, or "news-other". Exported for the classify-table test. */
+export const classify = (title: string): string => {
   for (const [type, re] of CLASSES) if (re.test(title)) return type;
   return "news-other";
 };
@@ -65,6 +97,11 @@ export const newsProducer: SignalProducer = {
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { News: "no company name resolved" }, signals: [] };
+    // The four English editions, plus up to three local-language ones for the countries this company
+    // actually operates in (its ccTLD + where it posts jobs).
+    const local = dbDomainCountries(domain, company)
+      .map((cc) => LOCAL_EDITIONS[cc]).filter((e): e is NonNullable<typeof e> => !!e).slice(0, MAX_LOCAL_EDITIONS);
+    const editions = [...EDITIONS, ...local];
     // All editions in parallel; tolerate individual failures — only bail when EVERY edition fails.
     const fetchEdition = async (ed: (typeof EDITIONS)[number]): Promise<NewsItem[]> => {
       const res = await fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(`"${company}"`)}&hl=${ed.hl}&gl=${ed.gl}&ceid=${ed.ceid}`, {
@@ -73,12 +110,12 @@ export const newsProducer: SignalProducer = {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return parseRss(await res.text());
     };
-    const settled = await Promise.allSettled(EDITIONS.map(fetchEdition));
+    const settled = await Promise.allSettled(editions.map(fetchEdition));
     const okBatches = settled.filter((s): s is PromiseFulfilledResult<NewsItem[]> => s.status === "fulfilled");
     if (!okBatches.length) {
       return { facts: { News: "feed unavailable — will retry next scan" }, signals: [] }; // state untouched
     }
-    // Merge + dedupe across editions (link hash primary, normalized title secondary). EDITIONS order is
+    // Merge + dedupe across editions (link hash primary, normalized title secondary). Edition order is
     // preserved by allSettled, so the US variant of a syndicated story is the canonical survivor.
     const seenLink = new Set<string>(), seenTitle = new Set<string>();
     const items: NewsItem[] = [];
@@ -104,12 +141,13 @@ export const newsProducer: SignalProducer = {
       facts[`${n + 1}. ${cls[0]!.toUpperCase() + cls.slice(1)}`] = `${i.title.slice(0, 110)} ${i.link}`;
     });
 
-    const state: Record<string, string> = { _v: "2" };
+    const state: Record<string, string> = { _v: "3" };
     for (const i of classed) { state[`seen:${hash(i.link)}`] = i.type; state[`t:${hash(normTitleKey(i.title))}`] = i.type; }
     const prior = dbGetDomainState(domain, "news");
-    // v1→v2 upgrade: an old baseline only holds US link hashes, so every GB/IN/AU item would read as
-    // "new" and flood the feed. Re-baseline silently for one scan (same cost as any first scan).
-    const upgrading = prior.size > 0 && !prior.has("_v");
+    // Baseline-format upgrade (v1→v2 added the GB/IN/AU editions, v2→v3 the local-language ones): the
+    // stored baseline can't contain the new editions' items, so every one of them would read as "new"
+    // and flood the feed. Re-baseline silently for one scan (same cost as any first scan).
+    const upgrading = prior.size > 0 && prior.get("_v") !== "3";
     const signals: SignalDraft[] = [];
     const draft = (i: (typeof interesting)[number], dedupKey: string): SignalDraft => {
       const t = new Date(i.date).getTime();
