@@ -6,7 +6,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
+  dbCheckpoint, dbDeliveryHealth, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
@@ -394,14 +394,17 @@ export function startServer(port: number): void {
     if (!client.signals?.length) return res.status(400).json({ error: "no signals enabled on this monitor" });
     res.json({ started: true });
     setImmediate(async () => {
-      try { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }
+      try { await trackBg(async () => { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }); }
       catch (e) { console.warn(`[signals:${client.name}] manual run failed: ${(e as Error).message}`); }
     });
   });
 
   // System health: live gate state + DB/content stats (the System panel's top strip).
   app.get("/api/health", (_req, res) => {
-    res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()) });
+    // deliveryFailures rides along on the endpoint the dashboard already polls, so a webhook that
+    // has started failing surfaces in the UI instead of only in a console nobody opens.
+    res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()),
+      deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok) });
   });
   // Fetch-run history (paginated + sortable) for the System panel.
   app.get("/api/runs", (req, res) => {
@@ -664,7 +667,18 @@ export function startServer(port: number): void {
   // Work in flight = a fetch, an account check, or a signal check. Quitting mid-fetch aborts the
   // browser and loses the run (seen in the wild: a hiring.cafe fetch died at page 14 on tab close),
   // so auto-quit WAITS for idle instead of killing work.
-  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0;
+  // Auto-quit counted fetches and saved checks and nothing else, so it would exit mid signals-scan.
+  // That is the worst thing to interrupt: a diff producer commits its new baseline inside its own
+  // check() while the caller only records the resulting signals afterwards, so an exit in between
+  // consumes the diff and the change event is gone — not delayed, gone, because the next scan sees no
+  // difference. bgWork covers the three background jobs that were invisible here: signals scans,
+  // webhook deliveries and domain resolution.
+  let bgWork = 0;
+  const trackBg = async <T>(fn: () => Promise<T>): Promise<T> => {
+    bgWork++;
+    try { return await fn(); } finally { bgWork--; }
+  };
+  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0 || bgWork > 0;
   const maybeScheduleAutoQuit = () => {
     cancelAutoQuit();
     if (!dbGetSettings().autoShutdown || liveTabs.size > 0) return;
@@ -866,10 +880,16 @@ export function startServer(port: number): void {
       };
       return cols.map((c) => cell(rec[c])).join(",");
     });
-    const csv = [cols.join(","), ...lines].join("\n");
+
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="jobs-database-${new Date().toISOString().slice(0, 10)}.csv"`);
-    res.send(csv);
+      // Streamed in chunks rather than concatenated. At 16k rows the single join built a ~20 MB
+      // string on top of the rows already in memory, spiking the heap and blocking the loop for its
+      // whole duration — and because node:sqlite is synchronous that is the WHOLE server, not just
+      // this route.
+      res.write(cols.join(",") + "\n");
+      for (let k = 0; k < lines.length; k += 2000) res.write(lines.slice(k, k + 2000).join("\n") + "\n");
+      res.end();
   });
   app.get("/api/admin/jobs/:id", (req, res) => {
     const j = dbAdminJob(req.params.id);
@@ -981,11 +1001,11 @@ export function startServer(port: number): void {
       .then(async () => {
         // Non-hiring signals after a manual fetch too (same as the scheduled path) — fail-soft.
         if (client.signals?.length) {
-          try { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }
+          try { await trackBg(async () => { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }); }
           catch (e) { console.warn(`[signals:${name}] ${(e as Error).message}`); }
         }
         // Auto-find websites for newly-seen companies missing one (Settings toggle; bounded batch).
-        if (dbGetSettings().autoResolveDomains) void autoResolveAfterFetch();
+        if (dbGetSettings().autoResolveDomains) void trackBg(() => autoResolveAfterFetch());
       })
       .catch((e) => console.warn(`[fetch:${name}] ${(e as Error).message}`));
     res.json({ started: true });

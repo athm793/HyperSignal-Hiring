@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
+import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings, dbRecordDelivery } from "./db.ts";
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
 import { ownerFetch } from "./safeFetch.ts";
@@ -131,15 +131,18 @@ export async function deliver(client: ClientConfig): Promise<number> {
           signals,
         }),
       });
-      if (!res.ok) { console.warn(`[deliver:${client.name}] webhook HTTP ${res.status} on batch ${b + 1}/${batchTotal} — stopping, ${totalRows - sent} left for retry`); break; }
+      if (!res.ok) { const m = `HTTP ${res.status} on batch ${b + 1}/${batchTotal} — ${totalRows - sent} left for retry`; console.warn(`[deliver:${client.name}] webhook ${m}`); dbRecordDelivery(client.name, false, m); break; }
       markMatchesDelivered(batch.map((r) => Number(r.match_id)));
       sent += signals.length;
       if (b < batchTotal - 1) await new Promise((r) => setTimeout(r, 400)); // pace batches so we don't flood the receiver
     } catch (e) {
-      console.warn(`[deliver:${client.name}] webhook error on batch ${b + 1}: ${(e as Error).message} — will retry next cycle`);
+      const m = `${(e as Error).message} — will retry next cycle`; console.warn(`[deliver:${client.name}] webhook error on batch ${b + 1}: ${m}`); dbRecordDelivery(client.name, false, m);
       break;
     }
   }
+  // A run that got everything through clears any recorded failure, so a recovered endpoint stops
+  // warning by itself rather than needing a manual reset.
+  if (sent >= totalRows) dbRecordDelivery(client.name, true, `delivered ${sent}`);
   return sent;
 }
 
@@ -192,15 +195,16 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
           batch: { index: b + 1, total: batches.length, size }, count: items.length, total_count: rows.length, signals: items,
         }),
       });
-      if (!res.ok) { console.warn(`[deliver-signals:${source}] webhook HTTP ${res.status} on batch ${b + 1}/${batches.length} — stopping, ${rows.length - sent} left for retry`); break; }
+      if (!res.ok) { const m = `HTTP ${res.status} on batch ${b + 1}/${batches.length} — ${rows.length - sent} left for retry`; console.warn(`[deliver-signals:${source}] webhook ${m}`); dbRecordDelivery(source, false, m); break; }
       for (const r of batch) markSignalDelivered(Number(r.id));
       sent += items.length;
       if (b < batches.length - 1) await new Promise((r) => setTimeout(r, 400));
     } catch (e) {
-      console.warn(`[deliver-signals:${source}] webhook error on batch ${b + 1}: ${(e as Error).message} — will retry next cycle`);
+      const m = `${(e as Error).message} — will retry next cycle`; console.warn(`[deliver-signals:${source}] webhook error on batch ${b + 1}: ${m}`); dbRecordDelivery(source, false, m);
       break;
     }
   }
+  if (sent >= rows.length) dbRecordDelivery(source, true, `delivered ${sent}`);
   return sent;
 }
 

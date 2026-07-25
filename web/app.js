@@ -661,6 +661,15 @@ async function loadSystem() {
       ["Monitors", fmtNum(h.clients), `${fmtNum(h.accountChecks)} account checks · ${fmtNum(h.atsBoards)} ATS boards`],
       ["Database", fmtBytes(h.dbBytes), `WAL ${fmtBytes(h.walBytes)} · uptime ${fmtDur(h.uptimeSec)}`],
     ];
+      // Webhook delivery health. Failures used to exist only as a console.warn on the server, so a
+      // user whose endpoint had rotated or started 500ing kept seeing "webhook set" and never learned
+      // they had stopped being notified. This card appears only when something is actually failing.
+      const df = h.deliveryFailures || [];
+      if (df.length) {
+        const w = df[0];
+        cards.push(["Webhook delivery", `${df.length} failing`,
+          `${w.target}: ${w.note}${w.failures > 1 ? ` · ${w.failures} in a row` : ""}`]);
+      }
     $("sysHealth").innerHTML = cards.map(([l, v, s]) => `<div class="sys-card"><div class="sys-l">${esc(l)}</div><div class="sys-v">${esc(String(v))}</div><div class="sys-s">${esc(s)}</div></div>`).join("");
   } catch { $("sysHealth").innerHTML = '<div class="sys-card"><div class="sys-s">Couldn\'t load health — restart the app to update it.</div></div>'; }
   loadRuns();

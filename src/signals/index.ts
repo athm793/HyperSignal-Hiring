@@ -16,7 +16,7 @@ import { warnProducer } from "./warn.ts";
 import { launchesProducer } from "./launches.ts";
 import { adActivityProducer } from "./adActivity.ts";
 import { resolveCompanyName } from "./company.ts";
-import type { SignalProducer } from "./types.ts";
+import type { SignalProducer, ProducerResult } from "./types.ts";
 import type { ClientConfig } from "../types.ts";
 
 /** Every available producer, in UI display order. Keys are stored in client configs — never rename. */
@@ -56,25 +56,38 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
     // interactive path pays the MAX. The declared per-producer timeouts add up to ~176s per domain
     // plus a Playwright page, which a 50-domain watchlist cannot fit into an hourly schedule. Each
     // producer already bounds its own network concurrency, which is the invariant checkDomainNow
-    // relies on. Results are applied after the fan-out so the DB writes stay serial and ordered.
-    const results = await Promise.all(keys.map(async (key) => {
-      try { return { key, out: await producerByKey(key)!.check(domain, { company }) }; }
-      catch (e) {
-        console.warn(`[signals] ${key}@${domain} failed: ${(e as Error).message}`); // fail-soft
-        return null;
-      }
-    }));
-    for (const r of results) {
-      if (!r) continue;
-      const { signals, flag } = r.out;
-      if (flag) dbSetDomainFlag(domain, r.key, flag.hit, flag.summary); // current-state flag for filtering
-      for (const s of signals) {
+    // relies on.
+    //
+    // Results are applied AS EACH PRODUCER RESOLVES, not after the whole fan-out. A diff producer
+    // commits its new baseline inside its own check() (dbReplaceDomainState — 11 of them do), while
+    // the caller records the resulting signals separately. Anything that ends the process between
+    // those two writes consumes the diff without emitting its event, and the next scan sees no
+    // difference: the change is gone, not delayed. Applying after `await Promise.all(...)` held that
+    // window open for the whole fan-out — the declared timeouts sum to ~176s — so a fast producer's
+    // baseline sat unrecorded for minutes while the slowest one finished. Now it closes as soon as
+    // that producer returns.
+    //
+    // The writes are still serial and ordered: dbInsertSignal is synchronous, and these callbacks run
+    // one at a time on the single JS thread.
+    //
+    // This SHRINKS the window, it does not remove it — true atomicity needs the baseline write moved
+    // out of the producers and into the same transaction as the insert, which is a change across all
+    // 11 of them. The other half of that exposure, auto-quit firing mid-scan, is fixed in server.ts.
+    const apply = (key: string, out: ProducerResult) => {
+      if (out.flag) dbSetDomainFlag(domain, key, out.flag.hit, out.flag.summary); // current-state flag for filtering
+      for (const s of out.signals) {
         if (dbInsertSignal({
           dedupKey: s.dedupKey, domain, company: s.company ?? null, type: s.type, title: s.title,
           detail: s.detail, url: s.url ?? null, client: client.name, observedAt: s.observedAt ?? null,
         })) fresh++;
       }
-    }
+    };
+    await Promise.all(keys.map(async (key) => {
+      try { apply(key, await producerByKey(key)!.check(domain, { company })); }
+      catch (e) {
+        console.warn(`[signals] ${key}@${domain} failed: ${(e as Error).message}`); // fail-soft
+      }
+    }));
     await new Promise((r) => setImmediate(r)); // don't starve the dashboard between domains
   }
   if (fresh) console.log(`[signals] ${client.name}: ${fresh} new signal(s) across ${domains.length} domain(s)`);
