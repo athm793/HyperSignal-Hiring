@@ -7,6 +7,7 @@
 // A fetch failure NEVER touches stored state — an outage can't fabricate "tech removed" churn.
 import { readFileSync, existsSync } from "node:fs";
 import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import { safeFetch } from "../safeFetch.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const FP_PATH = process.env.WAPP_FP ?? "data/webappanalyzer-fingerprints.json";
@@ -69,8 +70,11 @@ export const techStackProducer: SignalProducer = {
     if (ctx.stop?.()) return { facts: {}, signals: [] };
     let html = "", headers: Record<string, string> = {};
     try {
-      const res = await fetch(`https://${domain}`, {
-        headers: { "User-Agent": UA, Accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(10000),
+      // safeFetch, not fetch: `domain` reaches here from scraped job data, uploaded check lists and
+      // watchlist config, and a site we do not control can 30x us onto localhost or the LAN — whose
+      // response body would then be fingerprinted and shown back in the dashboard as "Detected".
+      const res = await safeFetch(`https://${domain}`, {
+        headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(10000),
       });
       // fetch only rejects on a network error, NOT on a non-2xx. A 403/429/5xx (WAF challenge,
       // rate-limit, transient outage) serves an error/parking body, not the real homepage — detecting

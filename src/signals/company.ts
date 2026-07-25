@@ -3,6 +3,7 @@
 // → the domain stem. Cached in-memory per process (names don't churn mid-run).
 import { db } from "../db.ts";
 import { foldDiacritics } from "../geo.ts";
+import { safeFetch } from "../safeFetch.ts";
 
 const cache = new Map<string, string>();
 
@@ -79,9 +80,11 @@ export async function resolveCompanyName(domain: string): Promise<string> {
   // 2) homepage <title> (one polite fetch, 6s)
   if (!name) {
     try {
-      const res = await fetch(`https://${domain}`, {
+      // safeFetch, not fetch: this <title> becomes the company name shown in the UI, so a redirect
+      // onto an internal host would surface a fragment of that host's page back to the user.
+      const res = await safeFetch(`https://${domain}`, {
         headers: { "User-Agent": "Mozilla/5.0 (compatible; HyperSignal/1.0)" },
-        redirect: "follow", signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(6000),
       });
       const html = (await res.text()).slice(0, 20000);
       const t = /<title[^>]*>([^<]{2,200})<\/title>/i.exec(html)?.[1];

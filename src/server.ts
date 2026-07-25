@@ -29,7 +29,7 @@ import { closeBrowsers } from "./sources/browser.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { safeFetch } from "./safeFetch.ts";
+import { safeFetch, ownerFetch } from "./safeFetch.ts";
 import { resolveCompanyBatch, resolveMissingDomains, autoResolveAfterFetch } from "./domainResolver.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
@@ -85,7 +85,56 @@ export async function gracefulShutdown(reason: string): Promise<void> {
 
 export function startServer(port: number): void {
   const app = express();
-  app.use(express.json({ limit: "50mb" })); // account-check can POST a large company list
+
+  // ---- Local-only guard ------------------------------------------------------------------------
+  // This dashboard has no login: every route is fully trusted, and several destructive ones
+  // (purge-old, shutdown, bulk-delete) take no body and no confirmation. That is only safe while
+  // the sole thing able to reach them is a browser on this machine, so there are two independent
+  // locks: the socket binds to loopback (see listen() at the bottom of this file), and this guard
+  // rejects anything whose Host or Origin says it came from elsewhere. The guard is what still
+  // holds if someone sets HOST=0.0.0.0 to reach the dashboard from their phone.
+  const isLocalHostname = (h: string): boolean => {
+    const s = h.trim().toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+    return s === "localhost" || s === "127.0.0.1" || s === "::1";
+  };
+  // Split host:port without tripping over an IPv6 literal ("[::1]:4000" / "127.0.0.1:4000").
+  const hostOnly = (v: string): string => {
+    const s = v.trim();
+    if (s.startsWith("[")) return s.slice(0, s.indexOf("]") + 1);
+    const i = s.lastIndexOf(":");
+    return i > 0 ? s.slice(0, i) : s;
+  };
+  app.use((req, res, next) => {
+    const host = req.headers.host;
+    if (!host || !isLocalHostname(hostOnly(host))) {
+      res.status(403).json({ error: "This dashboard only accepts requests from this computer." });
+      return;
+    }
+    // A cross-site page can send a no-preflight POST, but it cannot forge Origin.
+    const origin = req.headers.origin;
+    if (origin && origin !== "null") {
+      let ok = false;
+      try { ok = isLocalHostname(new URL(origin).hostname); } catch { ok = false; }
+      if (!ok) { res.status(403).json({ error: "Cross-site requests are not allowed." }); return; }
+    }
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    // No inline scripts anywhere (the few inline onclick= handlers were moved into app.js so this
+    // can stay strict); inline style attributes are still generated, hence unsafe-inline on styles.
+    res.setHeader("Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+      "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+    next();
+  });
+
+  // Only the three routes that receive a pasted list or a CSV need a large body; the other ~60
+  // would happily buffer 50 MB of anything. express.json() no-ops if a body was already parsed.
+  const bigBody = express.json({ limit: "50mb" });
+  app.use("/api/account/searches", bigBody);   // pasted company list
+  app.use("/api/signal-checks", bigBody);      // pasted domain list
+  app.use("/api/technologies/import", bigBody); // technology CSV
+  app.use(express.json({ limit: "1mb" }));
   app.use(express.static(WEB_DIR));
 
   // Resolve a kind ("search"/"watchlist") to its client names — scopes the per-tab "All" view so the
@@ -470,18 +519,27 @@ export function startServer(port: number): void {
   });
 
   // ---- App settings (job retention + webhook batching) ----
+  // The stored Companies House key never leaves the server. The dashboard only needs to know
+  // WHETHER one is set (to label the field and offer "Remove"); handing the secret itself to
+  // every caller of a no-auth GET is a needless way to lose it.
+  const publicSettings = (s: AppSettings) => {
+    const { companiesHouseKey, ...rest } = s;
+    return { ...rest, companiesHouseKeySet: companiesHouseKey.trim().length > 0 };
+  };
   app.get("/api/settings", (_req, res) => {
     const s = dbGetSettings();
-    res.json({ ...s, oldJobCount: dbCountOldJobs(s.retentionDays) });
+    res.json({ ...publicSettings(s), oldJobCount: dbCountOldJobs(s.retentionDays) });
   });
   app.put("/api/settings", (req, res) => {
     const b = req.body ?? {};
-    const mode = ["off", "hide", "delete"].includes(b.retentionMode) ? b.retentionMode : DEFAULT_SETTINGS.retentionMode;
-    const days = Math.max(1, Math.min(3650, Number(b.retentionDays) || DEFAULT_SETTINGS.retentionDays));
-    const batch = Math.max(0, Math.min(10000, Number(b.webhookBatchSize) ?? DEFAULT_SETTINGS.webhookBatchSize));
-    const speed = ["gentle", "normal", "aggressive"].includes(b.fetchSpeed) ? b.fetchSpeed : DEFAULT_SETTINGS.fetchSpeed;
-    // Preserve fields a partial PUT (e.g. the settings drawer) omits, so they aren't reset.
+    // Preserve fields a partial PUT omits, so they aren't reset. These four used to fall back to
+    // DEFAULT_SETTINGS rather than the CURRENT value, which meant a PUT carrying only one field
+    // (e.g. "remove my Companies House key") silently reset retention, batch size and fetch speed.
     const cur = dbGetSettings();
+    const mode = ["off", "hide", "delete"].includes(b.retentionMode) ? b.retentionMode : cur.retentionMode;
+    const days = b.retentionDays === undefined ? cur.retentionDays : Math.max(1, Math.min(3650, Number(b.retentionDays) || cur.retentionDays));
+    const batch = b.webhookBatchSize === undefined ? cur.webhookBatchSize : Math.max(0, Math.min(10000, Number(b.webhookBatchSize) || 0));
+    const speed = ["gentle", "normal", "aggressive"].includes(b.fetchSpeed) ? b.fetchSpeed : cur.fetchSpeed;
     const autoShutdown = typeof b.autoShutdown === "boolean" ? b.autoShutdown : cur.autoShutdown;
     // Reject an obviously-wrong key (autofilled email, stray spaces) instead of storing it and
     // failing later with a confusing 401 on every check row.
@@ -499,7 +557,7 @@ export function startServer(port: number): void {
     const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey, autoResolveDomains, adCountry };
     dbSaveSettings(next);
     setGateProfile(next.fetchSpeed); // apply the speed dial to the live gate immediately
-    res.json({ ok: true, ...next, oldJobCount: dbCountOldJobs(days) });
+    res.json({ ok: true, ...publicSettings(next), oldJobCount: dbCountOldJobs(days) });
   });
 
   // ---- Auto-quit: shut down shortly after the LAST dashboard tab closes (opt-in "autoShutdown") ----
@@ -1185,7 +1243,7 @@ export function startServer(port: number): void {
     if (!/^https?:\/\//.test(url)) return res.status(400).json({ error: "Provide a valid http(s) URL" });
     try {
       const client = req.body?.client ?? "test";
-      const r = await fetch(url, {
+      const r = await ownerFetch(url, {   // same rules as real delivery: own LAN ok, off-host redirects not
         method: "POST",
         signal: AbortSignal.timeout(12000), // don't let the Test button hang on an unresponsive URL
         headers: {
@@ -1228,7 +1286,12 @@ export function startServer(port: number): void {
     setTimeout(() => gracefulShutdown("dashboard request"), 250); // …then tear down cleanly
   });
 
-  const srv = app.listen(port, () => console.log(`[server] dashboard on http://localhost:${port}`));
+  // Bind loopback ONLY. Without a host argument Node binds 0.0.0.0 + ::, which put every
+  // destructive route above on the local network for anything that could reach this machine.
+  // HOST is the deliberate escape hatch (e.g. HOST=0.0.0.0 to open the dashboard on a phone);
+  // the local-only guard at the top of startServer still applies when it is used.
+  const host = process.env.HOST || "127.0.0.1";
+  const srv = app.listen(port, host, () => console.log(`[server] dashboard on http://localhost:${port}`));
   _srv = srv;
   srv.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") console.error(`[server] port ${port} is already in use — another copy of the app is running. Close it (or set PORT) and retry.`);

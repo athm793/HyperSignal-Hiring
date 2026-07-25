@@ -36,6 +36,33 @@ const scopeParam = () => state.client ? "?client=" + encodeURIComponent(state.cl
 
 const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
 
+// esc() stops an attribute break-out but NOT a dangerous scheme — "javascript:…" survives it intact.
+// Every URL rendered as an href comes from a third party (apply_url, scraped hrefs, ATS tenant slugs,
+// the admin job editor), and this dashboard can reach the whole local API, so a clickable
+// javascript: link would be a one-click own-goal. Anything that is not plain http(s) renders inert.
+const safeUrl = (u) => (/^https?:\/\//i.test(String(u ?? "").trim()) ? esc(u) : "");
+
+// ── Clickable rows ───────────────────────────────────────────────────────────────────────────────
+// One place for "this whole row opens the thing". It does two jobs that were previously missing or
+// done badly:
+//  1. Clicks that START inside an inner control (a link, a button, a checkbox) belong to that
+//     control, not the row. This used to be 15 inline attributes
+//     scattered through the templates — which a strict Content-Security-Policy forbids outright.
+//  2. Keyboard users can activate the row. A <tr> is not focusable and has no default activation,
+//     so row details were mouse-only; tabindex + Enter/Space fixes that. No role is set: a row is
+//     still a row, and role="button" would strip it out of the table for a screen reader.
+const INNER_CONTROL = "a,button,input,select,textarea,label,[data-stop]";
+function rowActivate(el, fn) {
+  el.tabIndex = 0;
+  el.onclick = (e) => { if (e.target.closest(INNER_CONTROL)) return; fn(e); };
+  el.onkeydown = (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.target !== el) return;            // a focused inner control handles its own keys
+    e.preventDefault();                     // Space must not scroll the page
+    fn(e);
+  };
+}
+
 // ── Tooltip portal: ONE fixed-position on-design bubble reused for every [data-tip] element ──────
 // Replaces every native title= (OS tooltip) and the old CSS-only ::after bubble. Delegated, so rows
 // re-rendered via innerHTML need no re-wiring. Hover shows after 250ms; keyboard focus is immediate.
@@ -366,7 +393,7 @@ async function loadMatches() {
       </td>
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
       <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
-      <td class="role">${isNew(r.matchedAt, lastSeen) ? '<span class="chip new">NEW</span> ' : ''}<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></td>
+      <td class="role">${isNew(r.matchedAt, lastSeen) ? '<span class="chip new">NEW</span> ' : ''}${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
       ${jdCell(r.description)}
       <td class="col-salary" style="white-space:nowrap">${fmtSalary(r)}</td>
       <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
@@ -744,10 +771,10 @@ async function loadSignals() {
     const safeUrl = s.url && /^https?:\/\//i.test(s.url) ? s.url : "";
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(s.domain)}</a>` : ""}</td>
+      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
       <td><span class="sig-pill sig-cat-${esc(sigCategory(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${safeUrl
-        ? `<a class="sig-src" href="${esc(safeUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" data-tip="Open the source where this signal was found">${esc(s.title)} ${icon("external")}</a>`
+        ? `<a class="sig-src" href="${esc(safeUrl)}" target="_blank" rel="noopener" data-tip="Open the source where this signal was found">${esc(s.title)} ${icon("external")}</a>`
         : esc(s.title)}${Number(s.groupCount) > 1
         ? `<button class="sig-more" data-more="${s.id}" data-tip="The same event was reported by ${Number(s.groupCount)} sources — click to see them all">+${Number(s.groupCount) - 1} more source${Number(s.groupCount) === 2 ? "" : "s"}</button>` : ""
         }</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
@@ -756,7 +783,7 @@ async function loadSignals() {
     </tr>`;
   }).join("");
   // whole row → detail drawer; the dismiss button stops propagation
-  $("sigRows").querySelectorAll(".sig-row").forEach((tr) => tr.onclick = () => openSignalDrawer(sigRowsById[tr.dataset.id]));
+  $("sigRows").querySelectorAll(".sig-row").forEach((tr) => rowActivate(tr, () => openSignalDrawer(sigRowsById[tr.dataset.id])));
   // "+N more sources" → expand a sibling row listing the OTHER reports of the same event.
   $("sigRows").querySelectorAll("[data-more]").forEach((b) => b.onclick = (e) => {
     e.stopPropagation();
@@ -803,7 +830,7 @@ async function renderCurrentSignalsFallback() {
     $("sigRows").innerHTML = "";
     $("sigEmpty").style.display = "block";
     $("sigEmpty").innerHTML = 'No signals yet. Signals come from <b>watchlists</b>: turn signal types on, run a fetch, and the feed fills as things change — or check a company right now.'
-      + '<div class="empty-cta"><button class="btn" type="button" onclick="showView(\'accounts\')">Open Account Monitoring</button><button class="btn" type="button" onclick="sigShowTab(\'checks\')">Run a check</button></div>';
+      + '<div class="empty-cta"><button class="btn" type="button" data-goview="accounts">Open Account Monitoring</button><button class="btn" type="button" data-gosigtab="checks">Run a check</button></div>';
     $("sigMeta").textContent = "0 signals";
     $("sigPageInfo").textContent = ""; $("sigPageNum").textContent = ""; $("sigPrev").disabled = true; $("sigNext").disabled = true;
     return;
@@ -1003,7 +1030,7 @@ async function scLoadList() {
       <button class="ac-row-del" data-del="${esc(s.id)}" data-tip="Delete" aria-label="Delete">&times;</button>
     </div>`;
   }).join("") : '<div class="ac-empty">No signal checks yet. Run your first with “+ New signal check”.</div>';
-  $("scSavedList").querySelectorAll(".ac-row").forEach((r) => r.onclick = (e) => { if (!e.target.closest("[data-del]")) scOpenDetail(r.dataset.id); });
+  $("scSavedList").querySelectorAll(".ac-row").forEach((r) => rowActivate(r, () => scOpenDetail(r.dataset.id)));
   $("scSavedList").querySelectorAll("[data-del]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     if (!await uiConfirm("Delete this signal check and its recorded signals?", { title: "Delete signal check", confirmLabel: "Delete", danger: true })) return;
@@ -1154,7 +1181,7 @@ const PRODUCER_EXPLAIN = {
   ads: "Meta ads. Source: Meta's public Ad Library page (US). Scope: whether the company is running Facebook/Instagram ads right now.",
 };
 // Escape a fact value, then turn any URL in it into a small "open" link (used by grid + drawer).
-const linkifyFact = (v) => esc(String(v)).replace(/(https?:\/\/[^\s<]+)/g, '<a class="sc-link" href="$1" target="_blank" rel="noopener" onclick="event.stopPropagation()">open ↗</a>');
+const linkifyFact = (v) => esc(String(v)).replace(/(https?:\/\/[^\s<]+)/g, '<a class="sc-link" href="$1" target="_blank" rel="noopener">open ↗</a>');
 
 // Results are paginated like every other table (15/page). Page state lives here and resets when a
 // detail opens; a running check streams new rows into the TOTAL while the user's page stays put.
@@ -1187,10 +1214,7 @@ function scRenderGrid(s) {
       <td>${r.signals ? `<span class="sig-pill" style="background:var(--accent)">${r.signals}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
     </tr>`).join("") : `<tr class="none"><td colspan="${keys.length + 2}">${s.status === "running" ? "Results build here as domains complete…" : "No results."}</td></tr>`;
   // Whole row toggles expanded/collapsed (links inside stay clickable).
-  $("scBody").querySelectorAll("tr[data-x]").forEach((tr) => tr.onclick = (e) => {
-    if (e.target.closest("a")) return;
-    tr.classList.toggle("collapsed");
-  });
+  $("scBody").querySelectorAll("tr[data-x]").forEach((tr) => rowActivate(tr, () => tr.classList.toggle("collapsed")));
 }
 $("scPagePrev").onclick = () => { if (scGridPage > 0) { scGridPage--; if (scSnapshot) scRenderGrid(scSnapshot); } };
 $("scPageNext").onclick = () => { scGridPage++; if (scSnapshot) scRenderGrid(scSnapshot); };
@@ -1287,10 +1311,10 @@ async function loadCompanies() {
     const monitors = String(c.monitors || "").split(",").filter(Boolean);
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
     const domCell = domain
-      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
-        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a best guess, verified against the site. Click to confirm or change it." onclick="event.stopPropagation()">auto</button>` : "")
-        + ` <button class="co-sig-check" data-domain="${esc(domain)}" data-tip="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
-      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener">${esc(domain)}</a>`
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a best guess, verified against the site. Click to confirm or change it.">auto</button>` : "")
+        + ` <button class="co-sig-check" data-domain="${esc(domain)}" data-tip="Check this company's sales signals now">Check signals</button>`
+      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks">+ Add domain</button>`;
     return `<tr class="co-row" data-company="${esc(c.company)}" style="--i:${i}">
       <td class="company">${bulkCbHtml("companies", c.company, domain)}${esc(c.company)}</td>
       <td class="co-dom-cell">${domCell}</td>
@@ -1302,11 +1326,11 @@ async function loadCompanies() {
     </tr>`;
   }).join("");
   // whole row → open that company's postings
-  $("coRows").querySelectorAll(".co-row").forEach(tr => tr.onclick = () => {
+  $("coRows").querySelectorAll(".co-row").forEach(tr => rowActivate(tr, () => {
     const co = tr.getAttribute("data-company");
     state.postTab = "postings"; postTabHtml("postings");
     $("q").value = co; resetAndLoad();
-  });
+  }));
   $("coRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
   // click-to-add (empty) / click-to-edit (auto) domain → inline editor in the cell
   $("coRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => {
@@ -1417,10 +1441,10 @@ async function loadHome() {
     const monitors = String(c.monitors || "").split(",").filter(Boolean);
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
     const domCell = domain
-      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
-        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
-        + ` <button class="co-sig-check" data-domain="${esc(domain)}" data-tip="Check this company's sales signals now" onclick="event.stopPropagation()">Check signals</button>`
-      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener">${esc(domain)}</a>`
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change.">auto</button>` : "")
+        + ` <button class="co-sig-check" data-domain="${esc(domain)}" data-tip="Check this company's sales signals now">Check signals</button>`
+      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks">+ Add domain</button>`;
     return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
       <td class="company"><div class="home-co-cell">${bulkCbHtml("home", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
       <td class="home-why">${homeWhyNow(c)}</td>
@@ -1430,7 +1454,7 @@ async function loadHome() {
       <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
     </tr>`;
   }).join("");
-  $("homeRows").querySelectorAll(".home-row").forEach(tr => tr.onclick = () => homeOpenCompany(tr.dataset.company));
+  $("homeRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => homeOpenCompany(tr.dataset.company)));
   $("homeRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
   $("homeRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadHome); });
   $("homeHead").querySelectorAll("[data-sort]").forEach(th => {
@@ -1472,6 +1496,17 @@ $("homeSearch").oninput = () => { clearTimeout(homeSearchT); homeSearchT = setTi
 $("homeResolve").onclick = () => resolveAllDomains($("homeResolve"), loadHome);
 // "+ Add companies" — one front door to the three existing create flows.
 $("homeAddBtn").onclick = (e) => { e.stopPropagation(); const m = $("homeAddMenu"); const open = !m.hidden; m.hidden = open; $("homeAddBtn").setAttribute("aria-expanded", String(!open)); };
+// Empty-state CTA buttons declare their destination as a data- attribute instead of an inline
+// onclick=, so the Content-Security-Policy can forbid inline script outright (script-src 'self').
+// Delegated, so it keeps working for markup re-rendered via innerHTML.
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-goview],[data-gosigtab],[data-proxyclick]");
+  if (!t) return;
+  if (t.dataset.goview) showView(t.dataset.goview);
+  else if (t.dataset.gosigtab) sigShowTab(t.dataset.gosigtab);
+  else if (t.dataset.proxyclick) $(t.dataset.proxyclick)?.click();
+});
+
 document.addEventListener("click", () => { const m = $("homeAddMenu"); if (m && !m.hidden) { m.hidden = true; $("homeAddBtn").setAttribute("aria-expanded", "false"); } });
 $("homeAddMenu").onclick = (e) => e.stopPropagation();
 $("homeAddMenu").querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
@@ -1501,9 +1536,9 @@ async function loadSigCompanies() {
     const isAuto = c.domainSource === "auto";
     const heat = Number(c.score) >= 15 ? "hot" : Number(c.score) >= 6 ? "warm" : "cool";
     const domCell = domain
-      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(domain)}</a>`
-        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change." onclick="event.stopPropagation()">auto</button>` : "")
-      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks" onclick="event.stopPropagation()">+ Add domain</button>`;
+      ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener">${esc(domain)}</a>`
+        + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change.">auto</button>` : "")
+      : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks">+ Add domain</button>`;
     return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
       <td class="company"><div class="home-co-cell">${bulkCbHtml("sigco", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
       <td class="home-why">${homeWhyNow(c)}</td>
@@ -1512,7 +1547,7 @@ async function loadSigCompanies() {
       <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
     </tr>`;
   }).join("");
-  $("sigcoRows").querySelectorAll(".home-row").forEach(tr => tr.onclick = () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company); });
+  $("sigcoRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company); }));
   $("sigcoRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadSigCompanies); });
   $("sigcoHead").querySelectorAll("[data-sort]").forEach(th => {
     th.classList.toggle("sorted", th.dataset.sort === sigcoState.sort);
@@ -1548,7 +1583,7 @@ const bulkRowsEl = () => bulkSC.surf ? $(BULK_ROWS[bulkSC.surf]) : null;
 function bulkCbHtml(surf, company, domain) {
   if (bulkSC.surf !== surf) return "";
   if (!domain) return `<span class="bulk-cb bulk-cb-off" data-tip="Add this company's website first — signals need a domain to check">–</span>`;
-  return `<label class="bulk-cb" onclick="event.stopPropagation()"><input type="checkbox" class="bulk-row-cb" data-domain="${esc(domain)}" data-company="${esc(company)}" ${bulkSC.sel.has(domain) ? "checked" : ""}/></label>`;
+  return `<label class="bulk-cb"><input type="checkbox" class="bulk-row-cb" data-domain="${esc(domain)}" data-company="${esc(company)}" ${bulkSC.sel.has(domain) ? "checked" : ""}/></label>`;
 }
 // Wire every checkbox in a freshly-rendered rows container + refresh the floating bar.
 function bulkWire(surf, rowsEl) {
@@ -1736,12 +1771,9 @@ function fmtSalary(r) {
 // Whole-row click opens the detail drawer; inner links/buttons opt out via stopPropagation.
 function wireJobRows(root, onOpen) {
   if (!root) return;
-  root.querySelectorAll(".job-row").forEach((tr) => {
-    tr.onclick = (e) => {
-      if (e.target.closest("a, button, input, .jd-toggle")) return; // inner controls act on their own
-      const id = tr.getAttribute("data-jobid"); if (id) onOpen(id);
-    };
-  });
+  root.querySelectorAll(".job-row").forEach((tr) => rowActivate(tr, () => {
+    const id = tr.getAttribute("data-jobid"); if (id) onOpen(id);
+  }));
 }
 
 // ---- Job detail drawer: full description + rich facts + links (from a matched-row click) ----
@@ -1774,7 +1806,7 @@ function openJobDrawer(r) {
     <div class="jd-sec">Description</div>
     <div class="jd-desc">${r.description ? esc(r.description) : '<span style="color:var(--faint)">No description captured for this posting.</span>'}</div>
     <div class="jd-links">
-      <a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener">Open posting ↗</a>
+      ${safeUrl(r.url) ? `<a class="btn primary" href="${safeUrl(r.url)}" target="_blank" rel="noopener">Open posting ↗</a>` : ""}
       <button class="btn ghost" id="jdStar">${Number(r.starred) ? icon('starFill') + " Starred" : icon('star') + " Star"}</button>
       <button class="btn ghost" id="jdHide">Not interested</button>
     </div>
@@ -3051,7 +3083,11 @@ async function openSettings() {
   paintSpeed(s.fetchSpeed);
   $("setNotify").checked = localStorage.getItem(NOTIFY_KEY) === "1"; paintNotifyGuide();
   $("setAutoQuit").checked = !!s.autoShutdown; paintAutoQuitGuide();
-  $("setChKey").value = s.companiesHouseKey || "";
+  // The server no longer sends the key back, only whether one is stored. The field therefore starts
+  // empty and means "replace it with what I type"; leaving it blank keeps whatever is saved.
+  $("setChKey").value = "";
+  $("setChKey").placeholder = s.companiesHouseKeySet ? "key saved — type a new one to replace it" : "empty = UK filings signal off";
+  $("setChKeyClear").hidden = !s.companiesHouseKeySet;
   $("setAutoResolve").checked = s.autoResolveDomains !== false;
   await adRegions();
   $("setAdCountry").innerHTML = adRegionOptions(s.adCountry || "ALL");
@@ -3088,7 +3124,11 @@ $("settingsBtn").onclick = openSettings;
 $("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
 $("settingsSave").onclick = async () => {
   setMsg("Saving…", false);
-  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, companiesHouseKey: $("setChKey").value.trim(), autoResolveDomains: $("setAutoResolve").checked, adCountry: $("setAdCountry").value };
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, autoResolveDomains: $("setAutoResolve").checked, adCountry: $("setAdCountry").value };
+  // Only send the key when the user actually typed one — the server keeps the stored value for an
+  // omitted field, so a blank box must not be read as "clear it" (that's what Remove key is for).
+  const chTyped = $("setChKey").value.trim();
+  if (chTyped) body.companiesHouseKey = chTyped;
   const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json();
   if (!res.ok) { // e.g. a rejected API key — show the reason on the field too, not just the footer
@@ -3106,18 +3146,33 @@ function paintAutoQuitGuide() {
     ? "Closing the last window quits the app a few seconds later. A reload or a second open tab won't quit it."
     : "The app keeps running in the background (still collecting signals) after you close the window. Use <b>Stop Signal Engine</b> to quit it.";
 }
-// "Test key" — saves the typed key first (so you test what's in the box), then probes Companies House
-// once and reports a precise diagnosis inline.
+// "Test key" — if you typed one, it is saved first so you test what's in the box; if the box is
+// blank it tests the already-saved key. Sending an empty string would CLEAR the saved key, and the
+// box is now always blank on open, so an untyped test must omit the field entirely.
 $("setChKeyTest").onclick = async () => {
   const btn = $("setChKeyTest"), g = $("chKeyGuide");
   btn.disabled = true; btn.textContent = "Testing…";
   try {
-    const res = await fetch("/api/companies-house/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: $("setChKey").value.trim() }) });
+    const typed = $("setChKey").value.trim();
+    const res = await fetch("/api/companies-house/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(typed ? { key: typed } : {}) });
     const d = await res.json();
     g.innerHTML = d.ok ? `<span style="color:var(--good)">✓ ${esc(d.message)}</span>` : `<span style="color:var(--danger)">${esc(d.message)}</span>`;
     toast(d.ok ? "Companies House key works" : "Key test failed — see the note under the field", !d.ok);
+    if (d.ok && typed) { $("setChKey").value = ""; $("setChKey").placeholder = "key saved — type a new one to replace it"; $("setChKeyClear").hidden = false; }
   } catch { toast("Couldn't run the test", true); }
   finally { btn.disabled = false; btn.textContent = "Test key"; }
+};
+// The only way to clear a saved key, now that a blank box means "keep it".
+$("setChKeyClear").onclick = async () => {
+  if (!await uiConfirm("Remove the Companies House key? The UK share-allotment signal will stop running.", { title: "Remove key", confirmLabel: "Remove", danger: true })) return;
+  try {
+    const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ companiesHouseKey: "" }) });
+    if (!res.ok) throw new Error();
+    $("setChKey").value = ""; $("setChKey").placeholder = "empty = UK filings signal off";
+    $("setChKeyClear").hidden = true;
+    $("chKeyGuide").textContent = "Key removed. The UK share-allotment signal is off until you add one.";
+    toast("Companies House key removed");
+  } catch { toast("Couldn't remove the key", true); }
 };
 $("setAutoQuit").onchange = async () => {
   paintAutoQuitGuide();
@@ -3345,7 +3400,7 @@ function acHitRow(h) {
     <td>${role}</td>
     <td>${esc(h.location || "—")}</td>
     <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
-    <td>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">view ${icon('external')}</a>` : "—"}</td></tr>`;
+    <td>${safeUrl(h.url) ? `<a href="${safeUrl(h.url)}" target="_blank" rel="noopener">view ${icon('external')}</a>` : "—"}</td></tr>`;
 }
 function acRenderResults() {
   const body = $("acResultsBody");
@@ -3553,7 +3608,7 @@ function admRowHtml(r, i) {
   return `<tr style="--i:${i}">
     <td><input type="checkbox" class="adm-cb" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
     <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
-    <td class="role">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
+    <td class="role">${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
     ${jdCell(r.description)}
     <td style="white-space:nowrap">${fmtSalary(r)}</td>
     <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>

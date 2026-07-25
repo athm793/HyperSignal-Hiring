@@ -2,6 +2,13 @@ node_modules/
 dist/
 data/
 .env
+
+# Watchlists are the user's own commercial targeting data (which companies they are going after).
+# Ignore the directory so a routine `git add -A` can never sweep a real one in; the starter example
+# stays tracked so a fresh clone still has something to copy.
+clients/*
+!clients/_example.yaml
+
 *.log
 start-test.mjs
 data/theirstack-technologies.csv

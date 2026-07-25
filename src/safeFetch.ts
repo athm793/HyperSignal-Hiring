@@ -46,6 +46,29 @@ export async function assertPublicUrl(raw: string): Promise<void> {
   for (const a of addrs) if (ipIsPrivate(a.address)) throw new Error("host resolves to private ip");
 }
 
+/** fetch() for a URL the machine's owner typed themselves — webhook sinks. Deliberately does NOT
+ *  apply the private-IP rule to the host they entered: a local n8n, Home Assistant or LAN endpoint
+ *  is a perfectly normal webhook target for a desktop tool, and refusing it would break real setups
+ *  to fix a threat the owner already controls. What IS enforced: http(s) only, and a redirect may
+ *  not leave the host they typed — so a public endpoint cannot bounce the request onto the LAN. */
+export async function ownerFetch(raw: string, opts: RequestInit & { maxRedirects?: number } = {}): Promise<Response> {
+  const { maxRedirects = 3, ...init } = opts;
+  let start: URL;
+  try { start = new URL(raw); } catch { throw new Error("invalid url"); }
+  if (start.protocol !== "http:" && start.protocol !== "https:") throw new Error(`blocked protocol ${start.protocol}`);
+  let url = raw;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const resp = await fetch(url, { ...init, redirect: "manual" });
+    const loc = resp.status >= 300 && resp.status < 400 ? resp.headers.get("location") : null;
+    if (!loc) return resp;
+    const next = new URL(loc, url);
+    if (next.protocol !== "http:" && next.protocol !== "https:") throw new Error("blocked redirect protocol");
+    if (next.host !== start.host) throw new Error(`webhook redirected off-host (${start.host} → ${next.host})`);
+    url = next.toString();
+  }
+  throw new Error("too many redirects");
+}
+
 /** fetch() that (a) validates the target host is public and (b) follows redirects manually, re-running
  *  the same check on every hop. Rejects (throws) for a blocked host/protocol/redirect. */
 export async function safeFetch(raw: string, opts: RequestInit & { maxRedirects?: number } = {}): Promise<Response> {

@@ -124,7 +124,7 @@
         </tr></thead>
         <tbody id="homeRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
       </table>
-      <div class="empty" id="homeEmpty" style="display:none">No companies tracked yet.<div class="empty-cta"><button class="btn primary" type="button" onclick="document.getElementById('homeAddBtn').click()">+ Add companies</button></div></div>
+      <div class="empty" id="homeEmpty" style="display:none">No companies tracked yet.<div class="empty-cta"><button class="btn primary" type="button" data-proxyclick="homeAddBtn">+ Add companies</button></div></div>
     </div>
     <div class="pager">
       <span class="info" id="homePageInfo"></span>
@@ -546,7 +546,7 @@
         </tr></thead>
         <tbody id="runsRows"><tr><td colspan="8" class="skel">Loading…</td></tr></tbody>
       </table>
-      <div class="empty" id="runsEmpty" style="display:none">No fetches yet.<div class="empty-cta"><button class="btn" type="button" onclick="showView('clients')">Open Client Monitoring</button><button class="btn" type="button" onclick="showView('accounts')">Open Account Monitoring</button></div></div>
+      <div class="empty" id="runsEmpty" style="display:none">No fetches yet.<div class="empty-cta"><button class="btn" type="button" data-goview="clients">Open Client Monitoring</button><button class="btn" type="button" data-goview="accounts">Open Account Monitoring</button></div></div>
     </div>
     <div class="pager">
       <span class="info" id="runsPageInfo"></span>
@@ -610,7 +610,7 @@
         </table>
         <div class="empty" id="sigEmpty" style="display:none">
           No signals yet. Turn signal types on for a watchlist, then fetch — or run a one-off check.
-          <div class="empty-cta"><button class="btn" type="button" onclick="showView('accounts')">Open Account Monitoring</button><button class="btn" type="button" onclick="sigShowTab('checks')">Run a check</button></div>
+          <div class="empty-cta"><button class="btn" type="button" data-goview="accounts">Open Account Monitoring</button><button class="btn" type="button" data-gosigtab="checks">Run a check</button></div>
         </div>
       </div>
       <div class="pager">
@@ -716,7 +716,7 @@
           </tr></thead>
           <tbody id="sigcoRows"><tr><td colspan="5" class="skel">Loading…</td></tr></tbody>
         </table>
-        <div class="empty" id="sigcoEmpty" style="display:none">No companies tracked yet.<div class="empty-cta"><button class="btn primary" type="button" onclick="showView('home')">Go to Home to add companies</button></div></div>
+        <div class="empty" id="sigcoEmpty" style="display:none">No companies tracked yet.<div class="empty-cta"><button class="btn primary" type="button" data-goview="home">Go to Home to add companies</button></div></div>
       </div>
       <div class="pager">
         <span class="info" id="sigcoPageInfo"></span>
@@ -845,6 +845,7 @@
         <input type="text" id="setChKey" name="ch-api-key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore
                placeholder="empty = UK filings signal off" style="max-width:300px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px" />
         <button class="btn" id="setChKeyTest" type="button">Test key</button>
+        <button class="btn" id="setChKeyClear" type="button" hidden>Remove key</button>
       </div>
       <div class="guide" id="chKeyGuide">Free from <b>developer.company-information.service.gov.uk</b> — create a <b>Live</b> (not Sandbox) <b>REST</b> application, ~2 minutes. Only needed for the UK share-allotment signal.</div>
     </div>

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, dirname } from "node:path";
 import yaml from "js-yaml";
 import { z } from "zod";
 import type { ClientConfig } from "./types.ts";
@@ -162,22 +162,36 @@ export function getClientRaw(name: string): ClientConfig | null {
   return json ? (migrateIfLegacy(JSON.parse(json)) as ClientConfig) : null;
 }
 
+/** The only shape a client name may take on disk — mirrors the zod rule on ClientSchema.name.
+ *  EVERY filesystem path in this file is built through here, because the rename and delete routes
+ *  take the name straight out of the URL and Express URL-decodes route params, so a request for
+ *  "..%2F..%2Fnotes" arrives as the string "../../notes". The regex alone is sufficient (it admits
+ *  no "/" or "."), and the dirname check is a second lock in case the regex is ever loosened. */
+const CLIENT_NAME_RE = /^[a-z0-9][a-z0-9 _-]*$/i;
+function clientFile(name: string): string {
+  const n = name.trim();
+  if (!CLIENT_NAME_RE.test(n)) throw new Error(`Invalid client name: ${name}`);
+  const f = resolve(CLIENTS_DIR, `${n}.yaml`);
+  if (dirname(f) !== resolve(CLIENTS_DIR)) throw new Error(`Invalid client name: ${name}`);
+  return f;
+}
+
 /** Validate + persist a client to the DB and write a YAML backup. Returns the stored config. */
 export function saveClient(raw: unknown): ClientConfig {
   const valid = validateClient(raw);
   dbUpsertClientConfig(valid.name, JSON.stringify(valid));
-  try { writeFileSync(join(CLIENTS_DIR, `${valid.name}.yaml`), yaml.dump(valid, { lineWidth: 100 })); } catch { /* backup best-effort */ }
+  try { writeFileSync(clientFile(valid.name), yaml.dump(valid, { lineWidth: 100 })); } catch { /* backup best-effort */ }
   return valid;
 }
 
 /** Rename a client, validating the new config and keeping its match history. */
 export function renameClient(oldName: string, raw: unknown): ClientConfig {
+  const oldFile = clientFile(oldName);   // reject a traversing oldName before touching the DB
   const valid = validateClient(raw);
   if (valid.name !== oldName && dbClientExists(valid.name)) throw new Error(`A client named "${valid.name}" already exists`);
   dbRenameClient(oldName, valid.name, JSON.stringify(valid));
   try {
-    writeFileSync(join(CLIENTS_DIR, `${valid.name}.yaml`), yaml.dump(valid, { lineWidth: 100 }));
-    const oldFile = join(CLIENTS_DIR, `${oldName}.yaml`);
+    writeFileSync(clientFile(valid.name), yaml.dump(valid, { lineWidth: 100 }));
     if (oldName !== valid.name && existsSync(oldFile)) rmSync(oldFile);
   } catch { /* best-effort */ }
   return valid;
@@ -185,6 +199,7 @@ export function renameClient(oldName: string, raw: unknown): ClientConfig {
 
 /** Delete a client (DB rows + YAML file). */
 export function deleteClient(name: string): void {
+  const f = clientFile(name);            // reject a traversing name before deleting anything
   dbDeleteClient(name);
-  try { const f = join(CLIENTS_DIR, `${name}.yaml`); if (existsSync(f)) rmSync(f); } catch { /* best-effort */ }
+  try { if (existsSync(f)) rmSync(f); } catch { /* best-effort */ }
 }

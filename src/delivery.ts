@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getUndelivered, markMatchDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
+import { ownerFetch } from "./safeFetch.ts";
 
 /** True when a client should be delivered the moment new matches land (default). */
 export function isRealtime(client: ClientConfig): boolean {
@@ -87,7 +88,7 @@ export async function deliver(client: ClientConfig): Promise<number> {
     const batch = batches[b]!;
     const signals = batch.map(toSignal);
     try {
-      const res = await fetch(webhook, {
+      const res = await ownerFetch(webhook, {
         method: "POST",
         signal: AbortSignal.timeout(20000), // bound each POST so a hung/slow receiver can't stall the delivery loop
         headers: {
@@ -160,7 +161,7 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
       };
     });
     try {
-      const res = await fetch(webhook, {
+      const res = await ownerFetch(webhook, {
         method: "POST", signal: AbortSignal.timeout(20000),
         headers: {
           "Content-Type": "application/json", "User-Agent": "HyperSignal-Hiring/1.0",
