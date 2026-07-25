@@ -14,18 +14,19 @@ import { dbGetAtsBoards, dbSaveAtsProbe } from "../db.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 // Vendors are probed in two waves (see discoverAtsBoards): the three US-centric ones first, and the
-// European pair only when those find nothing — so an existing US-only watchlist pays no extra requests.
+// four with heavy non-US usage only when those find nothing — so an existing US-only watchlist pays
+// no extra requests for the wider coverage.
 //
-// Deliberately NOT added, with reasons (re-probe before revisiting):
-//   • Workable  — apply.workable.com answers 200 for a valid account but returned `jobs: []` / `{total:0}`
-//                 on all 8 real boards probed (both the v1 widget and the v3 jobs endpoint), so the job
-//                 object's shape is unconfirmed and any parser would be written blind.
-//   • Recruitee — the documented `https://<slug>.recruitee.com/api/offers/` path returned 404 on all 13
-//                 slugs probed; the public path appears to have changed.
-//   • Teamtailor / Keka / Darwinbox / Workday — all require an API key or per-tenant auth.
-export type AtsVendor = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "personio";
+// Every endpoint below was probed against a live board with real jobs before its parser was written.
+// A trap worth remembering: an empty board and a wrong slug look identical (Workable answers 200 with
+// `jobs: []` for both), so "the endpoint returned nothing" proves nothing — find a tenant that is
+// actually hiring before concluding an API is dead.
+//
+// Still NOT included: Teamtailor, Keka, Darwinbox and Workday all require an API key or per-tenant
+// auth, so there is no keyless board to read.
+export type AtsVendor = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "personio" | "workable" | "recruitee";
 const US_WAVE: AtsVendor[] = ["greenhouse", "lever", "ashby"];
-const EU_WAVE: AtsVendor[] = ["smartrecruiters", "personio"];
+const EU_WAVE: AtsVendor[] = ["smartrecruiters", "personio", "workable", "recruitee"];
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0; +local hiring-signal tool)";
 const TIMEOUT_MS = Math.max(3000, Number(process.env.ATS_TIMEOUT_MS ?? 15000));
 
@@ -203,9 +204,77 @@ export async function fetchPersonio(slug: string, domain: string | null): Promis
   return out;
 }
 
+/** Workable: apply.workable.com/api/v1/widget/accounts/<slug>?details=true — the same JSON the public
+ *  board renders from. Keyless, one request, and it carries the FULL HTML description plus a
+ *  structured locations[] with ISO country codes. Heavy usage across Europe and the Middle East. */
+export async function fetchWorkable(slug: string, domain: string | null): Promise<RawJob[]> {
+  const data = await getJson(`https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(slug)}?details=true`);
+  const company = typeof data?.name === "string" ? data.name : null;
+  const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+  return jobs.map((j: any): RawJob | null => {
+    const url = String(j.url ?? j.shortlink ?? j.application_url ?? "");
+    if (!url || !j.title || !j.shortcode) return null;
+    const loc0 = Array.isArray(j.locations) ? j.locations[0] : null;
+    // City/state/country are separate fields and often blank — join what exists so the geo layer
+    // sees a real location string rather than ", , Portugal".
+    const location = [j.city || loc0?.city, j.state || loc0?.region, j.country || loc0?.country]
+      .map((s: unknown) => (typeof s === "string" ? s.trim() : "")).filter(Boolean).join(", ") || null;
+    const raw: Record<string, unknown> = {
+      ats: "workable", department: j.department ?? null, industry: j.industry ?? null,
+      job_category: j.function ?? null, commitment: j.employment_type ?? null,
+      seniority: j.experience ?? null, degrees: j.education ?? null, hc_url: null,
+    };
+    const description = htmlToText(j.description);
+    if (description) raw.description = description;
+    return makeJob({
+      source: `ats:workable:${slug}`, externalId: `wk:${j.shortcode}`, title: String(j.title),
+      company, location, url,
+      postedAt: j.published_on ?? j.created_at ?? null,
+      remote: j.telecommuting === true ? true : undefined,
+      domain: domain ?? undefined, raw,
+    });
+  }).filter((j: RawJob | null): j is RawJob => !!j);
+}
+
+/** Recruitee: <slug>.recruitee.com/api/offers — the documented unauthenticated careers-site API.
+ *  Strong in the Benelux/DACH/Nordics. Returns description AND requirements as separate HTML, plus
+ *  a real currency on the salary band (which is exactly why we stopped defaulting currency to USD). */
+export async function fetchRecruitee(slug: string, domain: string | null): Promise<RawJob[]> {
+  const data = await getJson(`https://${encodeURIComponent(slug)}.recruitee.com/api/offers`);
+  const offers = Array.isArray(data?.offers) ? data.offers : [];
+  return offers.map((o: any): RawJob | null => {
+    const url = String(o.careers_url ?? o.careers_apply_url ?? "");
+    if (!url || !o.title || o.id == null) return null;
+    if (o.status && o.status !== "published") return null; // the feed is published-only, but don't assume
+    const location = [o.city, o.state_name, o.country].map((s: unknown) => (typeof s === "string" ? s.trim() : ""))
+      .filter(Boolean).join(", ") || null;
+    const raw: Record<string, unknown> = {
+      ats: "recruitee", department: o.department ?? null, job_category: o.category_code ?? null,
+      commitment: o.employment_type_code ?? null, seniority: o.experience_code ?? null,
+      degrees: o.education_code ?? null, workplaceType: o.remote ? "Remote" : o.hybrid ? "Hybrid" : o.on_site ? "Onsite" : null,
+      hc_url: null,
+    };
+    const description = [htmlToText(o.description), htmlToText(o.requirements)].filter(Boolean).join("\n\n");
+    if (description) raw.description = description;
+    // Only a real currency is recorded — Recruitee often has the band empty with just a currency set.
+    const lo = num(o.salary?.min), hi = num(o.salary?.max);
+    if (lo) raw.comp_min = lo; if (hi) raw.comp_max = hi;
+    if ((lo || hi) && typeof o.salary?.currency === "string" && o.salary.currency.trim()) raw.currency = o.salary.currency.trim();
+    return makeJob({
+      source: `ats:recruitee:${slug}`, externalId: `rc:${o.id}`, title: String(o.title),
+      company: o.company_name ?? null, location, url,
+      // "2026-06-11 12:23:24 UTC" is not ISO — normalise so postedAt parses everywhere.
+      postedAt: typeof o.published_at === "string" ? o.published_at.replace(" UTC", "Z").replace(" ", "T") : null,
+      remote: o.remote === true ? true : undefined,
+      domain: domain ?? undefined, raw,
+    });
+  }).filter((j: RawJob | null): j is RawJob => !!j);
+}
+
 const FETCHERS: Record<AtsVendor, (slug: string, domain: string | null) => Promise<RawJob[]>> = {
   greenhouse: fetchGreenhouse, lever: fetchLever, ashby: fetchAshby,
   smartrecruiters: fetchSmartRecruiters, personio: fetchPersonio,
+  workable: fetchWorkable, recruitee: fetchRecruitee,
 };
 
 // ───────────────────────── discovery ─────────────────────────

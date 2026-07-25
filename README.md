@@ -19,7 +19,7 @@ floods a webhook; every emission is idempotent by dedup key.
 |---|---|---|
 | Hiring velocity | your own jobs DB (no fetching) | first hire in a function, posting spike, new location, chronic repost |
 | DNS / email tools | plain DNS (MX + SPF + DMARC) | provider switch, sending tool added/removed (Klaviyo, Outreach, HubSpot…) |
-| ATS in use | existing Greenhouse/Lever/Ashby/SmartRecruiters/Personio probes | ATS switched |
+| ATS in use | existing Greenhouse/Lever/Ashby/SmartRecruiters/Personio/Workable/Recruitee probes | ATS switched |
 | Website tech stack | homepage + webappanalyzer fingerprints | tech added / removed |
 | New subdomains | certificate transparency (crt.sh → Cert Spotter fallback) | new product surfaces |
 | SEC filings | official EDGAR full-text search API | Form D raise, 8-K, S-1 (IPO prep) |
@@ -67,7 +67,7 @@ A large batch of capability + quality-of-life work landed after v1, all still **
   automatically on push-back.
 - **Direct ATS sources + auto-discovery.** Alongside hiring.cafe, a watched domain is probed
   against **Greenhouse, Lever, and Ashby** public job-board JSON — and, only when none of those hit,
-  **SmartRecruiters and Personio** for European coverage (free, unauthenticated, full
+  **SmartRecruiters, Personio, Workable, and Recruitee** for non-US coverage (free, unauthenticated, full
   descriptions). Discovered boards are cached; the shared `dedup_key` collapses the same posting
   found via hiring.cafe **and** an ATS onto one row, enriching it with the fuller JD.
 - **Free remote boards.** An opt-in per-search toggle adds **RemoteOK** and **WeWorkRemotely**.
