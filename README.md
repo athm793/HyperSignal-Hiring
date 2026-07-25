@@ -19,15 +19,34 @@ floods a webhook; every emission is idempotent by dedup key.
 |---|---|---|
 | Hiring velocity | your own jobs DB (no fetching) | first hire in a function, posting spike, new location, chronic repost |
 | DNS / email tools | plain DNS (MX + SPF + DMARC) | provider switch, sending tool added/removed (Klaviyo, Outreach, HubSpot…) |
-| ATS in use | existing Greenhouse/Lever/Ashby probes | ATS switched |
+| ATS in use | existing Greenhouse/Lever/Ashby/SmartRecruiters/Personio probes | ATS switched |
 | Website tech stack | homepage + webappanalyzer fingerprints | tech added / removed |
 | New subdomains | certificate transparency (crt.sh → Cert Spotter fallback) | new product surfaces |
 | SEC filings | official EDGAR full-text search API | Form D raise, 8-K, S-1 (IPO prep) |
 | Mobile apps | official iTunes Search API + public Play probe | app published, app gone stale |
-| Company news | Google News RSS, keyword-classified | leadership, funding, layoffs, expansion, partnership, launch |
+| Company news | Google News RSS (4 English editions + up to 3 local-language ones), keyword-classified in ~15 languages | leadership, funding, layoffs, expansion, partnership, launch |
 | WARN notices | state layoff filings (NY today, pluggable) | warn-layoff |
 | Product Hunt | tokenless public feed | ph-launch |
-| Meta ad activity | the public Ad Library page (fingerprinted browser, no account) | ads started / stopped |
+| Meta ad activity | the public Ad Library page, worldwide by default (fingerprinted browser, no account) | ads started / stopped |
+
+### Worldwide, and honest about what it doesn't know
+
+Every signal type carries a **category** (`src/signals/taxonomy.ts`) so the regional names for one
+event sit together: a US Form D, a UK share-allotment filing and a press report are all `funding`.
+The feed **collapses** repeat reports of the same event on the same company into one row, keeping
+the hardest evidence as the headline (official filing > our own observation > press) and listing
+the rest under "+N more sources". The exact `signal_type` never changed, so webhooks and dedup
+history are untouched; payloads gained `signal_category` and `evidence_rank`.
+
+Country is derived only when it's certain (`src/geo.ts`) — "Berlin, DE" is Germany, "Wilmington, DE"
+is Delaware, and anything unclear is **null, never "US"**. Producers follow the same rule: a
+country-scoped ad search that finds nothing reports *undetermined*, not "no ads"; an app missing
+from a storefront the company may not even use is *unknown*, not *absent*; a salary with no stated
+currency is shown as a bare number rather than invented dollars.
+
+Two producers are US registries by nature and stay US-only: **SEC EDGAR** and **WARN** layoff
+notices. Their non-US equivalents are Companies House (UK, opt-in with a free key) and the news /
+GDELT producers.
 
 The **Signals** view has a filterable **Feed** (per-monitor, per-type, searchable, dismissible)
 and **Checks** (saved multi-signal runs with a live domain × signal grid + CSV export). Watchlists
@@ -47,7 +66,8 @@ A large batch of capability + quality-of-life work landed after v1, all still **
   (Gentle / Normal / Aggressive, in Settings) scales concurrency — always still backing off
   automatically on push-back.
 - **Direct ATS sources + auto-discovery.** Alongside hiring.cafe, a watched domain is probed
-  against **Greenhouse, Lever, and Ashby** public job-board JSON (free, unauthenticated, full
+  against **Greenhouse, Lever, and Ashby** public job-board JSON — and, only when none of those hit,
+  **SmartRecruiters and Personio** for European coverage (free, unauthenticated, full
   descriptions). Discovered boards are cached; the shared `dedup_key` collapses the same posting
   found via hiring.cafe **and** an ATS onto one row, enriching it with the fuller JD.
 - **Free remote boards.** An opt-in per-search toggle adds **RemoteOK** and **WeWorkRemotely**.
