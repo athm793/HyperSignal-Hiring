@@ -115,7 +115,7 @@
     </div>
     <div class="tbl-scroll" id="homeScroll">
       <table>
-        <th scope="col"ead><tr id="homeHead">
+        <thead><tr id="homeHead">
           <th scope="col" data-sort="company">Company</th>
           <th scope="col">Why now</th>
           <th scope="col" data-sort="score" style="width:84px">Hot score</th>
@@ -237,7 +237,7 @@
       </div>
       <div class="tbl-scroll" id="tblScroll">
         <table>
-          <th scope="col"ead><tr>
+          <thead><tr>
             <th scope="col" class="col-triage"></th><th scope="col" class="col-client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-msort="salary">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col">Why</th>
           </tr></thead>
           <tbody id="rows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
@@ -246,7 +246,7 @@
       </div>
       <div class="tbl-scroll" id="coScroll" style="display:none">
         <table>
-          <th scope="col"ead><tr id="coHead">
+          <thead><tr id="coHead">
             <th scope="col" data-sort="company">Company</th><th scope="col">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score">Hot score</th><th scope="col">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
           </tr></thead>
           <tbody id="coRows"><tr><td colspan="7" class="skel">Loading…</td></tr></tbody>
@@ -417,7 +417,7 @@
         <button class="pill adv-btn" id="acAdvBtn" data-scope="checking" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="acAdvBadge" hidden>0</span></button>
       </div>
       <div class="ac-results" id="acResults">
-        <table class="ac"><th scope="col"ead><tr><th scope="col">Your account</th><th scope="col">Matched company</th><th scope="col">Role</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
+        <table class="ac"><thead><tr><th scope="col">Your account</th><th scope="col">Matched company</th><th scope="col">Role</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
       </div>
     </div>
 
@@ -505,7 +505,7 @@
         <div class="panel-head"><h2>Job records</h2><span class="meta" id="admMeta"></span></div>
         <div class="tbl-scroll" id="admScroll">
           <table>
-            <th scope="col"ead><tr>
+            <thead><tr>
               <th scope="col" style="width:26px"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-asort="salary">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
             </tr></thead>
             <tbody id="admRows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
@@ -542,7 +542,7 @@
     <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
     <div class="tbl-scroll">
       <table>
-        <th scope="col"ead><tr>
+        <thead><tr>
           <th scope="col" data-rsort="started_at">When</th><th scope="col" data-rsort="client">Source</th><th scope="col">Type</th><th scope="col" data-rsort="fetched">Fetched</th><th scope="col" data-rsort="fresh">New</th><th scope="col" data-rsort="matched">Matched</th><th scope="col">Took</th><th scope="col">Result</th>
         </tr></thead>
         <tbody id="runsRows"><tr><td colspan="8" class="skel">Loading…</td></tr></tbody>
@@ -604,7 +604,7 @@
       <div class="sig-fallback-note" id="sigFallbackNote" style="display:none"></div>
       <div class="tbl-scroll">
         <table>
-          <th scope="col"ead id="sigHead"><tr>
+          <thead id="sigHead"><tr>
             <th scope="col" style="width:90px" data-sigsort="when">When</th><th scope="col" data-sigsort="company">Company</th><th scope="col" style="width:150px" data-sigsort="signal">Signal</th><th scope="col" data-sigsort="what">What happened</th><th scope="col" style="width:60px" data-sigsort="monitor">Monitor</th><th scope="col" style="width:56px"></th>
           </tr></thead>
           <tbody id="sigRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
@@ -686,7 +686,7 @@
         </div>
         <div class="sec">Results <span class="hint" id="scSummary"></span></div>
         <div class="ac-results" id="scResults">
-          <table class="ac"><th scope="col"ead id="scHead"></thead><tbody id="scBody"></tbody></table>
+          <table class="ac"><thead id="scHead"></thead><tbody id="scBody"></tbody></table>
         </div>
         <div class="pager">
           <span class="info" id="scPageInfo"></span>
@@ -708,7 +708,7 @@
       </div>
       <div class="tbl-scroll">
         <table>
-          <th scope="col"ead><tr id="sigcoHead">
+          <thead><tr id="sigcoHead">
             <th scope="col" data-sort="company">Company</th>
             <th scope="col">Why now</th>
             <th scope="col" data-sort="score" style="width:84px">Hot score</th>
@@ -751,7 +751,7 @@
       </div>
       <div class="tbl-scroll tech-tbl-scroll">
         <table class="tech-tbl">
-          <th scope="col"ead id="techHead"><tr><th scope="col" data-techsort="name">Technology</th><th scope="col" data-techsort="category">Category</th></tr></thead>
+          <thead id="techHead"><tr><th scope="col" data-techsort="name">Technology</th><th scope="col" data-techsort="category">Category</th></tr></thead>
           <tbody id="techViewRows"></tbody>
         </table>
       </div>
