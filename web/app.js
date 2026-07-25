@@ -249,6 +249,9 @@ function showView(view) {
   $("viewSignals").hidden = (view !== "signals");
   $("viewGuide").hidden = (view !== "guide");
   $("viewHome").hidden = (view !== "home");
+  // The next-auto-fetch countdown belongs to the monitor views; leaving them used to leave its 1s
+  // interval running against an element nobody can see.
+  if (view !== "clients" && view !== "accounts") paintNextFetch(null);
   if (view === "home") { renderProminentFetch(); renderFetchDock(); ensureMeta(); loadHome(); return; }
   if (view === "guide") { renderGuide(); return; }
   if (view === "checking") { renderProminentFetch(); renderFetchDock(); ensureMeta(); acCloseStream(); acShow("list"); acLoadList(); return; }
@@ -348,9 +351,56 @@ let matchRowsById = {}; // current page's rows, for the detail drawer (rows alre
 const SK_W = [82, 55, 90, 48, 70, 62, 78, 52, 66, 84, 58, 74];
 function skeletonRows(cols, n) {
   const row = '<tr class="sk-row">' + Array.from({ length: cols }, (_, i) => `<td><span class="sk sk-block" style="width:${SK_W[i % SK_W.length]}%"></span></td>`).join("") + "</tr>";
-  return row.repeat(Math.min(Math.max(n, 4), 15));
+  // Ceiling is the largest page size the app offers (200), not 15 — callers pass their REAL page
+  // size, so a 50-row Jobs-database page used to draw 15 skeleton rows and then jump when the real
+  // ones arrived. The skeleton exists to hold the height; capping it below the page size defeats it.
+  return row.repeat(Math.min(Math.max(n, 4), 200));
 }
+// A skeleton belongs on a FOREGROUND load (first paint, view/filter/sort/page change) — never on a
+// refetch that follows a mutation or runs in the background, which would blank the list the user is
+// reading and lose their scroll position. Loaders pass { background: true } for those.
 const showTableSkeleton = (id, cols, n = 8) => { const el = $(id); if (el) el.innerHTML = skeletonRows(cols, n); };
+
+// ── List loader plumbing: sequencing + skeleton policy ───────────────────────────────────────────
+// (a) SEQUENCING. No list loader used to guard against an older response landing after a newer one,
+//     so switching tabs twice quickly — or clicking a company while the server is busy — could leave
+//     the table, the result count and the pager all describing a scope the user had already left,
+//     with row clicks opening jobs from the stale set. openJobDrawer already solves this with a
+//     ++jdReqSeq token; this is the same idea with one counter per list.
+// (b) SKELETON POLICY. A skeleton is right for a load the user ASKED for (first paint, view switch,
+//     filter, sort, page). It is wrong for a refetch that follows a mutation or arrives from a
+//     background fetch: it blanks the list being read and throws away scroll position. Those callers
+//     pass { background: true }.  (CLAUDE.md: never toggle a full-surface skeleton on a
+//     post-mutation/background refetch.)
+// Every mutation should go through here. A bare `await fetch(...)` in a click handler leaves the UI
+// stuck mid-action when the server is restarting or wedged — a permanent "Saving…", a Stop button
+// that disabled itself and never came back, a delete that silently did nothing — plus an unhandled
+// promise rejection. Returns the Response on success, or null after showing the user what failed.
+async function mutate(url, init, failMsg = "That didn't go through") {
+  try {
+    const res = await fetch(url, init);
+    if (!res.ok) {
+      let detail = "";
+      try { detail = (await res.json())?.error || ""; } catch { /* not JSON */ }
+      throw new Error(detail || `the server replied ${res.status}`);
+    }
+    return res;
+  } catch (e) {
+    toast(`${failMsg} — ${e?.message || "the app couldn't reach the server"}.`, true);
+    return null;
+  }
+}
+// Safety net for anything that still slips through: the user gets told, instead of the failure
+// existing only in the console.
+window.addEventListener("unhandledrejection", (e) => {
+  console.error("[unhandled]", e.reason);
+  toast("Something didn't reach the server. Check that the engine is running, then try again.", true);
+});
+
+const _loadSeq = Object.create(null);
+const loadToken = (key) => (_loadSeq[key] = (_loadSeq[key] || 0) + 1);
+const loadStale = (key, token) => _loadSeq[key] !== token;
+const maybeSkeleton = (opts, id, cols, n) => { if (!opts?.background) showTableSkeleton(id, cols, n); };
 // Button busy state: disable + spinner + label while an action is in flight, restore after.
 function setBtnLoading(id, loading, label) {
   const b = $(id); if (!b) return;
@@ -373,13 +423,18 @@ const BUSY_MSG = "Still working — a background fetch may be hogging the engine
 const retryTimers = {};
 function retrySoon(key, fn, ms = 8000) { clearTimeout(retryTimers[key]); retryTimers[key] = setTimeout(fn, ms); }
 
-async function loadMatches() {
-  showTableSkeleton("rows", 12, state.limit);
+async function loadMatches(opts) {
+  const tok = loadToken("matches");
+  maybeSkeleton(opts, "rows", 12, state.limit);
   const p = filterParams();
   p.set("limit", state.limit); p.set("offset", state.offset);
   let data;
   try { data = await fjson("/api/matches?" + p); }
-  catch { $("rows").innerHTML = `<tr><td colspan="12" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("matches", loadMatches); return; }
+  catch {
+    if (loadStale("matches", tok)) return;
+    $("rows").innerHTML = `<tr><td colspan="12" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("matches", loadMatches); return;
+  }
+  if (loadStale("matches", tok)) return; // a newer load started while this one was in flight
   state.total = data.total;
   matchRowsById = {};
   for (const r of data.items) matchRowsById[r.id] = r;
@@ -478,6 +533,10 @@ $("techLbScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
 // Drill-in: select a technology in the Jobs-database quick filter and jump there. Mutate techSel IN PLACE
 // (the pill closure holds this exact array reference), then rebuild the pill so its label/chips repaint.
 function openTechInJobs(name) {
+  // Clear the Jobs database's existing state FIRST. Keeping the old page offset and text filters
+  // meant a drill-in could land on page 3 of a technology with 20 jobs and show "no records" while
+  // the toast said the opposite — the filter was applied on top of a scope the user had left behind.
+  admReset();
   adm.techSel.length = 0; adm.techSel.push(name);
   buildTechFilter("msAdmTechPanel", "msAdmTechBtn", adm.techSel, admReset);
   showView("admin"); // loads the Jobs database with the technology filter applied
@@ -611,8 +670,15 @@ const sigState = { client: "", typeSel: [], catSel: [], q: "", since: "", histor
 let SIG_TAX = null, TYPE_META = {};
 async function ensureTaxonomy() {
   if (SIG_TAX) return SIG_TAX;
-  try { SIG_TAX = await fjson("/api/signals/taxonomy"); }
-  catch { return (SIG_TAX = { categories: [], types: [] }); }
+  let fetched;
+  // Do NOT cache the empty fallback. Assigning it to SIG_TAX made the `if (SIG_TAX) return` guard
+  // above short-circuit every later call, so one timed-out request left signal pills showing raw
+  // type keys, every category coloured "other", both feed filters empty and the Guide blank for the
+  // WHOLE session. sigProducers() next door already gets this right — it returns [] without
+  // poisoning its cache, so the next call retries.
+  try { fetched = await fjson("/api/signals/taxonomy"); }
+  catch { return { categories: [], types: [] }; }
+  SIG_TAX = fetched;
   SIGNAL_TYPES = SIG_TAX.types.map((t) => [t.type, t.label]);
   SIGNAL_CATEGORIES = SIG_TAX.categories;
   TYPE_META = Object.fromEntries(SIG_TAX.types.map((t) => [t.type, t]));
@@ -739,8 +805,9 @@ function syncSigTypeBtn() {
   if (panel) panel.querySelectorAll("input[type=checkbox]").forEach((cb) => { cb.checked = sigState.typeSel.includes(cb.value); });
 }
 
-async function loadSignals() {
-  showTableSkeleton("sigRows", 6, sigState.limit);
+async function loadSignals(opts) {
+  const tok = loadToken("signals");
+  maybeSkeleton(opts, "sigRows", 6, sigState.limit);
   await ensureTaxonomy();
   loadSignalStats();
   const p = new URLSearchParams();
@@ -754,7 +821,11 @@ async function loadSignals() {
   p.set("limit", sigState.limit); p.set("offset", sigState.offset);
   let d;
   try { d = await fjson("/api/signals?" + p); }
-  catch { $("sigRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("signals", loadSignals); return; }
+  catch {
+    if (loadStale("signals", tok)) return;
+    $("sigRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("signals", loadSignals); return;
+  }
+  if (loadStale("signals", tok)) return;
   sigState.total = d.total;
   // No change-events yet → never leave the tab blank: show CURRENT signals (present state) instead.
   // Only when the plain feed is empty (not in history mode, no filter that would explain it).
@@ -806,7 +877,7 @@ async function loadSignals() {
   $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     try { await fetch(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
-    loadSignals();
+    loadSignals({ background: true });
   });
   const start = d.total ? sigState.offset + 1 : 0, end = Math.min(sigState.offset + sigState.limit, d.total);
   $("sigPageInfo").textContent = d.total ? `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(d.total)}` : "";
@@ -889,7 +960,7 @@ function openSignalDrawer(s) {
   if (s.url) { open.href = s.url; open.style.display = ""; } else open.style.display = "none";
   $("sigDDismiss").onclick = async () => {
     try { await fetch(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
-    closeSigDrawer(); loadSignals();
+    closeSigDrawer(); loadSignals({ background: true });
   };
   $("sigBg").classList.add("open"); $("sigDrawer").classList.add("open");
 }
@@ -998,7 +1069,11 @@ function sigShowTab(tab) {
   $("sigTabFeed").style.display = tab === "feed" ? "" : "none";
   $("sigTabChecks").style.display = tab === "checks" ? "" : "none";
   $("sigTabCompanies").style.display = tab === "sigco" ? "" : "none";
-  if (tab === "checks") { scCloseStream(); scShow("list"); scLoadList(); }
+  // Close the check's live stream whenever we leave that sub-tab, not only when we arrive at it —
+  // switching Checks → Feed used to leave the EventSource open and receiving for a detail screen
+  // that is no longer on the page.
+  scCloseStream();
+  if (tab === "checks") { scShow("list"); scLoadList(); }
   if (tab === "sigco") { sigcoState.offset = 0; loadSigCompanies(); }
 }
 $("sigTabSel").onchange = () => sigShowTab($("sigTabSel").value);
@@ -1034,7 +1109,7 @@ async function scLoadList() {
   $("scSavedList").querySelectorAll("[data-del]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     if (!await uiConfirm("Delete this signal check and its recorded signals?", { title: "Delete signal check", confirmLabel: "Delete", danger: true })) return;
-    await fetch("/api/signal-checks/" + encodeURIComponent(b.dataset.del), { method: "DELETE" });
+    if (!await mutate("/api/signal-checks/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }, "Could not delete that check")) return;
     scLoadList();
   });
 }
@@ -1087,8 +1162,16 @@ $("scFile").onchange = async () => {
 };
 async function scOpenNew() {
   $("scName").value = ""; $("scDomains").value = ""; $("scMsg").textContent = "";
+  // The webhook was the ONE field this reset missed. #scWebhook is a persistent static input and
+  // scShow() only toggles display, so the previous check's URL survived — and the next run happily
+  // POSTed its signals to a Slack channel or CRM the user had not chosen for it.
+  $("scWebhook").value = "";
   $("scDrop").innerHTML = dropDefaultHtml('we auto-pick the domain/website column');
   scUpdateCount();
+  // Reveal the screen BEFORE the network round-trips, the way scOpenDetail already does. Awaiting
+  // first meant "+ New signal check" looked dead until both requests resolved, so it got clicked
+  // again — firing duplicate work at an already-busy single-threaded server.
+  scShow("new");
   const [items, regions] = await Promise.all([sigProducers(), adRegions()]);
   $("scSignals").innerHTML = items.length
     ? items.map((p) => `<label data-tip="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" checked/> ${esc(p.label)}</label>`).join("")
@@ -1107,7 +1190,6 @@ async function scOpenNew() {
       : "";
     scSyncAdRegion();
   }
-  scShow("new");
 }
 /** Show the ad-region row only when the Meta-ads producer is actually selected. */
 function scSyncAdRegion() {
@@ -1243,14 +1325,14 @@ async function scOpenDetail(id) {
 $("scDetailBack").onclick = () => { scCloseStream(); scShow("list"); scLoadList(); };
 $("scStop").onclick = async () => {
   if (!scId) return;
-  await fetch("/api/signal-checks/" + encodeURIComponent(scId) + "/stop", { method: "POST" });
+  await mutate("/api/signal-checks/" + encodeURIComponent(scId) + "/stop", { method: "POST" }, "Could not stop the check");
   toast("Stopping — in-flight domains finish first");
 };
 $("scDownload").onclick = () => { if (scId) window.open("/api/signal-checks/" + encodeURIComponent(scId) + "/export", "_blank"); };
 $("scDelete").onclick = async () => {
   if (!scId) return;
   if (!await uiConfirm("Delete this signal check and its recorded signals?", { title: "Delete signal check", confirmLabel: "Delete", danger: true })) return;
-  await fetch("/api/signal-checks/" + encodeURIComponent(scId), { method: "DELETE" });
+  if (!await mutate("/api/signal-checks/" + encodeURIComponent(scId), { method: "DELETE" }, "Could not delete that check")) return;
   scCloseStream(); scShow("list"); scLoadList();
 };
 
@@ -1298,11 +1380,16 @@ function coScopeParams() {
   p.set("sort", coState.sort); p.set("dir", coState.dir);
   return p;
 }
-async function loadCompanies() {
-  showTableSkeleton("coRows", 7, coState.limit);
+async function loadCompanies(opts) {
+  const tok = loadToken("companies");
+  maybeSkeleton(opts, "coRows", 7, coState.limit);
   const p = coScopeParams(); p.set("limit", coState.limit); p.set("offset", coState.offset);
   let d; try { d = await fjson("/api/companies?" + p); }
-  catch { $("coRows").innerHTML = `<tr><td colspan="7" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("companies", loadCompanies); return; }
+  catch {
+    if (loadStale("companies", tok)) return;
+    $("coRows").innerHTML = `<tr><td colspan="7" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("companies", loadCompanies); return;
+  }
+  if (loadStale("companies", tok)) return;
   coState.total = d.total;
   $("coEmpty").style.display = d.items.length ? "none" : "block";
   $("coRows").innerHTML = d.items.map((c, i) => {
@@ -1321,7 +1408,7 @@ async function loadCompanies() {
       <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
       <td>${monitors.slice(0, 3).map(m => `<span class="chip client">${esc(m)}</span>`).join(" ")}${monitors.length > 3 ? ` +${monitors.length - 3}` : ""}</td>
-      <td style="font-variant-numeric:tabular-nums">${c.maxSalary ? "$" + (Number(c.maxSalary) / 1000).toFixed(0) + "k" : '<span style="color:var(--faint)">—</span>'}</td>
+      <td style="font-variant-numeric:tabular-nums" data-tip="Highest stated salary across this company's postings. Currencies are not converted, so this is not necessarily dollars.">${c.maxSalary ? fmtSalaryCeiling(c.maxSalary) : '<span style="color:var(--faint)">—</span>'}</td>
       <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
     </tr>`;
   }).join("");
@@ -1344,7 +1431,7 @@ async function loadCompanies() {
     th.onclick = () => {
       if (coState.sort === th.dataset.sort) coState.dir = coState.dir === "asc" ? "desc" : "asc";
       else { coState.sort = th.dataset.sort; coState.dir = th.dataset.sort === "company" ? "asc" : "desc"; }
-      coState.offset = 0; loadCompanies();
+      coState.offset = 0; loadCompanies({ background: true });
     };
   });
   bulkWire("companies", $("coRows"));
@@ -1422,17 +1509,22 @@ function homeWhyNow(c) {
   const chips = [], open = Number(c.openRoles) || 0, recent = Number(c.recentRoles) || 0;
   if (open > 0) chips.push(`<span class="why-chip why-hire">${open} open role${open === 1 ? "" : "s"}</span>`);
   if (recent > 0) chips.push(`<span class="why-chip why-fresh">+${recent} in 14d</span>`);
-  if (c.maxSalary) chips.push(`<span class="why-chip why-sal">$${(Number(c.maxSalary) / 1000).toFixed(0)}k ceiling</span>`);
+  if (c.maxSalary) chips.push(`<span class="why-chip why-sal" data-tip="Highest stated salary across this company's postings. Currencies are not converted.">${fmtSalaryCeiling(c.maxSalary)} ceiling</span>`);
   return chips.join("") || '<span class="why-empty">—</span>';
 }
-async function loadHome() {
-  showTableSkeleton("homeRows", 6, homeState.limit);
+async function loadHome(opts) {
+  const tok = loadToken("home");
+  maybeSkeleton(opts, "homeRows", 6, homeState.limit);
   const p = new URLSearchParams(); // no kind/client → unified list across Client + Account monitoring
   if (homeState.q) p.set("q", homeState.q);
   p.set("sort", homeState.sort); p.set("dir", homeState.dir);
   p.set("limit", homeState.limit); p.set("offset", homeState.offset);
   let d; try { d = await fjson("/api/companies?" + p); }
-  catch { $("homeRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("home", loadHome); return; }
+  catch {
+    if (loadStale("home", tok)) return;
+    $("homeRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("home", loadHome); return;
+  }
+  if (loadStale("home", tok)) return;
   homeState.total = d.total;
   $("homeEmpty").style.display = d.items.length ? "none" : "block";
   $("homeRows").innerHTML = d.items.map((c, i) => {
@@ -1521,14 +1613,19 @@ $("homeAddMenu").querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
 // Mirrors the Home list (unified /api/companies + "why now") into its own container so an SDR can sit
 // in the Signals area, pick a batch of companies, and run one check across all of them.
 const sigcoState = { offset: 0, limit: 15, total: 0, sort: "score", dir: "desc", q: "" };
-async function loadSigCompanies() {
-  showTableSkeleton("sigcoRows", 5, sigcoState.limit);
+async function loadSigCompanies(opts) {
+  const tok = loadToken("sigco");
+  maybeSkeleton(opts, "sigcoRows", 5, sigcoState.limit);
   const p = new URLSearchParams(); // no kind/client → unified list across Client + Account monitoring
   if (sigcoState.q) p.set("q", sigcoState.q);
   p.set("sort", sigcoState.sort); p.set("dir", sigcoState.dir);
   p.set("limit", sigcoState.limit); p.set("offset", sigcoState.offset);
   let d; try { d = await fjson("/api/companies?" + p); }
-  catch { $("sigcoRows").innerHTML = `<tr><td colspan="5" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("sigco", loadSigCompanies); return; }
+  catch {
+    if (loadStale("sigco", tok)) return;
+    $("sigcoRows").innerHTML = `<tr><td colspan="5" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("sigco", loadSigCompanies); return;
+  }
+  if (loadStale("sigco", tok)) return;
   sigcoState.total = d.total;
   $("sigcoEmpty").style.display = d.items.length ? "none" : "block";
   $("sigcoRows").innerHTML = d.items.map((c, i) => {
@@ -1720,7 +1817,7 @@ function wireTriage(root) {
     try {
       await fetch(`/api/jobs/${encodeURIComponent(id)}/hide?` + qs, { method: "POST" });
       if (tr) tr.style.display = "none";
-      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(id)}/unhide?` + qs, { method: "POST" }); loadMatches(); });
+      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(id)}/unhide?` + qs, { method: "POST" }); loadMatches({ background: true }); });
     } catch { toast("Couldn't hide", true); }
   });
 }
@@ -1755,6 +1852,11 @@ async function refreshUnseenBadges() {
 }
 
 // Short salary band from the stored comp facets: "$110–150k", "$120k+", "€90k". — when absent.
+// The Companies and Home tables show MAX(comp_max) aggregated across a company's postings, which the
+// query computes with NO currency predicate — it is a maximum over whatever currencies that company
+// happens to post in. Stamping "$" on it was the same invented-currency bug fmtSalary was fixed for,
+// just on two other surfaces. No symbol, and a tooltip that says why.
+const fmtSalaryCeiling = (v) => `${(Number(v) / 1000).toFixed(0)}k`;
 function fmtSalary(r) {
   const lo = Number(r.compMin) || 0, hi = Number(r.compMax) || 0;
   if (!lo && !hi) return '<span style="color:var(--faint)">—</span>';
@@ -1835,8 +1937,8 @@ function openJobDrawer(r) {
     const qs = new URLSearchParams(); if (state.client) qs.set("client", state.client); else qs.set("kind", state.kind);
     try {
       await fetch(`/api/jobs/${encodeURIComponent(r.id)}/hide?` + qs, { method: "POST" });
-      closeJobDrawer(); loadMatches();
-      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }); loadMatches(); });
+      closeJobDrawer(); loadMatches({ background: true });
+      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }); loadMatches({ background: true }); });
     } catch { toast("Couldn't hide", true); }
   };
 }
@@ -1891,13 +1993,13 @@ $("hideOldBtn").onclick = async () => {
   if (!oldSummary.oldCount) return;
   const note = state.client ? `Other ${kindNoun(2)} keep these jobs.` : `This affects every ${kindNoun(1)} in this tab.`;
   if (!await uiConfirm(`Hide ${oldSummary.oldCount.toLocaleString()} job(s) older than ${oldSummary.days} days from ${scopeLabel()}?\n\nThey stay in the database — you can Restore them anytime. ${note}`, { title: "Hide old jobs", confirmLabel: "Hide" })) return;
-  await fetch("/api/jobs/hide-old" + scopeParam(), { method: "POST" });
+  if (!await mutate("/api/jobs/hide-old" + scopeParam(), { method: "POST" }, "Could not hide old postings")) return;
   loadConfig(); loadStats(); loadMatches();
 };
 $("restoreBtn").onclick = async () => {
   if (!oldSummary.hiddenCount) return;
   if (!await uiConfirm(`Restore ${oldSummary.hiddenCount.toLocaleString()} hidden job(s) to ${scopeLabel()}?`, { title: "Restore hidden jobs", confirmLabel: "Restore" })) return;
-  await fetch("/api/jobs/restore" + scopeParam(), { method: "POST" });
+  if (!await mutate("/api/jobs/restore" + scopeParam(), { method: "POST" }, "Could not restore postings")) return;
   loadConfig(); loadStats(); loadMatches();
 };
 $("verifyBtn").onclick = async () => {
@@ -1909,8 +2011,16 @@ $("verifyBtn").onclick = async () => {
   const stop = () => { es.close(); btn.disabled = false; btn.textContent = orig; };
   es.addEventListener("start", (e) => { const d = JSON.parse(e.data); btn.textContent = d.total ? `Verifying 0/${fmtNum(d.total)}…` : "Verifying…"; if (!d.total) { stop(); toast("No open postings to verify in this view."); } });
   es.addEventListener("progress", (e) => { const d = JSON.parse(e.data); btn.textContent = `Verifying ${fmtNum(d.checked)}/${fmtNum(d.total)}…`; });
-  es.addEventListener("done", (e) => { const d = JSON.parse(e.data); stop(); toast(`Checked ${fmtNum(d.checked)} open posting(s); closed ${fmtNum(d.closed)} that were gone.`); loadStats(); loadMatches(); });
-  es.addEventListener("error", () => { stop(); toast("Verify failed (connection lost).", true); });
+  es.addEventListener("done", (e) => { const d = JSON.parse(e.data); stop(); toast(`Checked ${fmtNum(d.checked)} open posting(s); closed ${fmtNum(d.closed)} that were gone.`); loadStats(); loadMatches({ background: true }); });
+  // An EventSource "error" with no data is a transport blip, and the browser reconnects on its own.
+  // Calling stop() unconditionally closed the stream (killing that retry), re-enabled the button and
+  // claimed failure — while the server carried on verifying, so the message was false and the user
+  // could start a second run on top of the first. acStreamDetail already makes this distinction.
+  es.addEventListener("error", (e) => {
+    if (!e.data) return;   // no payload → transient reconnect, let EventSource handle it
+    stop();
+    toast("Verify failed (connection lost).", true);
+  });
 };
 $("dedupeBtn").onclick = async () => {
   if (!await uiConfirm("Merge duplicate postings into one?\n\nThis finds rows that are the same real job (the same role listed more than once) and keeps a single row per posting. Your matches are preserved — they're moved onto the kept row. Applies across every search & watchlist.", { title: "Merge duplicates", confirmLabel: "Merge" })) return;
@@ -1919,7 +2029,7 @@ $("dedupeBtn").onclick = async () => {
   try {
     const r = await (await fetch("/api/jobs/dedupe", { method: "POST" })).json();
     toast(r.removed ? `Removed ${fmtNum(r.removed)} duplicate posting(s) across ${fmtNum(r.groups)} group(s).` : "No duplicate postings found.");
-    loadStats(); loadMatches();
+    loadStats(); loadMatches({ background: true });
   } catch (e) { toast("Dedupe failed: " + e.message, true); }
   finally { btn.textContent = orig; btn.disabled = false; }
 };
@@ -2301,7 +2411,14 @@ async function refreshFetchStatus() {
     const s = await (await fetch(`/api/clients/${encodeURIComponent(state.client)}/fetch-status`)).json();
     paintFetchBtn(s.inProgress, s.cooldownMs);
     paintNextFetch(s.nextFetchAt || null);
-  } catch {}
+  } catch {
+    // startFetch disables the button and sets "Starting…", then relies on ITS catch calling this
+    // function to put the label back. Swallowing the error here meant the same outage that failed
+    // the POST also failed this GET, so paintFetchBtn never ran and the primary action of the
+    // monitor views stayed disabled and stuck on "Starting…" until a reload.
+    paintFetchBtn(false, 0);
+    paintNextFetch(null);
+  }
 }
 // Live "next auto-fetch in …" countdown for the selected client (server returns the next cron fire time).
 function paintNextFetch(at) {
@@ -2524,7 +2641,16 @@ function connectActivity() {
     else toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} new job${(a.fresh || 0) === 1 ? "" : "s"} found, ${fmtNum(a.matched || 0)} matched`);
     if (a.kind !== "account-check") { // account checks update their own detail view via its SSE
       loadConfig(); loadStats();
-      if (state.client === "" || a.client === state.client) loadMatches();
+      // loadMatches() ends with markSeen(), which advances the "last looked at" watermark and zeroes
+      // the sidebar NEW badge. So it may only run when the user is ACTUALLY LOOKING at a matches
+      // table for this fetch's scope. Without the view check, any scheduled fetch that landed while
+      // the user sat on Home/Signals/Jobs marked its own results as already-seen and the "what
+      // arrived since I last looked" affordance reported 0 with unseen matches sitting there. The
+      // kind check matters too: scope "All" is per-tab, so a watchlist fetch must not clear the
+      // Client Monitoring badge. (Two lines below already guard on state.view; this one did not.)
+      const viewingMatches = state.view === "clients" || state.view === "accounts";
+      const sameKind = (a.kind === "watchlist") === (state.kind === "watchlist");
+      if (viewingMatches && sameKind && (state.client === "" || a.client === state.client)) loadMatches({ background: true });
       if (a.client === state.client) refreshFetchStatus();
     }
     refreshUnseenBadges(); // a completed fetch may have added unseen matches → update the sidebar NEW badges
@@ -2763,7 +2889,13 @@ async function openEditor(name) {
   editingName = name; editingConfig = null;
   $("drawerTitle").textContent = name ? "Edit search · " + name : "New search";
   $("deleteBtn").style.display = name ? "inline-flex" : "none";
-  const cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT);
+  // Tell the user when this fails. With no error branch, a failed request produced no drawer, no
+  // toast and no feedback at all — Edit simply looked dead, so it got clicked again and again, each
+  // click firing another request at the server that was already struggling. admOpenEdit next door
+  // already guards this with the comment "don't open a blank/stale drawer".
+  let cfg;
+  try { cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT); }
+  catch { toast("Couldn't load that search — the engine may be restarting.", true); return; }
   editingConfig = cfg; fillForm(cfg); showMsg("", false);
   $("drawerBg").classList.add("open"); $("drawer").classList.add("open");
 }
@@ -2793,7 +2925,7 @@ async function saveClient() {
 async function deleteClient() {
   if (!editingName) return;
   if (!await uiConfirm(`Delete client "${editingName}"? This removes its matches.`, { title: "Delete search", confirmLabel: "Delete", danger: true })) return;
-  await fetch("/api/clients/" + encodeURIComponent(editingName), { method: "DELETE" });
+  if (!await mutate("/api/clients/" + encodeURIComponent(editingName), { method: "DELETE" }, "Could not delete that watchlist")) return;
   if (state.client === editingName) { state.client = ""; localStorage.setItem("se_client", ""); }
   closeEditor(); await loadConfig();
   $("tablePanel").classList.toggle("hide-client", state.client !== "");
@@ -2873,17 +3005,23 @@ async function sigProducers() {
 // Meta Ad Library regions — fetched once from the server so Settings and the check screen share ONE
 // list (the codes live in src/signals/adActivity.ts). `default` is the saved Settings value.
 let AD_REGIONS = null;
+// The fallback is a real value, not a cached one: a failed fetch must not be remembered (the next
+// call should retry), but it must still be USABLE. Both consumers below used to read the AD_REGIONS
+// cache directly and ignore this return value, so on a timeout they saw null → zero options → a
+// blank, unusable "Look for ads in" dropdown, because enhanceSelect's syncLabel reads options[-1].
+const AD_REGIONS_FALLBACK = { items: [{ code: "ALL", label: "Worldwide (recommended)" }], default: "ALL" };
 async function adRegions() {
   if (!AD_REGIONS) {
     try { AD_REGIONS = await fjson("/api/signals/ad-regions"); }
-    catch { return { items: [{ code: "ALL", label: "Worldwide (recommended)" }], default: "ALL" }; }
+    catch { return AD_REGIONS_FALLBACK; }
   }
   return AD_REGIONS;
 }
-const adRegionOptions = (sel) => (AD_REGIONS?.items || [])
+const adRegionItems = () => (AD_REGIONS?.items?.length ? AD_REGIONS.items : AD_REGIONS_FALLBACK.items);
+const adRegionOptions = (sel) => adRegionItems()
   .map((r) => `<option value="${esc(r.code)}"${r.code === sel ? " selected" : ""}>${esc(r.label)}</option>`).join("");
 /** Human label for a stored region code ("DE" → "Germany only"). */
-const adRegionLabel = (code) => (AD_REGIONS?.items || []).find((r) => r.code === code)?.label || code;
+const adRegionLabel = (code) => adRegionItems().find((r) => r.code === code)?.label || code;
 
 async function renderWlSignals(selected) {
   const box = $("wlSignals"); if (!box) return;
@@ -2902,7 +3040,9 @@ async function openWatchlist(name) {
   $("wlDrop").innerHTML = dropDefaultHtml('we auto-pick the domain/website column');
   let wlSignalsSel = [];
   if (name) {
-    const c = await (await fetch("/api/clients/" + encodeURIComponent(name))).json();
+    let c;
+    try { c = await (await fetch("/api/clients/" + encodeURIComponent(name))).json(); }
+    catch { toast("Couldn't load that watchlist — the engine may be restarting.", true); return; }
     const s = c.search || {};
     $("wlName").value = c.name || "";
     $("wlActive").checked = c.active !== false;
@@ -3076,7 +3216,9 @@ let ocTimer;
 $("setRetDays").oninput = () => { clearTimeout(ocTimer); ocTimer = setTimeout(refreshOldCount, 250); };
 
 async function openSettings() {
-  const s = await (await fetch("/api/settings")).json();
+  let s;
+  try { s = await (await fetch("/api/settings")).json(); }
+  catch { toast("Couldn't load settings — the engine may be restarting.", true); return; }
   $("setRetDays").value = s.retentionDays;
   $("setBatch").value = s.webhookBatchSize;
   paintRetMode(s.retentionMode);
@@ -3587,12 +3729,17 @@ function admFilterParams() {
   for (const k in f) if (f[k] != null) p.set(k, f[k]);
   return p;
 }
-async function loadAdmin() {
-  showTableSkeleton("admRows", 11, adm.limit);
+async function loadAdmin(opts) {
+  const tok = loadToken("admin");
+  maybeSkeleton(opts, "admRows", 11, adm.limit);
   const p = admFilterParams(); p.set("limit", adm.limit); p.set("offset", adm.offset);
   let d;
   try { d = await fjson("/api/admin/jobs?" + p); }
-  catch { $("admRows").innerHTML = `<tr><td colspan="11" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("admin", loadAdmin); return; }
+  catch {
+    if (loadStale("admin", tok)) return;
+    $("admRows").innerHTML = `<tr><td colspan="11" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("admin", loadAdmin); return;
+  }
+  if (loadStale("admin", tok)) return;
   adm.total = d.total;
   $("admEmpty").style.display = d.items.length ? "none" : "block";
   $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i)).join("");
@@ -3663,24 +3810,24 @@ $("admSave").onclick = async () => {
   const res = await fetch("/api/admin/jobs/" + adm.editing, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); $("admMsg").textContent = e.error || "Save failed"; $("admMsg").className = "msg err"; return; }
   $("admMsg").textContent = "Saved"; $("admMsg").className = "msg ok";
-  setTimeout(admCloseEdit, 350); loadAdmin();
+  setTimeout(admCloseEdit, 350); loadAdmin({ background: true });
 };
 $("admDelete").onclick = async () => {
   if (!adm.editing) return;
   if (!await uiConfirm("Delete this job record? Its matches are removed too — can't be undone.", { title: "Delete record", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/admin/jobs/" + adm.editing, { method: "DELETE" });
-  adm.sel.delete(adm.editing); admCloseEdit(); loadAdmin();
+  adm.sel.delete(adm.editing); admCloseEdit(); loadAdmin({ background: true });
 };
 async function admDeleteOne(id, label) {
   if (!await uiConfirm(`Delete "${label || "this job"}"? Its matches are removed too.`, { title: "Delete record", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/admin/jobs/" + id, { method: "DELETE" });
-  adm.sel.delete(id); loadAdmin();
+  adm.sel.delete(id); loadAdmin({ background: true });
 }
 $("admBulkDelSel").onclick = async () => {
   if (!adm.sel.size) return toast("Select some rows first, or use “Delete all matching”.", true);
   if (!await uiConfirm(`Delete ${adm.sel.size} selected record(s)? Their matches are removed too.`, { title: "Delete selected", confirmLabel: "Delete", danger: true })) return;
   await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...adm.sel] }) });
-  adm.sel.clear(); loadAdmin();
+  adm.sel.clear(); loadAdmin({ background: true });
 };
 $("admBulkDelAll").onclick = async () => {
   if (!adm.total) return;
@@ -3700,7 +3847,7 @@ async function admBulkStatus(status) {
   const body = useSel ? { status, ids: [...adm.sel] } : { status, filter: f, all: noFilters || undefined };
   const res = await fetch("/api/admin/jobs/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); return toast(e.error || "Bulk update failed", true); }
-  loadAdmin();
+  loadAdmin({ background: true });
 }
 $("admBulkOpen").onclick = () => admBulkStatus("open");
 $("admBulkClosed").onclick = () => admBulkStatus("closed");
