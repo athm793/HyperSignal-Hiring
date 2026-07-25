@@ -121,16 +121,26 @@ document.addEventListener("click", hideTip, true);    // also covers the target 
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
 const fmtNum = (n) => Number(n).toLocaleString();
 const fmtTime = (s) => s ? new Date(s.replace(" ", "T") + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+// Plain text only. The styled version is fmtAgoHtml — keeping the two apart matters because a
+// call site that (correctly) escapes its input printed the literal "<span style=…>2d ago</span>"
+// on screen. A function whose NAME does not say "Html" must be safe to escape.
 function fmtAgo(s) {
-  if (!s) return '<span style="color:var(--faint)">—</span>';
+  if (!s) return "";
   const iso = s.includes("T") ? s : s.replace(" ", "T") + "Z";
   const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
-  if (isNaN(mins) || mins < 0) return '<span style="color:var(--faint)">—</span>';
-  const txt = mins < 60 ? (mins <= 1 ? "just now" : mins + "m ago")
+  if (isNaN(mins) || mins < 0) return "";
+  return mins < 60 ? (mins <= 1 ? "just now" : mins + "m ago")
     : mins < 1440 ? Math.floor(mins / 60) + "h ago"
     : mins < 43200 ? Math.floor(mins / 1440) + "d ago"
     : Math.floor(mins / 43200) + "mo ago";
-  return `<span style="color:${mins < 2880 ? "var(--good)" : "var(--muted)"}">${txt}</span>`;
+}
+// Same value, wrapped for display: green while it is still fresh (< 48h), muted after.
+function fmtAgoHtml(s) {
+  const txt = fmtAgo(s);
+  if (!txt) return `<span class="ago none">—</span>`;
+  const iso = s.includes("T") ? s : s.replace(" ", "T") + "Z";
+  const fresh = (Date.now() - new Date(iso).getTime()) / 60000 < 2880;
+  return `<span class="ago${fresh ? " fresh" : ""}">${txt}</span>`;
 }
 
 let CONFIGS = [];
@@ -573,8 +583,8 @@ async function loadMatches(opts) {
       <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
       <td>${r.state ? `<span class="chip state">${esc(r.state)}</span>` : (r.remote ? '<span class="chip remote">remote</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
-      <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
-      <td style="color:var(--faint);white-space:nowrap">${fmtAgo(r.matchedAt)}</td>
+      <td style="white-space:nowrap">${fmtAgoHtml(r.postedAt)}</td>
+      <td style="color:var(--faint);white-space:nowrap">${fmtAgoHtml(r.matchedAt)}</td>
       <td class="reason">${esc(r.matchReason)}</td>
     </tr>`).join("");
   wireJdCells($("rows"));
@@ -615,7 +625,7 @@ async function loadRuns() {
   const kindLabel = (k) => k === "watchlist" ? "Account Monitoring" : k === "account-check" ? "Account Check" : "Client Monitoring";
   $("runsRows").innerHTML = d.items.map((r, i) => `
     <tr style="--i:${i}">
-      <td style="white-space:nowrap">${fmtAgo(r.startedAt)}</td>
+      <td style="white-space:nowrap">${fmtAgoHtml(r.startedAt)}</td>
       <td class="company">${esc(r.client || "—")}</td>
       <td><span class="meta">${esc(kindLabel(r.kind))}</span></td>
       <td style="font-variant-numeric:tabular-nums">${fmtNum(r.fetched)}</td>
@@ -965,7 +975,7 @@ async function loadSignals(opts) {
       ? Object.entries(detail).filter(([, v]) => v != null && v !== "").slice(0, 2).map(([k, v]) => esc(String(v))).join(" · ") : "";
     const safeUrl = s.url && /^https?:\/\//i.test(s.url) ? s.url : "";
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
-      <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
+      <td style="white-space:nowrap">${fmtAgoHtml(s.observedAt || s.createdAt)}</td>
       <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
       <td><span class="sig-pill sig-cat-${esc(sigCategory(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${safeUrl
@@ -1004,10 +1014,9 @@ async function loadSignals(opts) {
       return `<div class="sig-src"><span class="sb-dot sig-cat-${esc(sigCategory(o.type))}"></span>
         <span class="meta">${esc(sigLabel(o.type))}</span>
         ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(o.title)}</a>` : esc(o.title)}
-        <span class="sig-src-when">${fmtAgo(o.observedAt) || ""}</span></div>`;
-        // NOT esc(): fmtAgo returns its own <span> markup, so escaping it printed the literal tag
-        // text on screen — "<span style=...>2d ago</span>" — on the flagship grouped-signal row.
-        // This was the ONE call site of ~40 that wrapped it; every other one interpolates raw.
+        <span class="sig-src-when">${esc(fmtAgo(o.observedAt))}</span></div>`;
+        // .sig-src-when already styles this, so the plain-text variant is what belongs here —
+        // and it is now safe to esc(), which is what printed the literal tag before.
     }).join("") || '<span class="meta">No other sources.</span>'}</td>`;
     tr.after(row);
     // Expanded state must be visible AND announced — the chip kept the same "+N more sources" label
@@ -1056,7 +1065,7 @@ async function renderCurrentSignalsFallback() {
   $("sigFallbackNote").style.display = "block";
   $("sigFallbackNote").innerHTML = 'No signal <b>changes</b> to report yet — showing the <b>current</b> signals for your tracked companies. This feed fills with new rows as things change (a company starts running ads, switches hiring tools, raises money…).';
   $("sigRows").innerHTML = d.items.map((s, i) => `<tr class="sig-row sig-current" style="--i:${i}">
-      <td style="white-space:nowrap">${fmtAgo(s.checkedAt)}</td>
+      <td style="white-space:nowrap">${fmtAgoHtml(s.checkedAt)}</td>
       <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
       <td><span class="sig-pill pill-cur">${esc(PRODUCER_LABELS[s.producer] || s.producer)}</span></td>
       <td><div class="sig-title">${esc(s.summary || "—")}</div></td>
@@ -1556,7 +1565,7 @@ async function loadCompanies(opts) {
       <td><span class="heat heat-${heat}">${c.score}</span></td>
       <td>${monitors.slice(0, 3).map(m => `<span class="chip client">${esc(m)}</span>`).join(" ")}${monitors.length > 3 ? ` +${monitors.length - 3}` : ""}</td>
       <td style="font-variant-numeric:tabular-nums" data-tip="Highest stated salary across this company's postings. Currencies are not converted, so this is not necessarily dollars.">${c.maxSalary ? fmtSalaryCeiling(c.maxSalary) : '<span style="color:var(--faint)">—</span>'}</td>
-      <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
+      <td style="white-space:nowrap">${fmtAgoHtml(c.lastSeen)}</td>
     </tr>`;
   }).join("");
   // whole row → open that company's postings
@@ -1690,7 +1699,7 @@ async function loadHome(opts) {
       <td><span class="heat heat-${heat}">${c.score}</span></td>
       <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
       <td>${monitors.slice(0, 2).map(m => `<span class="chip client">${esc(m)}</span>`).join(" ")}${monitors.length > 2 ? ` +${monitors.length - 2}` : ""}</td>
-      <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
+      <td style="white-space:nowrap">${fmtAgoHtml(c.lastSeen)}</td>
     </tr>`;
   }).join("");
   $("homeRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => homeOpenCompany(tr.dataset.company)));
@@ -1788,7 +1797,7 @@ async function loadSigCompanies(opts) {
       <td class="home-why">${homeWhyNow(c)}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
       <td style="font-variant-numeric:tabular-nums">${c.openRoles}${Number(c.roles) > Number(c.openRoles) ? ` <span style="color:var(--faint)">/ ${c.roles}</span>` : ""}</td>
-      <td style="white-space:nowrap">${fmtAgo(c.lastSeen)}</td>
+      <td style="white-space:nowrap">${fmtAgoHtml(c.lastSeen)}</td>
     </tr>`;
   }).join("");
   $("sigcoRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company); }));
@@ -2060,7 +2069,7 @@ function openJobDrawer(r) {
       <button class="btn ghost" id="jdHide">Not interested</button>
     </div>
     <div class="jd-dates">
-      ${r.postedAt ? `Posted ${fmtAgo(r.postedAt)}` : ""}${r.matchedAt ? ` · Found ${fmtAgo(r.matchedAt)}` : ""}${r.lastSeenAt ? ` · Last seen ${fmtAgo(r.lastSeenAt)}` : ""}
+      ${r.postedAt ? `Posted ${fmtAgoHtml(r.postedAt)}` : ""}${r.matchedAt ? ` · Found ${fmtAgoHtml(r.matchedAt)}` : ""}${r.lastSeenAt ? ` · Last seen ${fmtAgoHtml(r.lastSeenAt)}` : ""}
     </div>`;
   openDrawer("jdBg", "jobDrawer", closeJobDrawer);
   // Detected technologies (async — the n-gram detections stored per job, distinct from the posting's own tool tags)
@@ -3971,7 +3980,7 @@ function admRowHtml(r, i) {
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
     <td>${r.matchCount ? `<span class="chip client" data-tip="${esc(r.clients || "")}">${r.matchCount}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
-    <td style="white-space:nowrap">${fmtAgo(r.postedAt)}</td>
+    <td style="white-space:nowrap">${fmtAgoHtml(r.postedAt)}</td>
     <td style="white-space:nowrap"><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
   </tr>`;
 }

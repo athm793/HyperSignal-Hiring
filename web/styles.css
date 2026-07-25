@@ -568,6 +568,10 @@
      void the density rules name. The title takes the slack and truncates instead. */
   .sig-src a, .sig-src > span:not(.sb-dot):not(.meta):not(.sig-src-when) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sig-src-when { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* relative timestamps (fmtAgoHtml) — green while still fresh (< 48h), muted after, faint when absent */
+  .ago { color: var(--muted); white-space: nowrap; }
+  .ago.fresh { color: var(--good); }
+  .ago.none { color: var(--faint); }
   /* Exit for the expanded sources row — it animates in via the shared `tbody tr` rowIn keyframe, so
      without this it vanished instantly on collapse. Neutralized by the global reduced-motion rule. */
   @keyframes rowOut { to { opacity: 0; transform: translateY(-2px); } }
