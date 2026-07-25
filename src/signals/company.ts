@@ -2,6 +2,7 @@
 // Order: the jobs DB's own knowledge (most-seen company name on that domain) → the homepage <title>
 // → the domain stem. Cached in-memory per process (names don't churn mid-run).
 import { db } from "../db.ts";
+import { foldDiacritics } from "../geo.ts";
 
 const cache = new Map<string, string>();
 
@@ -22,19 +23,46 @@ function cleanTitle(t: string, domain: string): string {
   return s.length >= 2 && s.length <= 80 ? s : "";
 }
 
+// Grammatical particles that legitimately follow a company name with no space in Japanese, Chinese
+// and Korean. Without these, every "楽天が…" headline is a miss; without the letter guard, "楽天" also
+// matches "楽天モバイル" (a different company). Longest first so ROM/particle alternation is greedy.
+const CJK_PARTICLES = ["から", "まで", "では", "には", "とは", "が", "は", "を", "の", "に", "で", "と", "も", "や", "へ", "的", "在", "和", "與", "与", "이", "가", "는", "은", "을", "를", "에", "와", "과", "의", "도"];
+const reEsc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const HAN_KANA = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const HANGUL = /[\p{Script=Hangul}]/u;
+
 /**
  * Defensible company-name match against free text (news headlines, PH titles) or another entity name.
- * The name must appear as a whole word/phrase — not a bare substring of a larger word — and be at
- * least 4 chars. Boundaries are string-edge / whitespace / quotes / sentence punctuation, NOT hyphens,
- * so it kills the classic false positives: "Box" in "Dropbox" (letter before → no boundary), "Ramp"
- * in "on-ramp" (hyphen before → no boundary), and short domain-stem guesses hitting unrelated text.
- * Deliberately conservative: a missed match is a quiet feed; a false match is a bogus sales signal.
+ * The name must appear as a whole word/phrase — not a bare substring of a larger word — and be long
+ * enough to be distinctive. Deliberately conservative: a missed match is a quiet feed; a false match
+ * is a bogus sales signal.
+ *
+ * Latin/Cyrillic/Greek: boundaries are string-edge / whitespace / quotes / sentence punctuation, NOT
+ * hyphens — which is what kills the classic false positives ("Box" in "Dropbox", "Ramp" in "on-ramp").
+ * Accents are folded on BOTH sides, so "Société Générale" matches "Societe Generale" and vice versa.
+ *
+ * Han/Kana/Hangul: these scripts don't use spaces, so a whitespace boundary would match nothing. The
+ * boundary becomes "not a letter or digit", widened by the particle list above — 楽天が matches,
+ * 楽天モバイル does not. Their length floors are lower (2 Han / 3 Hangul) because a 2-character Han
+ * name is as distinctive as a 4-letter Latin one.
  */
 export function companyNameMatches(company: string, text: string): boolean {
-  const c = company.trim().toLowerCase();
-  if (c.length < 4) return false;
-  const esc = c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[\\s"'(\\[{])${esc}($|[\\s"'.,;:!?)\\]}])`, "i").test(text.toLowerCase());
+  const raw = company.trim();
+  if (!raw) return false;
+  const cjk = HAN_KANA.test(raw), hangul = HANGUL.test(raw);
+  const floor = cjk ? 2 : hangul ? 3 : 4;
+  if ([...raw].length < floor) return false;
+
+  if (cjk || hangul) {
+    // No case folding (these scripts have no case) and no diacritic folding (it would mangle kana).
+    const part = CJK_PARTICLES.map(reEsc).join("|");
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${reEsc(raw)}(?![\\p{L}\\p{N}])|(?<![\\p{L}\\p{N}])${reEsc(raw)}(?=${part})`, "u");
+    return re.test(text);
+  }
+  const c = foldDiacritics(raw).toLowerCase();
+  if (c.length < floor) return false;
+  return new RegExp(`(^|[\\s"'(\\[{])${reEsc(c)}($|[\\s"'.,;:!?)\\]}])`, "i")
+    .test(foldDiacritics(text).toLowerCase());
 }
 
 export async function resolveCompanyName(domain: string): Promise<string> {

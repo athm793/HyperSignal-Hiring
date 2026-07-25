@@ -8,29 +8,52 @@
 import { safeFetch } from "./safeFetch.ts";
 import { companyNameMatches } from "./signals/company.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { dbCompaniesMissingDomain, dbSetCompanyDomain, dbGetCompanyDomain, dbMarkResolveFailed } from "./db.ts";
+import { dbCompaniesMissingDomain, dbSetCompanyDomain, dbGetCompanyDomain, dbMarkResolveFailed, dbCompanyCountries } from "./db.ts";
+import { CC_TLDS, foldDiacritics, transliterate, stripLegalSuffix } from "./geo.ts";
 
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
 const TLDS = ["com", "io", "co", "ai", "net", "org"]; // most common first — we stop at the first verified hit
+const MAX_CANDIDATES = 14;
+const BUDGET_MS = 25000; // whole-resolution wall clock — 14 candidates × 6s could otherwise reach 84s
 
 /** Candidate bare domains for a company name, best-guess first. e.g. "Everhope Oncology" →
- *  everhopeoncology.com, everhope.com, everhopeoncology.io … Capped so one call can't fan out forever. */
-export function domainCandidates(company: string): string[] {
-  const clean = company.toLowerCase().replace(/[®™,.]/g, " ")
-    .replace(/\b(inc|llc|l\.l\.c|ltd|corp|corporation|co|company|the|group|holdings|technologies|technology|labs|software|solutions|systems|global|worldwide)\b/g, " ")
+ *  everhopeoncology.com, everhope.com, everhopeoncology.io …
+ *
+ *  `countries` (ISO alpha-2, strongest first — from the company's ccTLD/job locations) adds that
+ *  country's TLDs to the list, because a UK or German company frequently has no .com at all and used
+ *  to be unresolvable, which then left it with no domain and therefore NO signals of any kind.
+ *  Candidates are interleaved by rank (best stem × best TLD first) rather than grouped by stem, so a
+ *  cap or a timeout cuts off the weak guesses, not the good ones. */
+export function domainCandidates(company: string, countries: string[] = []): string[] {
+  // Strip the legal form in any language ("Acme GmbH" → "Acme"), then fold accents so "Société"
+  // becomes the "societe" a domain actually uses.
+  const clean = foldDiacritics(stripLegalSuffix(company)).toLowerCase().replace(/[®™,.]/g, " ")
+    .replace(/\b(the|group|holdings|technologies|technology|labs|software|solutions|systems|global|worldwide)\b/g, " ")
     .replace(/[^a-z0-9 ]+/g, " ").trim();
   const words = clean.split(/\s+/).filter(Boolean);
-  if (!words.length) return [];
-  const stems = new Set<string>();
-  stems.add(words.join(""));            // fullname → "everhopeoncology"
-  if (words.length > 1) stems.add(words[0]!); // first word → "everhope"
-  if (words.length > 2) stems.add(words.slice(0, 2).join("")); // first two → "everhopeoncology" dup-safe
-  const out: string[] = [];
-  for (const stem of stems) {
+  // Non-Latin names (CJK, Arabic) leave nothing usable after the ASCII filter. Try a romanisation
+  // where one exists (Cyrillic/Greek); otherwise return nothing rather than guess.
+  const fallback = words.length ? [] : transliterate(company).replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  const parts = words.length ? words : fallback;
+  if (!parts.length) return [];
+
+  const stems: string[] = [parts.join("")];                              // "everhopeoncology"
+  if (parts.length > 1) stems.push(parts[0]!);                           // "everhope"
+  if (parts.length > 2) stems.push(parts.slice(0, 2).join(""));          // "everhopeoncology" dup-safe
+  // A company we KNOW is British is likelier to be acme.co.uk than acme.ai, so its own ccTLDs sit
+  // right behind .com rather than at the back of the queue where the budget/cap would cut them off.
+  const ccTlds: string[] = [];
+  for (const cc of countries) for (const t of CC_TLDS[cc] ?? []) if (!ccTlds.includes(t)) ccTlds.push(t);
+  const tlds = [...new Set(["com", ...ccTlds, ...TLDS])];
+
+  // Interleave: rank = stem index + tld index, so (best stem, best tld) leads and the long tail trails.
+  const scored: Array<{ d: string; rank: number }> = [];
+  for (const [si, stem] of stems.entries()) {
     if (stem.length < 2 || stem.length > 40) continue;
-    for (const tld of TLDS) out.push(`${stem}.${tld}`);
+    for (const [ti, tld] of tlds.entries()) scored.push({ d: `${stem}.${tld}`, rank: si * 2 + ti });
   }
-  return out.slice(0, 12);
+  scored.sort((a, b) => a.rank - b.rank);
+  return [...new Set(scored.map((s) => s.d))].slice(0, MAX_CANDIDATES);
 }
 
 /** Extract the site's self-declared name from its HTML <title> / og:site_name. */
@@ -93,15 +116,22 @@ export async function autoResolveAfterFetch(batch = 15): Promise<void> {
 export async function resolveCompanyDomain(company: string): Promise<string | null> {
   const name = (company ?? "").trim();
   if (name.length < 2) return null;
-  for (const cand of domainCandidates(name)) {
+  const countries = dbCompanyCountries(name);   // where this company's jobs are — picks the ccTLDs to try
+  const deadline = Date.now() + BUDGET_MS;
+  for (const cand of domainCandidates(name, countries)) {
+    if (Date.now() > deadline) break;           // bounded wall clock: never let one name stall a batch
     const domain = normalizeOrgDomain(cand);
     if (!domain) continue;
     try {
       const res = await safeFetch(`https://${domain}`, { headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(6000) });
       if (!res.ok) continue;
       const html = (await res.text()).slice(0, 40000);
-      // Accept only on a whole-word/phrase name match either direction (handles "Stripe" vs "Stripe | Payments…").
-      if (siteNames(html).some((n) => n && (companyNameMatches(name, n) || companyNameMatches(n, name)))) return domain;
+      // Accept only on a whole-word/phrase name match either direction (handles "Stripe" vs "Stripe |
+      // Payments…"). Also try the name without its legal form, because a site's own title almost never
+      // carries it — "Zalando SE" never appears on zalando.com, but "ZALANDO" does.
+      const bare = stripLegalSuffix(name);
+      const wanted = bare !== name ? [name, bare] : [name];
+      if (siteNames(html).some((n) => n && wanted.some((w) => companyNameMatches(w, n) || companyNameMatches(n, w)))) return domain;
     } catch { /* candidate unreachable / blocked / timeout → try the next */ }
   }
   return null;

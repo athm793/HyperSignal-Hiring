@@ -26,3 +26,35 @@ test("matches the name as a whole word / phrase", () => {
 test("case-insensitive", () => {
   assert.equal(companyNameMatches("stripe", "STRIPE expands to Brazil"), true);
 });
+
+// ── non-Latin + accented names (the app monitors companies worldwide, not just US/UK ones) ──
+
+test("accents fold on both sides, so either spelling finds the other", () => {
+  assert.equal(companyNameMatches("Société Générale", "Societe Generale posts record quarter"), true);
+  assert.equal(companyNameMatches("Societe Generale", "Société Générale posts record quarter"), true);
+  assert.equal(companyNameMatches("Malmö Energi", "Malmo Energi opens new plant"), true);
+});
+
+test("Han names match at 2 characters and respect a Japanese particle", () => {
+  assert.equal(companyNameMatches("楽天", "楽天が新サービスを発表"), true);   // particle が follows
+  assert.equal(companyNameMatches("楽天", "楽天、100億円を調達"), true);      // ideographic comma
+});
+
+test("a Han name does NOT match a longer company containing it", () => {
+  assert.equal(companyNameMatches("楽天", "楽天モバイルが値下げ"), false);    // 楽天モバイル is a different company
+});
+
+test("Hangul names match at 3 characters with a particle", () => {
+  assert.equal(companyNameMatches("카카오", "카카오가 신규 투자를 유치했다"), true);
+  assert.equal(companyNameMatches("카카오", "카카오뱅크가 상장한다"), false); // 카카오뱅크 is a different company
+});
+
+test("Cyrillic names still need a real word boundary", () => {
+  assert.equal(companyNameMatches("Яндекс", "Яндекс запускает новый сервис"), true);
+  assert.equal(companyNameMatches("Яндекс", "ЯндексМаркет запускает"), false);
+});
+
+test("short non-Latin names below their script's floor are still rejected", () => {
+  assert.equal(companyNameMatches("楽", "楽天が発表"), false);   // 1 Han char
+  assert.equal(companyNameMatches("카카", "카카오가 발표"), false); // 2 Hangul chars
+});

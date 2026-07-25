@@ -1037,6 +1037,17 @@ export function dbDomainCountries(domain: string, companyName?: string | null): 
   return out;
 }
 
+/** Countries a company posts jobs in, most postings first. Used by the domain resolver, which runs
+ *  BEFORE a company has any domain — so it can only key on the name. Empty = unknown. */
+export function dbCompanyCountries(company: string): string[] {
+  const rows = db.prepare(
+    `SELECT country, COUNT(*) c FROM raw_jobs
+     WHERE LOWER(company) = ? AND country IS NOT NULL AND country <> ''
+     GROUP BY country ORDER BY c DESC LIMIT 3`,
+  ).all(company.trim().toLowerCase()) as { country: string }[];
+  return rows.map((r) => r.country);
+}
+
 const markResolveAttempt = db.prepare("INSERT INTO resolve_attempts (company_key, attempted_at) VALUES (?, datetime('now')) ON CONFLICT(company_key) DO UPDATE SET attempted_at = datetime('now')");
 export function dbMarkResolveFailed(company: string): void {
   const key = company.trim().toLowerCase();

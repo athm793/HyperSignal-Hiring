@@ -75,7 +75,7 @@ test("transliterate romanises Cyrillic/Greek and drops scripts it cannot romanis
 
 test("stripLegalSuffix strips international legal forms without eating real names", () => {
   assert.equal(stripLegalSuffix("Monzo Bank Limited"), "Monzo Bank");
-  assert.equal(stripLegalSuffix("Zalando SE"), "Zalando SE");        // SE is not in the list — left alone
+  assert.equal(stripLegalSuffix("Zalando SE"), "Zalando");           // Societas Europaea
   assert.equal(stripLegalSuffix("Acme GmbH"), "Acme");
   assert.equal(stripLegalSuffix("Acme GmbH & Co. KG"), "Acme");
   assert.equal(stripLegalSuffix("Adyen N.V."), "Adyen");

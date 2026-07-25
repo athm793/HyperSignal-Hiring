@@ -173,7 +173,7 @@ export function transliterate(s: string): string {
 // Legal forms across the markets this app now covers. Anchored at the END and applied repeatedly,
 // because "Acme GmbH & Co. KG" needs several passes.
 const CJK_FORMS = /（株）|\(株\)|株式会社|有限会社|合同会社|\(주\)|주식회사|有限公司|股份有限公司/g;
-const LEGAL_SUFFIX = /[,.]?\s*\b(?:inc|incorporated|llc|l\.l\.c|ltd|limited|plc|llp|lp|corp|corporation|co|company|gmbh|mbh|ug|ag|kg|ohg|e\.?v|s\.?a|s\.?a\.?s|sasu|s\.?a\.?r\.?l|sarl|eurl|s\.?l|s\.?l\.?u|s\.?p\.?a|s\.?r\.?l|srl|b\.?v|n\.?v|v\.?o\.?f|ab|asa|as|a\/s|aps|oy|oyj|hf|ehf|sp\.?\s*z\.?\s*o\.?\s*o|de\s*c\.?v|pty\.?\s*ltd|pte\.?\s*ltd|sdn\.?\s*bhd|bhd|pvt\.?\s*ltd|private\s+limited|k\.?k|y\.?k)\b\.?$/i;
+const LEGAL_SUFFIX = /[,.]?\s*\b(?:inc|incorporated|llc|l\.l\.c|ltd|limited|plc|llp|lp|corp|corporation|co|company|gmbh|mbh|ug|ag|kg|kgaa|ohg|se|sca|e\.?v|s\.?a|s\.?a\.?s|sasu|s\.?a\.?r\.?l|sarl|eurl|s\.?l|s\.?l\.?u|s\.?p\.?a|s\.?r\.?l|srl|b\.?v|n\.?v|v\.?o\.?f|ab|asa|as|a\/s|aps|oy|oyj|hf|ehf|sp\.?\s*z\.?\s*o\.?\s*o|de\s*c\.?v|pty\.?\s*ltd|pte\.?\s*ltd|sdn\.?\s*bhd|bhd|pvt\.?\s*ltd|private\s+limited|k\.?k|y\.?k)\b\.?$/i;
 /** Strip the legal form so "Monzo Bank Limited" ≡ "Monzo Bank" and "Acme GmbH" ≡ "Acme".
  *  Never returns empty — "Limited Brands" must survive intact. */
 export function stripLegalSuffix(s: string): string {
