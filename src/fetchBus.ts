@@ -57,3 +57,5 @@ export function fetchDone(key: string, totals: { fetched: number; fresh: number;
 }
 /** Is a fetch currently running for this key? (Used to prevent overlapping manual + scheduled runs.) */
 export function isFetching(key: string): boolean { return active.has(key); }
+/** Is ANY fetch running? Used by auto-quit so closing the window can't kill work in flight. */
+export function isAnyFetching(): boolean { return active.size > 0; }

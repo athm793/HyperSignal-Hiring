@@ -3060,7 +3060,10 @@ $("settingsSave").onclick = async () => {
   const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, companiesHouseKey: $("setChKey").value.trim(), autoResolveDomains: $("setAutoResolve").checked };
   const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json();
-  if (!res.ok) return setMsg(data.error || "Save failed", true);
+  if (!res.ok) { // e.g. a rejected API key — show the reason on the field too, not just the footer
+    if (data.error && /api key|email address|too short|spaces/i.test(data.error)) $("chKeyGuide").innerHTML = `<span style="color:var(--danger)">${esc(data.error)}</span>`;
+    return setMsg(data.error || "Save failed", true);
+  }
   setMsg("Saved ✓", false);
   loadStats(); loadMatches(); // hide-mode toggles affect the table immediately
   setTimeout(closeSettings, 500);

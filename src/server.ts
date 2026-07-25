@@ -13,7 +13,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
-import { testCompaniesHouseKey } from "./signals/companiesHouse.ts";
+import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
 import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
@@ -21,7 +21,7 @@ import { backfillTech } from "./techDetect.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
 import { getClients, reload } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
-import { subscribeFetch, activeFetches, isFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
+import { subscribeFetch, activeFetches, isFetching, isAnyFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
 import { stopSchedules } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
@@ -458,7 +458,15 @@ export function startServer(port: number): void {
     // Preserve fields a partial PUT (e.g. the settings drawer) omits, so they aren't reset.
     const cur = dbGetSettings();
     const autoShutdown = typeof b.autoShutdown === "boolean" ? b.autoShutdown : cur.autoShutdown;
-    const companiesHouseKey = typeof b.companiesHouseKey === "string" ? b.companiesHouseKey.trim().slice(0, 200) : cur.companiesHouseKey;
+    // Reject an obviously-wrong key (autofilled email, stray spaces) instead of storing it and
+    // failing later with a confusing 401 on every check row.
+    let companiesHouseKey = cur.companiesHouseKey;
+    if (typeof b.companiesHouseKey === "string") {
+      const typed = b.companiesHouseKey.trim().slice(0, 200);
+      const problem = companiesHouseKeyProblem(typed);
+      if (problem) return res.status(400).json({ error: problem });
+      companiesHouseKey = typed;
+    }
     const autoResolveDomains = typeof b.autoResolveDomains === "boolean" ? b.autoResolveDomains : cur.autoResolveDomains;
     const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey, autoResolveDomains };
     dbSaveSettings(next);
@@ -474,13 +482,20 @@ export function startServer(port: number): void {
   const liveTabs = new Set<string>();
   let autoQuitTimer: NodeJS.Timeout | null = null;
   const cancelAutoQuit = () => { if (autoQuitTimer) { clearTimeout(autoQuitTimer); autoQuitTimer = null; } };
+  // Work in flight = a fetch, an account check, or a signal check. Quitting mid-fetch aborts the
+  // browser and loses the run (seen in the wild: a hiring.cafe fetch died at page 14 on tab close),
+  // so auto-quit WAITS for idle instead of killing work.
+  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0;
   const maybeScheduleAutoQuit = () => {
     cancelAutoQuit();
     if (!dbGetSettings().autoShutdown || liveTabs.size > 0) return;
-    autoQuitTimer = setTimeout(() => {
+    const tick = () => {
       autoQuitTimer = null;
-      if (dbGetSettings().autoShutdown && liveTabs.size === 0) void gracefulShutdown("dashboard closed");
-    }, 6000);
+      if (!dbGetSettings().autoShutdown || liveTabs.size > 0) return;   // re-opened / turned off meanwhile
+      if (workInFlight()) { autoQuitTimer = setTimeout(tick, 15000); return; } // busy → check again shortly
+      void gracefulShutdown("dashboard closed");
+    };
+    autoQuitTimer = setTimeout(tick, 6000);
   };
   app.post("/api/session/ping", (req, res) => {
     const id = String((req.body ?? {}).id ?? "");
@@ -505,6 +520,7 @@ export function startServer(port: number): void {
   // with a precise diagnosis, so a bad key is caught in Settings instead of erroring on every check row.
   app.post("/api/companies-house/test", async (req, res) => {
     const typed = typeof req.body?.key === "string" ? req.body.key.trim().slice(0, 200) : null;
+    if (typed) { const problem = companiesHouseKeyProblem(typed); if (problem) return res.json({ ok: false, message: problem }); }
     if (typed !== null && typed !== dbGetSettings().companiesHouseKey) {
       dbSaveSettings({ ...dbGetSettings(), companiesHouseKey: typed });
     }
@@ -1034,7 +1050,14 @@ export function startServer(port: number): void {
     const signalKeys = (Array.isArray(req.body?.signals) ? req.body.signals.map(String) : []).filter((k: string) => SIGNAL_PRODUCERS.some((p) => p.key === k));
     if (!signalKeys.length) return res.status(400).json({ error: "Pick at least one signal type" });
     const name = String(req.body?.name ?? "").trim() || `Signal check — ${new Date().toLocaleString()}`;
-    const webhook = typeof req.body?.webhook === "string" ? req.body.webhook.trim() : ""; // optional: POST findings
+    // Optional: POST findings. Validate the shape — an unvalidated typo saves fine and then silently
+    // never delivers (the watchlist path already validates via zod; this one didn't).
+    const webhook = typeof req.body?.webhook === "string" ? req.body.webhook.trim() : "";
+    if (webhook) {
+      let okUrl = false;
+      try { const u = new URL(webhook); okUrl = u.protocol === "http:" || u.protocol === "https:"; } catch { okUrl = false; }
+      if (!okUrl) return res.status(400).json({ error: "That webhook isn't a valid URL — it must start with https:// (or http://)." });
+    }
     const id = randomUUID();
     startSignalCheckRun(id, name, list, signalKeys, false, webhook);
     res.json({ id, name, count: list.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });

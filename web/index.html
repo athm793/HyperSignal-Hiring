@@ -821,8 +821,12 @@
     <div class="sec">UK filings (Companies House)</div>
     <div class="field">
       <label>API key <span class="tip" data-tip="Powers the 'Raised (UK filing)' signal — new share-issue filings at UK Companies House, the UK equivalent of SEC filings. Get a free key at developer.company-information.service.gov.uk: create an application in the LIVE environment (not Sandbox) of type REST API (not Stream), then copy its key. Leave empty and this signal simply stays off — nothing breaks.">i</span></label>
+      <!-- NOT type=password: Chrome ignores autocomplete=off on password fields and silently
+           autofills the saved email/username — which is exactly how an email address ended up
+           saved here as the "API key". A plain text field with autofill disabled can't be hijacked. -->
       <div class="inline" style="gap:8px;align-items:center">
-        <input type="password" id="setChKey" autocomplete="off" placeholder="empty = UK filings signal off" style="max-width:300px" />
+        <input type="text" id="setChKey" name="ch-api-key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore
+               placeholder="empty = UK filings signal off" style="max-width:300px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px" />
         <button class="btn" id="setChKeyTest" type="button">Test key</button>
       </div>
       <div class="guide" id="chKeyGuide">Free from <b>developer.company-information.service.gov.uk</b> — create a <b>Live</b> (not Sandbox) <b>REST</b> application, ~2 minutes. Only needed for the UK share-allotment signal.</div>

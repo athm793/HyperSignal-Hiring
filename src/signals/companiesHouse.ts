@@ -35,9 +35,22 @@ interface ChFiling { transaction_id: string; date: string; type: string; descrip
 
 /** One cheap live probe of the saved key — powers the Settings "Test key" button so a rejected key
  *  gets a precise diagnosis instead of a per-row error in the check grid. */
+/** Obvious not-an-API-key values, caught before we ever call the API. An email getting in here is
+ *  not hypothetical: a browser autofilled one into the old password-type field. */
+export function companiesHouseKeyProblem(key: string): string | null {
+  const k = key.trim();
+  if (!k) return null;
+  if (k.includes("@")) return "That looks like an email address, not an API key (your browser may have autofilled it). Paste the key from your Companies House application.";
+  if (/\s/.test(k)) return "That value contains spaces — an API key has none. Copy just the key.";
+  if (k.length < 20) return `That looks too short for a Companies House key (${k.length} characters; keys are ~36). Copy the whole key.`;
+  return null;
+}
+
 export async function testCompaniesHouseKey(): Promise<{ ok: boolean; message: string }> {
   const key = dbGetSettings().companiesHouseKey.trim();
   if (!key) return { ok: false, message: "No API key saved yet." };
+  const shape = companiesHouseKeyProblem(key);
+  if (shape) return { ok: false, message: shape };
   try {
     const res = await fetch(`${API}/search/companies?q=stripe&items_per_page=1`, { headers: authHeaders(key), signal: AbortSignal.timeout(10000) });
     if (res.status === 401) return { ok: false, message: "Key rejected (401). Most common causes: the application was created in the SANDBOX environment (it must be Live), or it's a Stream key (it must be a REST key). Create a Live REST application and copy its key." };
@@ -69,6 +82,7 @@ export const companiesHouseProducer: SignalProducer = {
   async check(domain, ctx): Promise<ProducerResult> {
     const key = dbGetSettings().companiesHouseKey.trim();
     if (!key) return { facts: { "Companies House": "no API key — add one in Settings" }, signals: [] }; // inert, fail closed
+    if (companiesHouseKeyProblem(key)) return { facts: { "Companies House": "the saved API key looks wrong — re-check it in Settings" }, signals: [] };
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { "Companies House": "no company name resolved" }, signals: [] };
     if (ctx.stop?.()) return { facts: {}, signals: [] };
