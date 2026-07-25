@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getUndelivered, markMatchDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
+import { getUndelivered, countUndelivered, markMatchesDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
 import { ownerFetch } from "./safeFetch.ts";
@@ -68,24 +68,29 @@ function toSignal(r: Record<string, unknown>) {
  */
 export async function deliver(client: ClientConfig): Promise<number> {
   const webhook = client.delivery?.webhook_url?.trim();
-  const rows = getUndelivered(client.name);
-  if (!rows.length) return 0;
+  // Count first, fetch per batch. Reading the entire undelivered backlog up front allocated tens to
+  // hundreds of MB for a client whose webhook had been failing, and blocked the event loop for the
+  // whole read — while the batch size bounded only the payload, never the memory.
+  const totalRows = countUndelivered(client.name);
+  if (!totalRows) return 0;
 
   if (!webhook) {
-    // No webhook configured: mark delivered so the dashboard is the sole sink.
-    for (const r of rows) markMatchDelivered(Number(r.match_id));
+    // No webhook configured: mark delivered so the dashboard is the sole sink. One transaction.
+    const ids = getUndelivered(client.name).map((r) => Number(r.match_id));
+    markMatchesDelivered(ids);
     return 0;
   }
 
   const { webhookBatchSize } = dbGetSettings();
-  const size = webhookBatchSize > 0 ? webhookBatchSize : rows.length;
-  const batches: (typeof rows)[] = [];
-  for (let i = 0; i < rows.length; i += size) batches.push(rows.slice(i, i + size));
+  const size = webhookBatchSize > 0 ? webhookBatchSize : totalRows;
+  const batchTotal = Math.max(1, Math.ceil(totalRows / size));
   const deliveryId = randomUUID();
   let sent = 0;
 
-  for (let b = 0; b < batches.length; b++) {
-    const batch = batches[b]!;
+  for (let b = 0; b < batchTotal; b++) {
+    // Delivered rows drop out of the query, so the next page is always the next undelivered batch.
+    const batch = getUndelivered(client.name, size);
+    if (!batch.length) break;
     const signals = batch.map(toSignal);
     try {
       const res = await ownerFetch(webhook, {
@@ -98,7 +103,7 @@ export async function deliver(client: ClientConfig): Promise<number> {
           "X-HyperSignal-Schema": "2",
           "X-HyperSignal-Client": client.name,
           "X-HyperSignal-Delivery": deliveryId,
-          "X-HyperSignal-Batch": `${b + 1}/${batches.length}`,
+          "X-HyperSignal-Batch": `${b + 1}/${batchTotal}`,
           "X-HyperSignal-Count": String(signals.length),
         },
         body: JSON.stringify({
@@ -106,16 +111,16 @@ export async function deliver(client: ClientConfig): Promise<number> {
           schema_version: 2,
           client: client.name,
           delivery_id: deliveryId,
-          batch: { index: b + 1, total: batches.length, size },
+          batch: { index: b + 1, total: batchTotal, size },
           count: signals.length,        // signals in THIS batch
-          total_count: rows.length,     // signals across the whole delivery
+          total_count: totalRows,       // signals across the whole delivery
           signals,
         }),
       });
-      if (!res.ok) { console.warn(`[deliver:${client.name}] webhook HTTP ${res.status} on batch ${b + 1}/${batches.length} — stopping, ${rows.length - sent} left for retry`); break; }
-      for (const r of batch) markMatchDelivered(Number(r.match_id));
+      if (!res.ok) { console.warn(`[deliver:${client.name}] webhook HTTP ${res.status} on batch ${b + 1}/${batchTotal} — stopping, ${totalRows - sent} left for retry`); break; }
+      markMatchesDelivered(batch.map((r) => Number(r.match_id)));
       sent += signals.length;
-      if (b < batches.length - 1) await new Promise((r) => setTimeout(r, 400)); // pace batches so we don't flood the receiver
+      if (b < batchTotal - 1) await new Promise((r) => setTimeout(r, 400)); // pace batches so we don't flood the receiver
     } catch (e) {
       console.warn(`[deliver:${client.name}] webhook error on batch ${b + 1}: ${(e as Error).message} — will retry next cycle`);
       break;

@@ -15,6 +15,7 @@ const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
 const TLDS = ["com", "io", "co", "ai", "net", "org"]; // most common first — we stop at the first verified hit
 const MAX_CANDIDATES = 14;
 const BUDGET_MS = 25000; // whole-resolution wall clock — 14 candidates × 6s could otherwise reach 84s
+const RESOLVE_WAVE = 4;  // candidates probed concurrently: 14 candidates become 4 waves, not 14 hops
 
 /** Candidate bare domains for a company name, best-guess first. e.g. "Everhope Oncology" →
  *  everhopeoncology.com, everhope.com, everhopeoncology.io …
@@ -118,21 +119,34 @@ export async function resolveCompanyDomain(company: string): Promise<string | nu
   if (name.length < 2) return null;
   const countries = dbCompanyCountries(name);   // where this company's jobs are — picks the ccTLDs to try
   const deadline = Date.now() + BUDGET_MS;
-  for (const cand of domainCandidates(name, countries)) {
-    if (Date.now() > deadline) break;           // bounded wall clock: never let one name stall a batch
-    const domain = normalizeOrgDomain(cand);
-    if (!domain) continue;
+  // Accept only on a whole-word/phrase name match either direction (handles "Stripe" vs "Stripe |
+  // Payments…"). Also try the name without its legal form, because a site's own title almost never
+  // carries it — "Zalando SE" never appears on zalando.com, but "ZALANDO" does.
+  const bare = stripLegalSuffix(name);
+  const wanted = bare !== name ? [name, bare] : [name];
+  const verify = async (domain: string): Promise<string | null> => {
     try {
       const res = await safeFetch(`https://${domain}`, { headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(6000) });
-      if (!res.ok) continue;
+      if (!res.ok) return null;
       const html = (await res.text()).slice(0, 40000);
-      // Accept only on a whole-word/phrase name match either direction (handles "Stripe" vs "Stripe |
-      // Payments…"). Also try the name without its legal form, because a site's own title almost never
-      // carries it — "Zalando SE" never appears on zalando.com, but "ZALANDO" does.
-      const bare = stripLegalSuffix(name);
-      const wanted = bare !== name ? [name, bare] : [name];
-      if (siteNames(html).some((n) => n && wanted.some((w) => companyNameMatches(w, n) || companyNameMatches(n, w)))) return domain;
-    } catch { /* candidate unreachable / blocked / timeout → try the next */ }
+      return siteNames(html).some((n) => n && wanted.some((w) => companyNameMatches(w, n) || companyNameMatches(n, w))) ? domain : null;
+    } catch { return null; }   // unreachable / blocked / timeout
+  };
+  const cands = domainCandidates(name, countries)
+    .map((c) => normalizeOrgDomain(c))
+    .filter((d): d is string => !!d);
+  // Candidates are probed in small concurrent WAVES rather than one at a time. Widening the ccTLD
+  // list took the candidate count from 6 to as many as 14 ("Monzo Bank Limited" with cc=[GB]), and
+  // strictly sequential 6s probes meant one company could occupy the whole 25s budget plus an
+  // in-flight fetch — with POST /api/companies/resolve-domains awaiting a batch of up to 60 before
+  // responding, so the request could legitimately hang for minutes with no progress signal.
+  // Rank order still decides: domainCandidates returns strongest-first and the first hit WITHIN a
+  // wave wins, so a wave never promotes a weaker candidate over a stronger one beside it.
+  for (let i = 0; i < cands.length; i += RESOLVE_WAVE) {
+    if (Date.now() > deadline) break;           // bounded wall clock: never let one name stall a batch
+    const hits = await Promise.all(cands.slice(i, i + RESOLVE_WAVE).map(verify));
+    const best = hits.find((h): h is string => !!h);
+    if (best) return best;
   }
   return null;
 }

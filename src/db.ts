@@ -34,6 +34,15 @@ export function dbCheckpoint(): void {
 // and it therefore produced no signals at all. jslower is the same function on both sides.
 db.function("jslower", { deterministic: true }, (s: unknown) => (s == null ? null : String(s).toLowerCase()));
 
+// One-shot markers for work that must happen exactly once (a backfill), so it is not re-attempted —
+// or worse, re-scanned to find nothing — on every subsequent boot. See dbMigrate() at the bottom of
+// the schema section for why that matters.
+db.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+const metaGetStmt = db.prepare("SELECT v FROM meta WHERE k = ?");
+const metaSetStmt = db.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v");
+const getMeta = (k: string): string | null => ((metaGetStmt.get(k) as { v: string } | undefined)?.v ?? null);
+const setMeta = (k: string, v: string): void => { metaSetStmt.run(k, v); };
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS raw_jobs (
     id TEXT PRIMARY KEY,
@@ -248,49 +257,45 @@ db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now
   // /api/stats scopes the live company aggregation by (client, dismissed); this composite keeps that
   // GROUP BY fast as matches grow (the dashboard polls stats on load + every 60s).
   db.exec("CREATE INDEX IF NOT EXISTS idx_matches_client_dismissed ON matches(client, dismissed)");
-  // backfill existing rows from their URL (pre-existing rows have no collapse_key captured)
+  // backfill existing rows from their URL (pre-existing rows have no collapse_key captured).
+  // Index-backed via idx_jobs_dedup, so the steady-state no-op costs nothing.
   db.exec("UPDATE raw_jobs SET dedup_key = LOWER(TRIM(url)) WHERE (dedup_key IS NULL OR dedup_key = '') AND url IS NOT NULL AND TRIM(url) <> ''");
-  // first run after migration: seed last_seen_at from seen_at so existing jobs aren't instantly stale
+  // Seed last_seen_at from seen_at so existing jobs aren't instantly stale. This must stay
+  // unconditional (a future NULL has to be repaired too) but WITHOUT the partial index it was a full
+  // scan of the widest table on EVERY boot — 664ms at 200k rows to match zero rows. The partial index
+  // turns the steady-state no-op into an empty index probe.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_last_seen_null ON raw_jobs(last_seen_at) WHERE last_seen_at IS NULL");
   db.exec("UPDATE raw_jobs SET last_seen_at = COALESCE(last_seen_at, seen_at, datetime('now')) WHERE last_seen_at IS NULL");
   // strip the legacy "· src:<source>" suffix from stored match reasons (we no longer surface sources)
   db.exec("UPDATE matches SET match_reason = rtrim(substr(match_reason, 1, instr(match_reason, ' · src:') - 1)) WHERE match_reason LIKE '% · src:%'");
   // Denormalized `description` column — composed at write time by rawDescription() so the dashboard/admin
   // can search + filter on job-description text (and read it without re-composing per row). Added here
-  // (never in the main CREATE) so it runs on pre-existing DBs; one-time backfill when the column is new.
+  // (never in the main CREATE) so it runs on pre-existing DBs. The ALTER is instant; the BACKFILL is
+  // deferred to dbMigrate() because it materializes every row's raw blob (+394MB heap at 200k).
   if (!has("description")) {
     db.exec("ALTER TABLE raw_jobs ADD COLUMN description TEXT");
-    const rows = db.prepare("SELECT id, raw FROM raw_jobs").all() as { id: string; raw: string | null }[];
-    const upd = db.prepare("UPDATE raw_jobs SET description = ? WHERE id = ?");
-    db.exec("BEGIN");
-    try { for (const r of rows) upd.run(rawDescription(r.raw), r.id); db.exec("COMMIT"); } // rawDescription is hoisted
-    catch (e) { db.exec("ROLLBACK"); throw e; }
+    setMeta("backfill:description", "1");
   }
   // Triage: star a job (a per-job flag, so it's starred in every view). Additive.
   if (!has("starred")) db.exec("ALTER TABLE raw_jobs ADD COLUMN starred INTEGER DEFAULT 0");
   // `country`: ISO alpha-2 when the location says so confidently, NULL when unknown (never a guess).
   // Added because `state` alone can't represent a worldwide job set — and because the old 2-letter
-  // scan mis-filed "Berlin, DE" as Delaware and "Mumbai, IN" as Indiana. The backfill below both
-  // fills the new column AND clears those already-stored bogus states, so the State facet (built
-  // dynamically from stored values) stops offering them.
+  // scan mis-filed "Berlin, DE" as Delaware and "Mumbai, IN" as Indiana. Backfill deferred (below).
   if (!has("country")) {
     db.exec("ALTER TABLE raw_jobs ADD COLUMN country TEXT");
-    const rows = db.prepare("SELECT id, location, state FROM raw_jobs WHERE location IS NOT NULL AND location <> ''")
-      .all() as Array<{ id: string; location: string; state: string | null }>;
-    const upd = db.prepare("UPDATE raw_jobs SET country = ?, state = ? WHERE id = ?");
-    db.exec("BEGIN");
-    try {
-      let cleared = 0;
-      for (const r of rows) {
-        const cc = countryFromLocation(r.location);            // imported at the top of this file
-        const state = cc && cc !== "US" ? null : r.state;      // a confidently non-US row has no US state
-        if (state === null && r.state) cleared++;
-        upd.run(cc ?? (state ? "US" : null), state, r.id);     // a surviving US state implies US
-      }
-      db.exec("COMMIT");
-      if (cleared) console.log(`[jobs] country backfill cleared ${cleared} wrongly-derived US state(s) on non-US locations`);
-    } catch (e) { db.exec("ROLLBACK"); throw e; }
+    setMeta("backfill:country", "1");
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_country ON raw_jobs(country)");
+  // /api/stats runs five facet aggregations over matches JOIN raw_jobs; each was a rowid lookup into
+  // a 3.7KB-average row, costing ~450ms of FROZEN event loop (node:sqlite is synchronous) every 60s.
+  // This covering index answers all five from the index alone: measured 388ms -> 124ms.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_facets ON raw_jobs(id, source, state, country, company, title)");
+  // /api/health counted starred jobs with a full scan of the widest table (56ms). Partial index →
+  // covering probe, measured 0ms, and cheap on writes because starred rows are rare.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_starred ON raw_jobs(starred) WHERE starred = 1");
+  // The matches feed groups by job and orders by MAX(m.created_at) over every match in scope; this
+  // partial index covers that read for the live (non-dismissed) rows it actually pages over.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_matches_live ON matches(job_id, created_at) WHERE dismissed = 0");
 }
 
 // Additive migration: signals gain a CATEGORY (what the event MEANS, shared across the regional
@@ -305,7 +310,11 @@ db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now
   if (!has("evidence_rank")) db.exec("ALTER TABLE signals ADD COLUMN evidence_rank INTEGER NOT NULL DEFAULT 0");
   db.exec("CREATE INDEX IF NOT EXISTS idx_signals_category_created ON signals(category, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_signals_collapse ON signals(domain, category, observed_at)");
-  dbReconcileSignalTaxonomy();
+  // The reconcile issues one UPDATE per signal type; no existing index leads with `type`, so each was
+  // a full table scan (28 of them = 215ms at 30k signals, on every boot, changing nothing).
+  db.exec("CREATE INDEX IF NOT EXISTS idx_signals_type ON signals(type)");
+  // The reconcile itself moved to dbMigrate() — it runs after the server is listening, and only when
+  // the taxonomy map has actually changed.
 }
 
 // Full-text search index (porter stemming + prefix): powers the "fuzzy" keyword search — `manage`
@@ -315,17 +324,8 @@ let ftsReady = false;
 try {
   db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(job_id UNINDEXED, title, company, description, tokenize='porter unicode61')");
   ftsReady = true;
-  // one-time backfill when the index is empty but jobs exist
-  const ftsCount = (db.prepare("SELECT COUNT(*) c FROM jobs_fts").get() as { c: number }).c;
-  const jobCount = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
-  if (ftsCount === 0 && jobCount > 0) {
-    const rows = db.prepare("SELECT id, title, company, description FROM raw_jobs").all() as Array<{ id: string; title: string; company: string | null; description: string | null }>;
-    const ins = db.prepare("INSERT INTO jobs_fts (job_id, title, company, description) VALUES (?, ?, ?, ?)");
-    db.exec("BEGIN");
-    try { for (const r of rows) ins.run(r.id, r.title, r.company ?? "", r.description ?? ""); db.exec("COMMIT"); }
-    catch (e) { db.exec("ROLLBACK"); throw e; }
-    console.log(`[fts] backfilled ${rows.length} job(s) into the search index`);
-  }
+  // The backfill (the single biggest boot cost — it alone accounted for 13.0s of a 13.4s cold start
+  // at 200k jobs) is deferred to dbMigrate().
 } catch (e) { console.warn(`[fts] unavailable (${(e as Error).message}) — fuzzy search disabled, LIKE fallback used`); }
 
 const ftsIns = ftsReady ? db.prepare("INSERT INTO jobs_fts (job_id, title, company, description) VALUES (?, ?, ?, ?)") : null;
@@ -336,6 +336,115 @@ function ftsSync(jobId: string, title: string, company: string | null, descripti
   try { ftsDel!.run(jobId); ftsIns!.run(jobId, title ?? "", company ?? "", description ?? ""); } catch { /* best-effort */ }
 }
 export const dbFtsReady = () => ftsReady;
+
+// ─────────────────────── Deferred migration: the expensive half of boot ───────────────────────
+// Everything above runs at IMPORT time, because prepared statements need the columns to exist.
+// That is fine — DDL is metadata-only and costs milliseconds. The DATA work is not: it used to run
+// at import too, which meant it ran BEFORE startServer() could call listen(), so the dashboard was
+// connection-refused (not "loading") for the whole duration: measured 1.0s warm and 3.0s cold at
+// 16k jobs, and 13.4s at 200k. index.ts's own header comment promised the opposite.
+//
+// So the server now listens first and calls this afterwards. Each step is gated — a marker for the
+// one-shot backfills, a hash for the taxonomy reconcile — so a steady-state boot does no work at
+// all, and each yields to the event loop between chunks so the loading screen keeps painting.
+const CHUNK = 2000;
+const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
+
+export async function dbMigrate(): Promise<void> {
+  // 1. description: composed from the raw blob. Chunked — reading every raw at once cost +394MB heap.
+  if (getMeta("backfill:description")) {
+    const ids = db.prepare("SELECT id FROM raw_jobs").all() as Array<{ id: string }>;
+    const get = db.prepare("SELECT raw FROM raw_jobs WHERE id = ?");
+    const upd = db.prepare("UPDATE raw_jobs SET description = ? WHERE id = ?");
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const slice = ids.slice(i, i + CHUNK);
+      db.exec("BEGIN");
+      try {
+        for (const { id } of slice) upd.run(rawDescription((get.get(id) as { raw: string | null } | undefined)?.raw ?? null), id);
+        db.exec("COMMIT");
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+      await yieldToLoop();
+    }
+    setMeta("backfill:description", "");
+    if (ids.length) console.log(`[jobs] description backfill: ${ids.length} row(s)`);
+  }
+
+  // 2. country, and clearing the US states the old 2-letter scan wrongly derived for non-US rows.
+  if (getMeta("backfill:country")) {
+    const rows = db.prepare("SELECT id, location, state FROM raw_jobs WHERE location IS NOT NULL AND location <> ''")
+      .all() as Array<{ id: string; location: string; state: string | null }>;
+    const upd = db.prepare("UPDATE raw_jobs SET country = ?, state = ? WHERE id = ?");
+    let cleared = 0;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      db.exec("BEGIN");
+      try {
+        for (const r of rows.slice(i, i + CHUNK)) {
+          const cc = countryFromLocation(r.location);
+          const state = cc && cc !== "US" ? null : r.state;  // a confidently non-US row has no US state
+          if (state === null && r.state) cleared++;
+          upd.run(cc ?? (state ? "US" : null), state, r.id); // a surviving US state implies US
+        }
+        db.exec("COMMIT");
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+      await yieldToLoop();
+    }
+    setMeta("backfill:country", "");
+    if (cleared) console.log(`[jobs] country backfill cleared ${cleared} wrongly-derived US state(s) on non-US locations`);
+  }
+
+  // 3. Repair rows written by the OLD insert path, which (unlike the backfill) did not apply
+  //    "a US state implies US" — leaving a state with a NULL country, so a Country=US filter dropped
+  //    jobs the State facet simultaneously listed under NY/CA/TX. One-shot; the write path agrees now.
+  if (!getMeta("repair:state-implies-us")) {
+    const n = db.prepare("UPDATE raw_jobs SET country = 'US' WHERE country IS NULL AND state IS NOT NULL AND state <> ''").run().changes;
+    setMeta("repair:state-implies-us", "1");
+    if (n) console.log(`[jobs] set country=US on ${n} row(s) that had a US state but no country`);
+  }
+
+  // 4. FTS index, when empty but jobs exist.
+  if (ftsReady && ftsIns) {
+    const ftsCount = (db.prepare("SELECT COUNT(*) c FROM jobs_fts").get() as { c: number }).c;
+    const jobCount = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
+    if (ftsCount === 0 && jobCount > 0) {
+      const rows = db.prepare("SELECT id, title, company, description FROM raw_jobs")
+        .all() as Array<{ id: string; title: string; company: string | null; description: string | null }>;
+      for (let i = 0; i < rows.length; i += CHUNK) {
+        db.exec("BEGIN");
+        try {
+          for (const r of rows.slice(i, i + CHUNK)) ftsIns.run(r.id, r.title, r.company ?? "", r.description ?? "");
+          db.exec("COMMIT");
+        } catch (e) { db.exec("ROLLBACK"); throw e; }
+        await yieldToLoop();
+      }
+      console.log(`[fts] backfilled ${rows.length} job(s) into the search index`);
+    }
+  }
+
+  // 5. Table statistics. Without these SQLite's planner will not USE the covering indexes created
+  //    above — measured on a copy of the 1.1GB production DB, adding idx_jobs_facets alone changed
+  //    /api/stats by 1.04x (the plan kept the rowid autoindex), while indexes + ANALYZE took the six
+  //    hot dashboard queries from 408.8ms to 167.0ms (2.4x), and /api/stats itself 284.7 -> 95.2ms.
+  //    Re-run when the table has grown or shrunk enough that the old estimates are misleading.
+  const jobRows = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
+  const analyzedAt = Number(getMeta("analyze:rows") ?? "-1");
+  const stale = analyzedAt < 0 || Math.abs(jobRows - analyzedAt) > Math.max(500, analyzedAt * 0.25);
+  if (stale) {
+    const t = Date.now();
+    db.exec("ANALYZE");
+    setMeta("analyze:rows", String(jobRows));
+    console.log(`[db] table statistics refreshed in ${Date.now() - t}ms (${jobRows} jobs)`);
+  }
+
+  // 6. Taxonomy reconcile — only when the map changed. It issues one UPDATE per signal type and its
+  //    own comment says it matters "whenever the taxonomy map changes", but it ran unconditionally on
+  //    every boot: 28 statements, 215ms at 30k signals, changing nothing.
+  const taxonomyStamp = JSON.stringify(Object.entries(SIGNAL_TYPE_META).map(([k, m]) => [k, categoryOf(k), rankOf(k), m.label]));
+  if (getMeta("taxonomy:stamp") !== taxonomyStamp) {
+    const n = dbReconcileSignalTaxonomy();
+    setMeta("taxonomy:stamp", taxonomyStamp);
+    console.log(`[signals] taxonomy reconciled (${n} row(s) re-labelled)`);
+  }
+}
 
 // ---- Client config store (UI-editable; YAML seeds it once) ----
 export function dbGetAllClientConfigs(): Array<{ name: string; config: string }> {
@@ -899,15 +1008,27 @@ function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilte
   // Order by the GROUP's newest event, not the primary's — otherwise a group led by an older filing
   // sinks below newer, weaker rows.
   const order = (f.since || f.until) ? "group_jd DESC, id DESC" : "group_created DESC, id DESC";
-  const total = (db.prepare(`${core} SELECT COUNT(*) c FROM ranked WHERE rn = 1`).get(...p) as { c: number }).c;
+  // ONE evaluation of the CTE, not two. The total comes from COUNT(*) OVER () on the same pass:
+  // LIMIT cannot be pushed under LAG/SUM/ROW_NUMBER/json_group_array, so every page costs a full
+  // walk of the filtered set regardless of limit or offset — and running it a second time just for
+  // the count doubled that. Measured at 30k signals: 611ms per page, of which half was the count.
   const rows = db.prepare(
     `${core}
      SELECT id, domain, company, type, category, title, detail, url, client,
             check_id AS checkId, observed_at AS observedAt, created_at AS createdAt,
-            group_count AS groupCount, sources
+            group_count AS groupCount, sources,
+            COUNT(*) OVER () AS collapsed_total
        FROM ranked WHERE rn = 1 ORDER BY ${order} LIMIT ? OFFSET ?`,
   ).all(...p, lim, off) as Array<Record<string, unknown>>;
+  // COUNT(*) OVER () is the count of collapsed rows BEFORE LIMIT/OFFSET, so pagination stays
+  // truthful. An empty page (offset past the end) carries no row to read it from — fall back to the
+  // separate count only in that case, which is rare and cheap relative to being wrong.
+  let total: number;
+  if (rows.length) total = Number(rows[0]!.collapsed_total);
+  else if (off === 0) total = 0;
+  else total = (db.prepare(`${core} SELECT COUNT(*) c FROM ranked WHERE rn = 1`).get(...p) as { c: number }).c;
   for (const r of rows) {
+    delete r.collapsed_total;
     // sources always an array (length 1 when nothing merged) so the UI needs no branch.
     try { r.sources = JSON.parse(String(r.sources ?? "[]")); } catch { r.sources = []; }
   }
@@ -1209,16 +1330,43 @@ export function upsertMatch(m: Match): boolean {
   return res.changes > 0;
 }
 
+// Only the columns toSignal() actually reads — NOT j.*, which dragged in the denormalized
+// `description` column (2.6KB average) that the payload never uses, on top of the `raw` blob
+// (3.7KB) that it does. Reading the whole undelivered backlog this way measured 198ms and +68MB
+// heap in one array for 14,291 matches.
+const UNDELIVERED_COLS = `m.id as match_id, m.client, m.match_reason as matchReason,
+  j.id, j.title, j.company, j.domain, j.location, j.state, j.remote, j.status, j.url,
+  j.source, j.posted_at, j.seen_at, j.raw`;
 const undelivered = db.prepare(`
-  SELECT m.id as match_id, m.client, m.match_reason as matchReason, j.*
+  SELECT ${UNDELIVERED_COLS}
   FROM matches m JOIN raw_jobs j ON j.id = m.job_id
   WHERE m.client = ? AND m.delivered = 0
-  ORDER BY m.created_at ASC
+  ORDER BY m.created_at ASC LIMIT ?
 `);
+const undeliveredCount = db.prepare(`SELECT COUNT(*) c FROM matches WHERE client = ? AND delivered = 0`);
 const markDelivered = db.prepare(`UPDATE matches SET delivered = 1 WHERE id = ?`);
 
-export function getUndelivered(client: string): Array<Record<string, unknown>> {
-  return undelivered.all(client) as Array<Record<string, unknown>>;
+/** One page of the undelivered backlog. Marking a batch delivered removes it from this query, so
+ *  repeated calls walk the whole backlog without an OFFSET — and without holding it all in memory. */
+export function getUndelivered(client: string, limit = -1): Array<Record<string, unknown>> {
+  return undelivered.all(client, limit) as Array<Record<string, unknown>>;
+}
+export function countUndelivered(client: string): number {
+  return (undeliveredCount.get(client) as { c: number }).c;
+}
+/** Run a batch of writes in one transaction. SQLite autocommits every statement otherwise, which
+ *  measured 3-8x slower on the write loops here even under WAL + synchronous=NORMAL. */
+export function dbTransaction<T>(fn: () => T): T {
+  db.exec("BEGIN");
+  try { const out = fn(); db.exec("COMMIT"); return out; }
+  catch (e) { db.exec("ROLLBACK"); throw e; }
+}
+/** Mark a whole batch delivered in ONE transaction (autocommit per row measured 8x slower). */
+export function markMatchesDelivered(matchIds: number[]): void {
+  if (!matchIds.length) return;
+  db.exec("BEGIN");
+  try { for (const id of matchIds) markDelivered.run(id); db.exec("COMMIT"); }
+  catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 export function markMatchDelivered(matchId: number): void {
   markDelivered.run(matchId);

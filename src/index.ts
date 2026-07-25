@@ -6,7 +6,7 @@
 import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
-import { registerTechTagger } from "./db.ts";
+import { registerTechTagger, dbMigrate } from "./db.ts";
 import { seedTechnologiesIfEmpty } from "./techSeed.ts";
 import { tagJobTech, backfillTech, techReady } from "./techDetect.ts";
 import { db as _db } from "./db.ts";
@@ -26,8 +26,14 @@ startServer(port); // listens immediately; the dashboard shows a loading screen 
 
 // Heavy init runs after the server is listening. Deferred a tick so the first page load + readiness
 // poll are served before the synchronous backfill briefly blocks the event loop.
-setTimeout(() => {
+setTimeout(async () => {
   try {
+    // Schema migrations that MOVE DATA (description/country backfills, the FTS index, the taxonomy
+    // reconcile). These used to run at db.ts import time — i.e. before listen() — which is what made
+    // the dashboard connection-refused rather than "loading" for the first 1-13 seconds. Each step is
+    // gated and yields between chunks, so a steady-state boot does nothing and the loading screen
+    // keeps painting while a first-time backfill runs.
+    await dbMigrate();
     // Technology dictionary: seed from the local CSV on first boot, register the ingest-time tagger,
     // and backfill detections over existing jobs if none are recorded yet.
     seedTechnologiesIfEmpty();

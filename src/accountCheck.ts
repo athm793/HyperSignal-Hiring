@@ -10,7 +10,7 @@ import { hcCooldownWait, gateDescConcurrency } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { discoverAndCacheAts, atsAdapter } from "./sources/ats.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin } from "./db.ts";
+import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin, dbTransaction } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { buildSearchState } from "./hiringcafeFilters.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
@@ -132,7 +132,12 @@ export async function runAccountCheck(
     // inserts get stamped with the check's origin tag, so the Jobs database's "Matched by" filter can
     // isolate (and bulk-clean) exactly what this check brought in. Pre-existing rows keep their
     // original attribution — a bad check must not make older data deletable under its name.
-    for (const j of jobs) { if (upsertJob(j) && opts.originTag) dbTagJobOrigin(j.id, opts.originTag); }
+    // One transaction, not one per row. Autocommitting each upsert measured 2.9x slower (289ms vs
+    // 100ms per 500 jobs) and this loop — unlike ingest's — never yields, so the dashboard is frozen
+    // for the whole run. ingest.ts does the same thing correctly; this is that pattern.
+    dbTransaction(() => {
+      for (const j of jobs) { if (upsertJob(j) && opts.originTag) dbTagJobOrigin(j.id, opts.originTag); }
+    });
     const hits: AccountHit[] = [];
     const names = new Set<string>();
     const seen = new Set<string>(); // collapse the same posting listed twice (e.g. two ATS boards)

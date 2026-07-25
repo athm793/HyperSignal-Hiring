@@ -133,10 +133,14 @@ export async function fetchAshby(slug: string, domain: string | null): Promise<R
 /** SmartRecruiters: api.smartrecruiters.com/v1/companies/<slug>/postings — the public posting list.
  *  Heavily used across Europe (Bosch, Visa, Ubisoft…), keyless, and it returns a real country per job.
  *  Descriptions live behind a per-posting call, so we don't fetch them: 1 request per board beats 200. */
-export async function fetchSmartRecruiters(slug: string, domain: string | null): Promise<RawJob[]> {
+export async function fetchSmartRecruiters(slug: string, domain: string | null, opts?: AtsFetchOpts): Promise<RawJob[]> {
   const out: RawJob[] = [];
   const LIMIT = 100, MAX_PAGES = 5; // 500 postings/board is far past any watchlist company's real board
-  for (let page = 0; page < MAX_PAGES; page++) {
+  // Discovery only asks "does this board exist?", which one posting answers. Walking all five pages
+  // for that meant up to 5 SERIAL round trips at ATS_TIMEOUT_MS each (75s) and 500 RawJob objects
+  // built via makeJob and then thrown away — and the EU wave's whole wall time is this walk.
+  const pages = opts?.existenceOnly ? 1 : MAX_PAGES;
+  for (let page = 0; page < pages; page++) {
     const data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
     const items = Array.isArray(data?.content) ? data.content : [];
     for (const j of items) {
@@ -271,7 +275,10 @@ export async function fetchRecruitee(slug: string, domain: string | null): Promi
   }).filter((j: RawJob | null): j is RawJob => !!j);
 }
 
-const FETCHERS: Record<AtsVendor, (slug: string, domain: string | null) => Promise<RawJob[]>> = {
+/** `existenceOnly` = the caller just needs to know whether the board has ANY posting (discovery),
+ *  so a paginated fetcher may stop after the first page. Fetchers that make one request ignore it. */
+export interface AtsFetchOpts { existenceOnly?: boolean }
+const FETCHERS: Record<AtsVendor, (slug: string, domain: string | null, opts?: AtsFetchOpts) => Promise<RawJob[]>> = {
   greenhouse: fetchGreenhouse, lever: fetchLever, ashby: fetchAshby,
   smartrecruiters: fetchSmartRecruiters, personio: fetchPersonio,
   workable: fetchWorkable, recruitee: fetchRecruitee,
@@ -292,7 +299,7 @@ export function candidateSlugs(domain: string): string[] {
 /** Probe one (vendor, slug) — resolves to the slug when the board exists AND lists jobs, else null. */
 async function probe(vendor: AtsVendor, slug: string, domain: string): Promise<{ vendor: AtsVendor; slug: string } | null> {
   try {
-    const jobs = await FETCHERS[vendor](slug, domain);
+    const jobs = await FETCHERS[vendor](slug, domain, { existenceOnly: true });
     return jobs.length ? { vendor, slug } : null; // an empty board is indistinguishable from a wrong slug → treat as miss
   } catch { return null; }
 }

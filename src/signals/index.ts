@@ -51,19 +51,28 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
     // Resolve the company name once per domain, only when a name-keyed producer is enabled.
     let company: string | null = null;
     if (needsCompany) { try { company = await resolveCompanyName(domain); } catch { /* stem fallback inside */ } }
-    for (const key of keys) {
-      const producer = producerByKey(key)!;
-      try {
-        const { signals, flag } = await producer.check(domain, { company });
-        if (flag) dbSetDomainFlag(domain, key, flag.hit, flag.summary); // current-state flag for filtering
-        for (const s of signals) {
-          if (dbInsertSignal({
-            dedupKey: s.dedupKey, domain, company: s.company ?? null, type: s.type, title: s.title,
-            detail: s.detail, url: s.url ?? null, client: client.name, observedAt: s.observedAt ?? null,
-          })) fresh++;
-        }
-      } catch (e) {
-        console.warn(`[signals] ${key}@${domain} failed: ${(e as Error).message}`); // fail-soft, next domain
+    // Producers run CONCURRENTLY for a domain, exactly as checkDomainNow does — this scheduled path
+    // used to await them one after another, so it paid the SUM of their network latencies where the
+    // interactive path pays the MAX. The declared per-producer timeouts add up to ~176s per domain
+    // plus a Playwright page, which a 50-domain watchlist cannot fit into an hourly schedule. Each
+    // producer already bounds its own network concurrency, which is the invariant checkDomainNow
+    // relies on. Results are applied after the fan-out so the DB writes stay serial and ordered.
+    const results = await Promise.all(keys.map(async (key) => {
+      try { return { key, out: await producerByKey(key)!.check(domain, { company }) }; }
+      catch (e) {
+        console.warn(`[signals] ${key}@${domain} failed: ${(e as Error).message}`); // fail-soft
+        return null;
+      }
+    }));
+    for (const r of results) {
+      if (!r) continue;
+      const { signals, flag } = r.out;
+      if (flag) dbSetDomainFlag(domain, r.key, flag.hit, flag.summary); // current-state flag for filtering
+      for (const s of signals) {
+        if (dbInsertSignal({
+          dedupKey: s.dedupKey, domain, company: s.company ?? null, type: s.type, title: s.title,
+          detail: s.detail, url: s.url ?? null, client: client.name, observedAt: s.observedAt ?? null,
+        })) fresh++;
       }
     }
     await new Promise((r) => setImmediate(r)); // don't starve the dashboard between domains
