@@ -92,10 +92,14 @@ export async function resolveCompanyBatch(names: string[]): Promise<{ resolved: 
 /** Work through the WHOLE missing-domain backlog one bounded batch at a time. Returns what happened
  *  plus how many remain, so callers (UI loop / post-fetch hook) can continue or report honestly. */
 export async function resolveMissingDomains(max: number): Promise<{ resolved: Array<{ company: string; domain: string }>; failed: string[]; remaining: number }> {
-  const { items } = dbCompaniesMissingDomain(Math.max(1, Math.min(max, 60)));
+  // Ask for ONLY what each call needs. Both statements in dbCompaniesMissingDomain re-walk the same
+  // grouped HAVING aggregate (~145ms on the production DB) and it used to run all four per batch —
+  // two of them discarded — which is ~0.3s of blocked event loop thrown away per batch, ~48 batches
+  // deep on a real backlog. Now: one for the page, one for what is left afterwards.
+  const { items } = dbCompaniesMissingDomain(Math.max(1, Math.min(max, 60)), 7, "items");
   if (!items.length) return { resolved: [], failed: [], remaining: 0 };
   const { resolved, failed } = await resolveCompanyBatch(items);
-  return { resolved, failed, remaining: dbCompaniesMissingDomain(1).total };
+  return { resolved, failed, remaining: dbCompaniesMissingDomain(1, 7, "total").total };
 }
 
 // Post-fetch auto-resolve: at most one run at a time (fetches can overlap), bounded batch per fetch.

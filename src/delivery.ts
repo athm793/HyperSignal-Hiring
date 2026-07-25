@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings, dbRecordDelivery } from "./db.ts";
+import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, markSignalsDelivered, countUndeliveredSignals, SIGNAL_BACKLOG_CAP, dbGetSettings, dbRecordDelivery } from "./db.ts";
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
 import { ownerFetch } from "./safeFetch.ts";
@@ -149,15 +149,23 @@ export async function deliver(client: ClientConfig): Promise<number> {
 /**
  * POST undelivered non-hiring SIGNALS (funding, tech changes, velocity, …) to the client's webhook —
  * the exact same machinery as job matches: batched by webhookBatchSize, 2xx-gated marking, stop on
- * the first failure so nothing is ever double-sent. Payload event is "signals.new" and each item
- * carries `signal_type` so a Zapier/Slack route can branch per type.
+ * the first failure. Payload event is "signals.new" and each item carries `signal_type` so a
+ * Zapier/Slack route can branch per type.
+ *
+ * AT-LEAST-ONCE, not exactly-once. A batch is marked delivered only AFTER its POST returns 2xx, so
+ * anything that ends the process between the receiver accepting the batch and the mark landing
+ * (a crash, the auto-quit timer) re-sends that batch next cycle. This is the deliberate trade: the
+ * other order would silently DROP a batch whose POST never arrived, and a duplicate is recoverable
+ * where a loss is not. Every payload carries `delivery_id` + `batch` so a receiver can dedupe.
+ * (The comments here used to claim "nothing is ever double-sent", which is the opposite of what
+ * the code does.)
  */
 // Legacy hyphen-prefix "family" ("funding-form-d" → "funding") — imported from the taxonomy so there
 // is ONE definition. Kept solely so route keys saved before categories existed keep working.
 
-/** POST a set of signal rows to ONE webhook — batched, 2xx-gated, stop-on-first-failure (nothing is
- *  ever double-sent), each delivered row marked. `source` labels the payload/headers. Shared by
- *  watchlist routing and one-off checks. */
+/** POST a set of signal rows to ONE webhook — batched, 2xx-gated, stop-on-first-failure, each
+ *  delivered batch marked in one transaction. At-least-once; see the note above. `source` labels
+ *  the payload/headers. Shared by watchlist routing and one-off checks. */
 async function postSignalRows(webhook: string, rows: Array<Record<string, unknown>>, source: string): Promise<number> {
   if (!rows.length) return 0;
   const { webhookBatchSize } = dbGetSettings();
@@ -196,7 +204,7 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
         }),
       });
       if (!res.ok) { const m = `HTTP ${res.status} on batch ${b + 1}/${batches.length} — ${rows.length - sent} left for retry`; console.warn(`[deliver-signals:${source}] webhook ${m}`); dbRecordDelivery(source, false, m); break; }
-      for (const r of batch) markSignalDelivered(Number(r.id));
+      markSignalsDelivered(batch.map((r) => Number(r.id)));   // one transaction, not one fsync per row
       sent += items.length;
       if (b < batches.length - 1) await new Promise((r) => setTimeout(r, 400));
     } catch (e) {
@@ -211,19 +219,27 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
 export async function deliverSignals(client: ClientConfig): Promise<number> {
   const rows = getUndeliveredSignals(client.name);
   if (!rows.length) return 0;
+  // The read is capped. Say so rather than letting a truncated cycle read as "that was everything" —
+  // the remainder goes out on the next cycle, which is a fact the operator should see, not infer.
+  if (rows.length >= SIGNAL_BACKLOG_CAP) {
+    const left = countUndeliveredSignals(client.name) - rows.length;
+    console.log(`[deliver-signals:${client.name}] backlog capped at ${SIGNAL_BACKLOG_CAP} this cycle — ${left} still queued`);
+  }
   const defaultHook = (client.delivery?.webhook_url ?? "").trim();
   const routes = client.signal_webhooks ?? {};
   // Route each signal to its family-specific webhook (else the exact type, else the default). Signals
   // with no matching sink are marked delivered (dashboard-only). Group by target so each webhook batches.
   const groups = new Map<string, Array<Record<string, unknown>>>();
+  const unrouted: number[] = [];
   for (const r of rows) {
     // Lookup order is legacy-first so no existing config silently reroutes when categories land:
     // legacy family → exact type → CATEGORY (the new, preferred key) → the client's default webhook.
     const hook = (routes[legacyFamily(String(r.type))] ?? routes[String(r.type)]
       ?? routes[categoryOf(String(r.type))] ?? defaultHook).trim();
-    if (!hook) { markSignalDelivered(Number(r.id)); continue; }
+    if (!hook) { unrouted.push(Number(r.id)); continue; }
     const g = groups.get(hook) ?? []; g.push(r); groups.set(hook, g);
   }
+  markSignalsDelivered(unrouted);  // dashboard-only signals: one transaction, not one per row
   let sent = 0;
   for (const [hook, grp] of groups) sent += await postSignalRows(hook, grp, client.name);
   return sent;
@@ -235,6 +251,6 @@ export async function deliverCheckSignals(checkId: string, webhook: string | und
   const rows = getUndeliveredCheckSignals(checkId);
   if (!rows.length) return 0;
   const hook = (webhook ?? "").trim();
-  if (!hook) { for (const r of rows) markSignalDelivered(Number(r.id)); return 0; }
+  if (!hook) { markSignalsDelivered(rows.map((r) => Number(r.id))); return 0; }
   return postSignalRows(hook, rows, `check:${checkId.slice(0, 8)}`);
 }

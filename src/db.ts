@@ -59,6 +59,9 @@ export function dbCheckpoint(): void {
  *  inherited keys, so only the columns actually listed can ever match. */
 const sortMap = (m: Record<string, string>): Record<string, string> =>
   Object.assign(Object.create(null) as Record<string, string>, m);
+/** sortMap for a registry whose values are not strings. Same purpose: a user-supplied key must
+ *  never resolve to an inherited Object.prototype member. */
+const nullProto = <T extends object>(m: T): T => Object.assign(Object.create(null) as T, m);
 
 // SQLite's built-in LOWER() only folds ASCII: lower('ŠKODA') is 'Škoda', while JavaScript's
 // toLowerCase() gives 'škoda'. Keys are WRITTEN from JS (company_key = company.trim().toLowerCase())
@@ -315,7 +318,12 @@ db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now
   db.exec("CREATE INDEX IF NOT EXISTS idx_matches_client_dismissed ON matches(client, dismissed)");
   // backfill existing rows from their URL (pre-existing rows have no collapse_key captured).
   // Index-backed via idx_jobs_dedup, so the steady-state no-op costs nothing.
-  db.exec("UPDATE raw_jobs SET dedup_key = LOWER(TRIM(url)) WHERE (dedup_key IS NULL OR dedup_key = '') AND url IS NOT NULL AND TRIM(url) <> ''");
+  // jslower(), not SQLite's LOWER(). LOWER() is ASCII-only, so a URL containing a non-ASCII
+  // character (an IDN host, a percent-free path segment) was WRITTEN with one fold and later
+  // looked up with JavaScript's Unicode toLowerCase() — the write-with-one-fold/read-with-the-
+  // other split this file's header calls out as silent data loss. Every other writer and reader of
+  // dedup_key already uses the JS fold; this backfill was the last holdout.
+  db.exec("UPDATE raw_jobs SET dedup_key = jslower(TRIM(url)) WHERE (dedup_key IS NULL OR dedup_key = '') AND url IS NOT NULL AND TRIM(url) <> ''");
   // Seed last_seen_at from seen_at so existing jobs aren't instantly stale. This must stay
   // unconditional (a future NULL has to be repaired too) but WITHOUT the partial index it was a full
   // scan of the widest table on EVERY boot — 664ms at 200k rows to match zero rows. The partial index
@@ -529,6 +537,20 @@ export async function dbMigrate(): Promise<void> {
     if (moved) console.log(`[signal-check] moved ${moved} result(s) from ${rows.length} run(s) into signal_check_results`);
   }
 
+  // 2d. Drop company_rollup. A removed feature left the table behind — 67,479 rows / 4.2 MB in the
+  //     production file — with no CREATE TABLE in this file and no query anywhere in the repo that
+  //     reads, writes or purges it. It is carried in every backup and every VACUUM, and it reads to
+  //     the next person as live state. The reclaimed pages come back on the next incremental vacuum.
+  if (!getMeta("migrate:drop-company-rollup")) {
+    const present = db.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name='company_rollup'").get() as { c: number };
+    if (present.c) {
+      const n = (db.prepare("SELECT COUNT(*) c FROM company_rollup").get() as { c: number }).c;
+      db.exec("DROP TABLE company_rollup");
+      console.log(`[db] dropped the orphaned company_rollup table (${n} stale row(s))`);
+    }
+    setMeta("migrate:drop-company-rollup", "1");
+  }
+
   // 3. Repair rows written by the OLD insert path, which (unlike the backfill) did not apply
   //    "a US state implies US" — leaving a state with a NULL country, so a Country=US filter dropped
   //    jobs the State facet simultaneously listed under NY/CA/TX. One-shot; the write path agrees now.
@@ -643,7 +665,7 @@ export function dbUpsertClientConfig(name: string, configJson: string): void {
   upsertClient.run(name, configJson);
 }
 export function dbDeleteClient(name: string): void {
-  db.exec("BEGIN"); // atomic: never leave matches/rollups orphaned by a partial delete
+  db.exec("BEGIN"); // atomic: never leave matches orphaned by a partial delete
   try {
     db.prepare("DELETE FROM clients WHERE name = ?").run(name);
     db.prepare("DELETE FROM matches WHERE client = ?").run(name);
@@ -871,23 +893,35 @@ export function dbCountOldJobs(days: number): number {
   ).get(`-${days} days`) as { c: number };
   return row.c;
 }
-/** Hard-delete jobs older than `days` and their matches. Returns deleted job count. */
+/** Hard-delete jobs older than `days` and their matches. Returns deleted job count.
+ *
+ *  ONE transaction across all five tables. As five autocommitted statements, anything that
+ *  interrupted the sequence (a crash, the auto-quit timer, a power cut) left jobs whose matches,
+ *  technologies, origins or FTS rows were already gone — or orphan child rows with no parent.
+ *  The id set is also resolved ONCE: each statement re-evaluated `datetime('now', ?)`, so a purge
+ *  straddling a day boundary could delete a child row whose parent the last statement then spared. */
 export function dbPurgeOldJobs(days: number): number {
-  const cutoff = `-${days} days`;
-  db.prepare(
-    "DELETE FROM matches WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
-  ).run(cutoff);
-  db.prepare(
-    "DELETE FROM job_origins WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
-  ).run(cutoff);
-  db.prepare( // keep parity with the single/bulk delete paths — else purged jobs leak orphan tech rows
-    "DELETE FROM job_technologies WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
-  ).run(cutoff);
-  if (ftsReady) db.prepare(
-    "DELETE FROM jobs_fts WHERE job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))",
-  ).run(cutoff);
-  const res = db.prepare("DELETE FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)").run(cutoff);
-  return Number(res.changes);
+  const ids = (db.prepare(
+    "SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)",
+  ).all(`-${days} days`) as { id: string }[]).map((r) => r.id);
+  if (!ids.length) return 0;
+  let deleted = 0;
+  db.exec("BEGIN");
+  try {
+    // Chunked to stay under SQLite's variable limit (999 by default) on a large purge.
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const ph = chunk.map(() => "?").join(",");
+      db.prepare(`DELETE FROM matches WHERE job_id IN (${ph})`).run(...chunk);
+      db.prepare(`DELETE FROM job_origins WHERE job_id IN (${ph})`).run(...chunk);
+      // parity with the single/bulk delete paths — else purged jobs leak orphan tech rows
+      db.prepare(`DELETE FROM job_technologies WHERE job_id IN (${ph})`).run(...chunk);
+      if (ftsReady) db.prepare(`DELETE FROM jobs_fts WHERE job_id IN (${ph})`).run(...chunk);
+      deleted += Number(db.prepare(`DELETE FROM raw_jobs WHERE id IN (${ph})`).run(...chunk).changes);
+    }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  return deleted;
 }
 
 // ---- Reversible "hide old jobs" (per-search or all) ----
@@ -942,7 +976,7 @@ export function dbRestoreHidden(scope?: MatchScope): number {
   return Number(db.prepare(`UPDATE matches SET dismissed = 0 WHERE dismissed = 1${sc.sql}`).run(...sc.params).changes);
 }
 
-/** Purge matches + rollups whose client no longer exists (self-heal after deletes/races). */
+/** Purge matches whose client no longer exists (self-heal after deletes/races). */
 export function dbPurgeOrphans(): number {
   const m = db.prepare("DELETE FROM matches WHERE client NOT IN (SELECT name FROM clients)").run();
   return Number(m.changes);
@@ -952,14 +986,31 @@ export function dbPurgeOrphans(): number {
 
 /** (Re)compute employer domain. Targets rows not yet computed (NULL) and rows that DID resolve
  *  to a domain (non-empty) so an expanded platform denylist corrects them; pure-'' rows are skipped. */
+// Bump when extractDomain's rules change, to re-derive every row once. Without this the function
+// has no way to roll out a smarter extractor, which is what the old catch-all predicate was really
+// for — at the cost of never converging.
+const DOMAIN_RULES_VERSION = "1";
+/** Fill in raw_jobs.domain from the posting URL. Converges: after the one-shot re-derive it only
+ *  visits rows that have never been computed, so a config reload does no work at all.
+ *
+ *  The old predicate was `WHERE domain IS NULL OR domain <> ''` — which selects the rows that
+ *  ALREADY HAVE a domain (3,567 of them in production) and skips the 12,708 whose URL yields
+ *  none. It re-ran the same UPDATEs on every boot and every config save, one of the ~600ms
+ *  freezes a save used to cause, and it never revisited the empty ones it was named for. */
 export function dbBackfillDomains(): number {
-  const rows = db.prepare("SELECT id, url FROM raw_jobs WHERE domain IS NULL OR domain <> ''").all() as { id: string; url: string }[];
-  if (!rows.length) return 0;
-  const upd = db.prepare("UPDATE raw_jobs SET domain = ? WHERE id = ?");
+  const reDerive = getMeta("backfill:domain-rules") !== DOMAIN_RULES_VERSION;
+  const rows = db.prepare(
+    reDerive ? "SELECT id, url FROM raw_jobs" : "SELECT id, url FROM raw_jobs WHERE domain IS NULL",
+  ).all() as { id: string; url: string }[];
+  if (!rows.length) { if (reDerive) setMeta("backfill:domain-rules", DOMAIN_RULES_VERSION); return 0; }
+  // The extra predicate makes `changes` mean "actually differed", so the return value is a real
+  // count of corrections rather than a count of rows visited.
+  const upd = db.prepare("UPDATE raw_jobs SET domain = ? WHERE id = ? AND (domain IS NULL OR domain <> ?)");
   let changed = 0;
   db.exec("BEGIN");
   try {
-    for (const r of rows) { const d = extractDomain(r.url) ?? ""; const res = upd.run(d, r.id); changed += Number(res.changes); }
+    for (const r of rows) { const d = extractDomain(r.url) ?? ""; changed += Number(upd.run(d, r.id, d).changes); }
+    if (reDerive) setMeta("backfill:domain-rules", DOMAIN_RULES_VERSION);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   return changed;
@@ -986,8 +1037,8 @@ export function dbStatusCounts(client?: string, clients?: string[]): { open: num
      FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}`).get(...p) as { o: number; c: number };
   return { open: row.o ?? 0, closed: row.c ?? 0 };
 }
-/** Rename a client across config + matches + rollups (keeps its history). Atomic: a crash mid-rename
- * must not leave both old+new client rows, or matches renamed while rollups aren't (or vice-versa). */
+/** Rename a client across config + matches (keeps its history). Atomic: a crash mid-rename must not
+ * leave both old+new client rows, or the clients row renamed while its matches are not. */
 export function dbRenameClient(oldName: string, newName: string, configJson: string): void {
   db.exec("BEGIN");
   try {
@@ -1045,10 +1096,19 @@ export function dbGetAtsBoards(domain: string): AtsBoardRow[] {
   return rows.map(({ checkedAt: _drop, ...r }) => r);
 }
 /** Persist a probe result set: the found boards, plus negative markers for vendors that returned nothing. */
+const ATS_VENDORS = ["greenhouse", "lever", "ashby", "smartrecruiters", "personio", "workable", "recruitee"];
+/** Record one domain's ATS probe: a row per vendor, hit or miss. ONE transaction — as 7-14
+ *  autocommits it was an fsync per row (measured 3.7x slower over 500 domains), against this
+ *  file's own pattern everywhere else. It also makes the probe atomic: a half-written probe used
+ *  to leave some vendors recorded and others not, which reads as "we checked and it wasn't there". */
 export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; slug: string }>): void {
   const hitV = new Set(found.map((f) => f.vendor));
-  for (const f of found) atsUpsert.run(domain, f.vendor, f.slug, 1);
-  for (const v of ["greenhouse", "lever", "ashby", "smartrecruiters", "personio", "workable", "recruitee"]) if (!hitV.has(v)) atsUpsert.run(domain, v, null, 0);
+  db.exec("BEGIN");
+  try {
+    for (const f of found) atsUpsert.run(domain, f.vendor, f.slug, 1);
+    for (const v of ATS_VENDORS) if (!hitV.has(v)) atsUpsert.run(domain, v, null, 0);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 
 // Fast id-existence probe for the scrapers' incremental early-stop (a page of already-stored jobs
@@ -1334,9 +1394,13 @@ export function dbListCurrentSignals(f: { q?: string; limit?: number; offset?: n
   if (f.q) { w.push(`(df.domain LIKE ? OR df.summary LIKE ? OR ${companyExpr} LIKE ?)`); const like = `%${f.q}%`; p.push(like, like, like); }
   const clause = `WHERE ${w.join(" AND ")}`;
   const total = (db.prepare(`SELECT COUNT(*) c FROM domain_flags df ${clause}`).get(...p) as { c: number }).c;
+  // ORDER BY must end on the table's full key. domain_flags is PK (domain, producer) and one
+  // per-domain check writes every producer's flag in the same second, so (checked_at, domain) left
+  // whole groups of rows tied — SQLite is free to order ties differently per query, which made rows
+  // repeat on one page and vanish from the next.
   const items = db.prepare(
     `SELECT df.domain, df.producer, df.summary, df.checked_at AS checkedAt, ${companyExpr} AS company
-     FROM domain_flags df ${clause} ORDER BY df.checked_at DESC, df.domain ASC LIMIT ? OFFSET ?`,
+     FROM domain_flags df ${clause} ORDER BY df.checked_at DESC, df.domain ASC, df.producer ASC LIMIT ? OFFSET ?`,
   ).all(...p, Math.min(f.limit ?? 15, 200), Math.max(f.offset ?? 0, 0)) as Array<Record<string, unknown>>;
   return { total, items };
 }
@@ -1432,7 +1496,13 @@ export function dbGetCompanyDomain(company: string): { domain: string; source: s
 /** Matched companies with NO domain from any source — no job domain, no override — skipping companies
  *  whose resolution failed within the retry window (negative cache). Returns display names, most
  *  recently active first, plus the total backlog so callers can report progress honestly. */
-export function dbCompaniesMissingDomain(limit: number, retryDays = 7): { items: string[]; total: number } {
+/** Companies with no known website, oldest-relevant last. The grouped HAVING aggregate is the
+ *  expensive part (~145ms on the production DB), and it is run TWICE — once for the page, once
+ *  for the total. Callers that only need one of the two pass `want` and skip the other; a
+ *  "resolve all" loop asked for both four times per batch and used one. */
+export function dbCompaniesMissingDomain(
+  limit: number, retryDays = 7, want: "both" | "items" | "total" = "both",
+): { items: string[]; total: number } {
   const base = `
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     WHERE m.dismissed = 0 AND j.company IS NOT NULL AND j.company <> ''
@@ -1442,8 +1512,10 @@ export function dbCompaniesMissingDomain(limit: number, retryDays = 7): { items:
        AND NOT EXISTS (SELECT 1 FROM resolve_attempts ra WHERE ra.company_key = jslower(j.company)
                         AND ra.attempted_at > datetime('now', ?))`;
   const win = `-${Math.max(1, retryDays)} days`;
-  const total = (db.prepare(`SELECT COUNT(*) c FROM (SELECT 1 ${base})`).get(win) as { c: number }).c;
-  const rows = db.prepare(`SELECT j.company AS company ${base} ORDER BY MAX(j.seen_at) DESC LIMIT ${Math.max(1, limit)}`).all(win) as { company: string }[];
+  const total = want === "items" ? 0
+    : (db.prepare(`SELECT COUNT(*) c FROM (SELECT 1 ${base})`).get(win) as { c: number }).c;
+  const rows = want === "total" ? []
+    : db.prepare(`SELECT j.company AS company ${base} ORDER BY MAX(j.seen_at) DESC LIMIT ${Math.max(1, limit)}`).all(win) as { company: string }[];
   return { items: rows.map((r) => r.company), total };
 }
 /** Countries this company operates in, strongest evidence first: its domain's ccTLD, then the
@@ -1565,21 +1637,44 @@ export function dbDeleteSignalCheck(id: string): void {
 }
 
 // Webhook delivery for signals — mirrors the matches path (2xx-gated, batched, stop-on-failure).
+// Both readers are CAPPED. Selecting the entire undelivered set and materialising it in one JS array
+// is the unbounded-materialisation defect already fixed on the matches path, left unfixed on its
+// twin — and a backlog that built up while an endpoint was down has no natural size limit. The cap is
+// per CALL, not per delivery: delivered rows drop out of the predicate, so the next cycle takes the
+// rest. Oldest first, so the backlog drains in order.
+export const SIGNAL_BACKLOG_CAP = 5000;
+const SIGNAL_COLS = "id, domain, company, type, category, evidence_rank, title, detail, url, observed_at, created_at";
 export function getUndeliveredSignals(client: string): Array<Record<string, unknown>> {
   return db.prepare(
-    `SELECT id, domain, company, type, category, evidence_rank, title, detail, url, observed_at, created_at
-     FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0 ORDER BY created_at ASC`,
+    `SELECT ${SIGNAL_COLS} FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0
+     ORDER BY created_at ASC, id ASC LIMIT ${SIGNAL_BACKLOG_CAP}`,
   ).all(client) as Array<Record<string, unknown>>;
 }
 /** Undelivered signals from a one-off check (for its optional webhook). */
 export function getUndeliveredCheckSignals(checkId: string): Array<Record<string, unknown>> {
   return db.prepare(
-    `SELECT id, domain, company, type, category, evidence_rank, title, detail, url, observed_at, created_at
-     FROM signals WHERE check_id = ? AND delivered = 0 AND dismissed = 0 ORDER BY created_at ASC`,
+    `SELECT ${SIGNAL_COLS} FROM signals WHERE check_id = ? AND delivered = 0 AND dismissed = 0
+     ORDER BY created_at ASC, id ASC LIMIT ${SIGNAL_BACKLOG_CAP}`,
   ).all(checkId) as Array<Record<string, unknown>>;
 }
+/** How many undelivered rows are left after a capped read — so a caller can say "N left for the next
+ *  cycle" instead of silently truncating. */
+export function countUndeliveredSignals(client: string): number {
+  return (db.prepare("SELECT COUNT(*) c FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0")
+    .get(client) as { c: number }).c;
+}
+const markSigDelivered = db.prepare("UPDATE signals SET delivered = 1 WHERE id = ?");
 export function markSignalDelivered(id: number): void {
-  db.prepare("UPDATE signals SET delivered = 1 WHERE id = ?").run(id);
+  markSigDelivered.run(id);
+}
+/** Mark MANY signals delivered in ONE transaction. The per-row call above autocommits (and fsyncs)
+ *  once per row — O(rows) disk syncs on a delivery of any size. The matches path was wrapped for
+ *  exactly this reason (markMatchesDelivered); its twin was not. */
+export function markSignalsDelivered(ids: number[]): void {
+  if (!ids.length) return;
+  db.exec("BEGIN");
+  try { for (const id of ids) markSigDelivered.run(id); db.exec("COMMIT"); }
+  catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 
 // ---- Triage: star a job (per-job flag) ----
@@ -1608,7 +1703,9 @@ export function upsertJob(j: RawJob): boolean {
   const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
   if (canon) { // dupe of an existing posting → touch it, and let it learn a description it lacked
     (j.status === "closed" ? touchClosed : touchJob).run(canon.id);
-    if (desc) { upgradeDesc.run(rawStr, desc, rawStr, canon.id); ftsSyncFromRow(canon.id); }
+    // A row that just LEARNED a description is the case retagTech exists for: the insert path
+    // tagged the pre-enrichment summary, and this is where the full text arrives.
+    if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, canon.id).changes) > 0) { ftsSyncFromRow(canon.id); retagTech(canon.id); }
     return false;
   }
   const res = insertJob.run(
@@ -1617,7 +1714,7 @@ export function upsertJob(j: RawJob): boolean {
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
-    if (desc) upgradeDesc.run(rawStr, desc, rawStr, j.id);
+    if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, j.id).changes) > 0) retagTech(j.id);
     ftsSyncFromRow(j.id);
   } else {
     ftsSync(j.id, j.title, j.company ?? null, desc); // newly inserted → index it
@@ -1642,6 +1739,22 @@ const updJobRaw = db.prepare("UPDATE raw_jobs SET raw = ?, description = ? WHERE
 export function dbUpdateJobRaw(id: string, rawJson: string): void {
   updJobRaw.run(rawJson, rawDescription(rawJson), id);
   ftsSyncFromRow(id);
+  retagTech(id);
+}
+
+/** Re-run technology detection over a job's CURRENT title + description.
+ *
+ *  Only the insert path tagged, using the pre-enrichment summary — so the scraped full job
+ *  description, which is the entire point of the enrichment pass, never had its technologies
+ *  detected, and an admin edit left job_technologies describing the old text. Replace rather than
+ *  add, so a technology removed from the description also disappears from the index. */
+function retagTech(id: string): void {
+  if (!tagTech) return;
+  const row = db.prepare("SELECT title, description FROM raw_jobs WHERE id = ?").get(id) as
+    { title: string | null; description: string | null } | undefined;
+  if (!row) return;
+  db.prepare("DELETE FROM job_technologies WHERE job_id = ?").run(id);
+  tagTech(id, `${row.title ?? ""} ${row.description ?? ""}`);
 }
 
 // Which one-off run inserted a job. Written by Account Checks (origin "ac:<check-id>") for the jobs
@@ -1721,7 +1834,7 @@ export function markMatchDeliveredByJobClient(jobId: string, client: string): vo
  *  same role across ATS boards, or picked up by a keyword search AND an /org/ scan). Keeps one row
  *  per group (prefer open + resolved-domain + oldest), re-points each duplicate's matches onto the
  *  survivor (UPDATE OR IGNORE so a client that matched both keeps a single match), deletes the
- *  leftovers, and refreshes affected company rollups. Returns groups collapsed + rows removed. */
+ *  leftovers. Returns groups collapsed + rows removed. */
 export function dbDedupeJobs(): { groups: number; removed: number } {
   const rows = db.prepare(
     `SELECT id, COALESCE(NULLIF(dedup_key, ''), NULLIF(LOWER(TRIM(url)), ''), source || ':' || external_id) AS k,
@@ -1805,7 +1918,12 @@ export interface QueryGroup { combinator: "AND" | "OR"; children: Array<QueryCon
 
 type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list" | "fts" | "tech";
 // json_extract expressions read the rich facet set stored on every hiring.cafe/ATS job's raw payload.
-const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
+// sortMap() (null prototype) for the same reason as every other lookup gate in this file, and
+// more so: FIELD_SQL's value is interpolated into SQL TEXT. A query naming the field
+// "constructor" or "toString" reached a live Object.prototype member instead of undefined, so the
+// "unknown field" guard did not fire and the lookup blew up further in — a 500-class TypeError
+// surfaced to the user as a 400. This was the last registry left un-converted.
+const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = nullProto({
   anytext: { expr: "", type: "fts" }, // full-text fuzzy across title+company+description (FTS5)
   title: { expr: "j.title", type: "text" }, company: { expr: "j.company", type: "text" },
   description: { expr: "j.description", type: "text" }, location: { expr: "j.location", type: "text" },
@@ -1824,8 +1942,8 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
   tools: { expr: "json_extract(j.raw,'$.tools')", type: "list" },
   tech: { expr: "", type: "tech" },       // detected technology (job_technologies ⋈ technologies by name)
   monitor: { expr: "", type: "monitor" }, // special: compiles to an EXISTS over matches.client
-};
-const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
+});
+const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = nullProto({
   text: new Set(["contains", "ncontains", "eq", "neq", "empty", "nempty", "matches", "nmatches"]),
   enum: new Set(["is", "isnot", "anyof", "noneof", "empty", "nempty"]),
   bool: new Set(["istrue", "isfalse"]),
@@ -1835,7 +1953,7 @@ const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
   list: new Set(["has", "nhas", "empty", "nempty"]),
   fts: new Set(["matches", "nmatches"]),
   tech: new Set(["has", "nhas", "anyof", "noneof", "empty", "nempty"]),
-};
+});
 // FTS column filter for a given text field (which raw_jobs column the fuzzy match scopes to).
 const FTS_COLUMN: Record<string, string> = sortMap({ title: "title", company: "company", description: "description" });
 const isGroup = (n: QueryCond | QueryGroup): n is QueryGroup => Array.isArray((n as QueryGroup).children);

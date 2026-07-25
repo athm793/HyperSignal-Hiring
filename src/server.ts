@@ -1,6 +1,7 @@
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs,
   dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbHideJob, dbUnhideJob, dbSweepClosed, dbStatusCounts,
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
@@ -21,7 +22,7 @@ import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
-import { getClients, reload } from "./engine.ts";
+import { getClients, reload, reloadAsync } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, isAnyFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
 import { stopSchedules } from "./scheduler.ts";
@@ -197,7 +198,59 @@ export function startServer(port: number): void {
     if (e.type === "entity.parse.failed") { res.status(400).json({ error: "The request body was not valid JSON." }); return; }
     next(err);
   });
+  // Gzip the three text assets. 475 KB uncompressed, 128 KB gzipped (index.html 82->19 KB,
+  // app.js 299->88 KB, styles.css 94->21 KB). Hand-rolled rather than pulling in `compression`:
+  // this is the only place that needs it and it is ~15 lines.
+  //
+  // Cache-Control is deliberately left at express.static's default (max-age=0 + ETag). These files
+  // change on every app update and the revalidation is a 304 over loopback — caching them harder
+  // would serve a stale dashboard after an upgrade, which costs more than the round trip saves.
+  //
+  // Buffer-then-compress rather than a streaming wrapper: the three files are ~300 KB at most and
+  // express.static has already read them into memory, so buffering costs nothing and avoids the two
+  // ways a streaming wrapper gets this wrong — writing a gzip header onto a 304 (which must have no
+  // body) and leaving a stale Content-Length behind.
+  app.use((req, res, next) => {
+    if (!/\.(html|js|css|svg)$/i.test(req.path) && req.path !== "/") return next();
+    if (!/\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) return next();
+    res.setHeader("Vary", "Accept-Encoding");   // set even when we don't compress, or a shared cache mixes them up
+    const end = res.end.bind(res);
+    const chunks: Buffer[] = [];
+    const collect = (c: unknown) => { if (c != null) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))); };
+    res.write = ((chunk: unknown) => { collect(chunk); return true; }) as typeof res.write;
+    res.end = ((chunk?: unknown) => {
+      if (typeof chunk !== "function") collect(chunk);
+      const body = Buffer.concat(chunks);
+      // 204/304 carry no body, and an already-encoded response is not ours to touch.
+      if (!body.length || res.statusCode !== 200 || res.getHeader("Content-Encoding")) {
+        res.setHeader("Content-Length", String(body.length));
+        return end(body.length ? body : undefined);
+      }
+      const gz = gzipSync(body, { level: 6 });
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Content-Length", String(gz.length));
+      return end(gz);
+    }) as typeof res.end;
+    next();
+  });
   app.use(express.static(WEB_DIR));
+
+  // Readiness gate, SERVER-side. dbMigrate runs after listen() and MOVES DATA (description and
+  // country backfills, the FTS index rebuild, the taxonomy reconcile), but every data route
+  // answered normally the whole time — so a query issued during that window could read a
+  // half-migrated schema and get a confidently wrong answer with nothing in the response to say
+  // so. The dashboard's loading screen only covered its own first load; a reload, a second tab, a
+  // curl or a webhook consumer bypassed it entirely.
+  //
+  // 503 + Retry-After is the honest answer: "ask again in a moment", not a wrong number. Only data
+  // routes are gated — /api/ready and /api/health must answer so the loading screen can poll, and
+  // static assets must serve so there is something to show.
+  const READY_EXEMPT = new Set(["/api/ready", "/api/health"]);
+  app.use("/api", (req, res, next) => {
+    if (_ready || READY_EXEMPT.has(req.baseUrl + req.path) || READY_EXEMPT.has(req.path)) return next();
+    res.setHeader("Retry-After", "1");
+    res.status(503).json({ error: "Starting up — the database is still being prepared. Retry in a moment.", ready: false });
+  });
 
   // Resolve a kind ("search"/"watchlist") to its client names — scopes the per-tab "All" view so the
   // Client Monitoring and Account Monitoring tabs never bleed into each other.
@@ -713,11 +766,19 @@ export function startServer(port: number): void {
   // with a precise diagnosis, so a bad key is caught in Settings instead of erroring on every check row.
   app.post("/api/companies-house/test", async (req, res) => {
     const typed = typeof req.body?.key === "string" ? req.body.key.trim().slice(0, 200) : null;
-    if (typed) { const problem = companiesHouseKeyProblem(typed); if (problem) return res.json({ ok: false, message: problem }); }
-    if (typed !== null && typed !== dbGetSettings().companiesHouseKey) {
+    if (typed) { const problem = companiesHouseKeyProblem(typed); if (problem) return res.status(400).json({ ok: false, message: problem }); }
+    // An EMPTY string means "test what is already saved", not "clear it". `typed !== null` treated
+    // "" as a new value and wrote it, so pressing Test on a form whose password field had been
+    // cleared (or never populated, which is how the UI renders a saved key) silently DESTROYED the
+    // stored key — and then reported whatever testing an empty key returns. Clearing the key is the
+    // Settings save path's job; a test never writes unless it was given something to write.
+    if (typed && typed !== dbGetSettings().companiesHouseKey) {
       dbSaveSettings({ ...dbGetSettings(), companiesHouseKey: typed });
     }
-    res.json(await testCompaniesHouseKey());
+    const result = await testCompaniesHouseKey();
+    // A failed test answered HTTP 200 with an error body, so anything reading the status (a proxy
+    // log, a retry policy, a future caller) saw success.
+    res.status(result.ok ? 200 : 502).json(result);
   });
 
   // Live count of jobs older than ?days (for the settings preview, before saving).
@@ -948,7 +1009,9 @@ export function startServer(port: number): void {
   // background. The reconcile can take a moment on a large job pool (esp. a broad new search that
   // matches many historical jobs), and there's no reason to hold the Save button hostage to it —
   // the config is already saved + scheduled; matches populate right after.
-  const reloadSoon = () => setImmediate(() => { try { reload(); } catch (e) { console.error("[clients] post-save reconcile failed:", (e as Error).message); } });
+  // reloadAsync, not reload: this fires while the user is looking at the dashboard, so the
+  // reconcile yields between steps instead of blocking the server for the whole sequence.
+  const reloadSoon = () => { void reloadAsync().catch((e: unknown) => console.error("[clients] post-save reconcile failed:", (e as Error).message)); };
   app.put("/api/clients/:name", (req, res) => {
     try {
       const oldName = req.params.name;

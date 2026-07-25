@@ -92,7 +92,18 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
       }
 
       if (!next) break;
-      url = next.startsWith("http") ? next : BASE + next;
+      // The href comes from the page we just scraped, and page.goto is the one outbound navigation
+      // in the codebase that does not go through safeFetch. A hostile or compromised upstream page
+      // could point it anywhere — including a file:// path or an internal host. Resolve it against
+      // BASE and require the result to stay on SimplyHired over http(s).
+      let nextUrl: URL;
+      try { nextUrl = new URL(next, BASE); } catch { break; }
+      const okHost = nextUrl.hostname === "www.simplyhired.com" || nextUrl.hostname.endsWith(".simplyhired.com");
+      if (!/^https?:$/.test(nextUrl.protocol) || !okHost) {
+        console.warn(`[simplyhired] refusing off-site pagination link: ${next.slice(0, 120)}`);
+        break;
+      }
+      url = nextUrl.href;
       await jitter(2500, 5000); // human-like pause between pages
     }
 

@@ -27,7 +27,9 @@ interface FtsFiling { name: string; cik: string; form: string; date: string; acc
 async function ftsFilings(company: string): Promise<FtsFiling[]> {
   const url = `https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(`"${company}"`)}&forms=D,8-K,S-1`;
   const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
-  if (!res.ok) return [];
+  // THROW, don't return []. Collapsing a 429/5xx into an empty array made "SEC rate-limited us"
+  // indistinguishable from "this company has never filed" — and EDGAR rate-limits aggressively.
+  if (!res.ok) throw new Error(`EDGAR HTTP ${res.status}`);
   const data = await res.json() as { hits?: { hits?: Array<{ _source?: Record<string, unknown> }> } };
   const out: FtsFiling[] = [];
   for (const h of data.hits?.hits ?? []) {
@@ -57,8 +59,14 @@ export const edgarProducer: SignalProducer = {
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { EDGAR: "no company name resolved" }, signals: [] };
-    let filings: FtsFiling[] = [];
-    try { filings = await ftsFilings(company); } catch { /* network — fail soft below */ }
+    // A lookup that FAILED is not a company with no filings. Every other producer distinguishes
+    // these two ("unavailable — will retry next scan" vs a real measurement); EDGAR reported both
+    // as the definitive `no filings found`, so a rate-limited scan silently told the user a filer
+    // had never raised. It also wrote that non-answer into the baseline, so the real filings would
+    // later diff as brand new.
+    let filings: FtsFiling[];
+    try { filings = await ftsFilings(company); }
+    catch (e) { return { facts: { EDGAR: `lookup unavailable (${(e as Error).message}) — will retry next scan` }, signals: [] }; }
     if (!filings.length) return { facts: { EDGAR: `no filings found for "${company}"` }, signals: [] };
 
     const now = Date.now();

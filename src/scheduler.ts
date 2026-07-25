@@ -115,10 +115,18 @@ export function startSchedules(clients: ClientConfig[]): number {
     const fire = async () => {
       // Never let a failed scheduled fetch escape as an unhandled rejection — log and let the next
       // firing try again. (The manual route has its own .catch; this is the scheduled equivalent.)
-      try { await runClientSources(client, clients, undefined, { scheduled: true }); }
+      let skipped = false;
+      try { skipped = !!(await runClientSources(client, clients, undefined, { scheduled: true }))?.skipped; }
       catch (e) { console.error(`[scheduler] ${client.name} fetch failed: ${(e as Error).message}`); }
       // Non-hiring signals (velocity, tech changes, …) for clients that enabled them: run the
       // producers over the client's domains, then deliver new signals through the same webhook.
+      //
+      // The overlap guard has to cover this too. runClientSources claims a key and returns
+      // { skipped: true } when the previous firing is still going — but that result was discarded
+      // and the signals scan ran anyway, with no lock of its own. On a schedule shorter than a scan
+      // (a 50-domain watchlist can take minutes) two scans ran concurrently over the same domains,
+      // both diffing against the same baseline and racing to advance it.
+      if (skipped) { console.log(`[scheduler] ${client.name} still running — skipping this firing`); return; }
       if (client.signals?.length) {
         try {
           const fresh = await runClientSignals(client);

@@ -38,7 +38,12 @@ export const atsSwitchProducer: SignalProducer = {
         const newVendor = Object.keys(state).find((v) => !priorVendors.includes(v)) ?? Object.keys(state)[0]!;
         const url = BOARD_URL[newVendor]?.(state[newVendor]!) ?? null;
         signals.push({
-          dedupKey: `ats-switched:${domain}:${after}`, type: "ats-switched",
+          // The key needs the ORIGIN too. Keyed on the destination alone, a company that goes
+          // Lever -> Ashby -> Lever never fires the second Lever move: ON CONFLICT(dedup_key) DO
+          // NOTHING drops it as a duplicate of the first. from->to makes each distinct transition
+          // its own event while still being idempotent — re-observing the SAME transition (which is
+          // what a re-scan sees until the vendor set changes again) is still suppressed.
+          dedupKey: `ats-switched:${domain}:${before || "none"}->${after}`, type: "ats-switched",
           title: `ATS changed: ${before || "none"} → ${after}`,
           url,
           detail: { from: before || null, to: after, boards: state },
