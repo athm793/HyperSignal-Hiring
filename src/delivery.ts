@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getUndelivered, countUndelivered, markMatchesDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
+import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
 import { ownerFetch } from "./safeFetch.ts";
@@ -75,9 +75,11 @@ export async function deliver(client: ClientConfig): Promise<number> {
   if (!totalRows) return 0;
 
   if (!webhook) {
-    // No webhook configured: mark delivered so the dashboard is the sole sink. One transaction.
-    const ids = getUndelivered(client.name).map((r) => Number(r.match_id));
-    markMatchesDelivered(ids);
+    // No webhook configured: the dashboard is the sole sink, so retire the backlog in ONE
+    // statement. This used to read every undelivered row — each with its full raw JSON blob — into
+    // an array just to collect match ids, which is the unbounded materialization the batching work
+    // in this file exists to avoid.
+    markAllUndeliveredDelivered(client.name);
     return 0;
   }
 

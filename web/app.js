@@ -257,12 +257,18 @@ function syncHash() {
   if (location.hash === want) return;
   history.pushState(null, "", want);
 }
-function applyHash() {
+// The set of real views, read from the sidebar so it can never drift from the markup.
+const knownView = (v) => !!v && !!document.querySelector(`.side-item[data-view="${CSS.escape(v)}"]`);
+/** @param force - at boot, render even when the hash names the view state already claims to be on
+ *  (state.view starts at "clients", so "#/clients" would otherwise no-op into a blank shell). */
+function applyHash(force = false) {
   const [, view, sub] = (location.hash || "").replace(/^#\/?/, "/").split("/");
   if (!view) return;
+  // A stale bookmark or a typo used to hide every section and leave an empty page with no way back.
+  if (!knownView(view)) { if (force) showView(localStorage.getItem("se_view") || "home"); return; }
   hashApplying = true;
   try {
-    if (view !== state.view) showView(view);
+    if (force || view !== state.view) showView(view);
     // No sub-segment means the DEFAULT sub-tab, not "leave whatever is showing" — otherwise going
     // Feed → Checks and pressing Back restored the URL but left Checks on screen.
     if (view === "signals") { const want = sub || "feed"; if (want !== sigTab) sigShowTab(want); }
@@ -284,7 +290,10 @@ function showView(view) {
   if (changing) requestAnimationFrame(() => {
     const main = $("mainContent");
     if (!main || main.contains(document.activeElement)) return;
-    const h = main.querySelector(".view-title, h1, h2");
+    // The VISIBLE heading. querySelector returns the first match in document order, which is always
+    // the Home view's <h2> — display:none on 7 of the 8 views — so focusing it did nothing at all
+    // and the announcement never happened anywhere but Home.
+    const h = [...main.querySelectorAll("h1, h2")].find((n) => n.offsetParent !== null);
     const target = h || main;
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
     target.focus({ preventScroll: true });
@@ -511,19 +520,37 @@ document.addEventListener("keydown", (e) => {
 function msClose(panel) {
   if (!panel || !panel.classList.contains("open")) return;
   panel.classList.remove("in");
-  setTimeout(() => panel.classList.remove("open", "flip"), 150); // let the exit play, like od's close()
+  // "closing" goes on NOW so msToggle can tell a panel that is on its way out from an open one.
+  // Without it, the 150ms exit window left `open` set, so a click landing in that window was read
+  // as another close and the panel simply refused to reopen — the classic swallowed second click.
+  panel.classList.add("closing");
+  clearTimeout(panel._msT);
+  // Keep the handle: reopening inside the 150ms window must CANCEL this, or the stale timer fires
+  // afterwards and strips `open` off the panel the user just reopened.
+  panel._msT = setTimeout(() => panel.classList.remove("open", "flip", "closing"), 150); // let the exit play, like od's close()
 }
 function msCloseAll(except) {
   document.querySelectorAll(".ms-panel").forEach((p) => { if (p !== except) msClose(p); });
 }
 function msToggle(panel, btn) {
-  if (panel.classList.contains("open")) { msClose(panel); return; }
+  // A panel mid-exit still carries `open`; treat it as closed so a quick re-click reopens it.
+  if (panel.classList.contains("open") && !panel.classList.contains("closing")) { msClose(panel); return; }
   msCloseAll(panel);
+  // Cancel the exit timer from a close that is still mid-flight. Without this the stale timer fires
+  // ~150ms after the reopen and strips `open` off the panel the user just reopened — it would blink
+  // open and shut on a fast double-click.
+  clearTimeout(panel._msT);
+  panel.classList.remove("closing");
   panel.classList.add("open");                       // display:block first so scrollHeight is real
   const r = btn.getBoundingClientRect(), below = window.innerHeight - r.bottom;
   const need = Math.min(320, panel.scrollHeight || 320);
   panel.classList.toggle("flip", below < need && r.top > below);
+  // rAF gives the transition a frame to start from, but it must not be the ONLY thing that makes
+  // the panel visible: a background or unfocused window can defer rAF indefinitely, and the panel's
+  // base style is opacity:0, so the dropdown would sit there open, clickable and completely
+  // invisible. Belt and braces — whichever fires first wins, adding a class twice is a no-op.
   requestAnimationFrame(() => panel.classList.add("in"));
+  setTimeout(() => { if (panel.classList.contains("open")) panel.classList.add("in"); }, 30);
 }
 
 const _loadSeq = Object.create(null);
@@ -665,8 +692,8 @@ function openTechInJobs(name) {
   // Clear the Jobs database's existing state FIRST. Keeping the old page offset and text filters
   // meant a drill-in could land on page 3 of a technology with 20 jobs and show "no records" while
   // the toast said the opposite — the filter was applied on top of a scope the user had left behind.
-  admReset();
-  adm.techSel.length = 0; adm.techSel.push(name);
+  admClearScope();                    // a real clear — admReset() only rewound the page offset
+  adm.techSel.push(name);
   buildTechFilter("msAdmTechPanel", "msAdmTechBtn", adm.techSel, admReset);
   showView("admin"); // loads the Jobs database with the technology filter applied
   toast(`Showing jobs that mention ${name}`);
@@ -1112,7 +1139,13 @@ function openSignalDrawer(s) {
       ${s.observedAt && s.observedAt !== s.createdAt ? `<div class="jd-fact"><span class="jd-fk">Recorded</span><span class="jd-fv">${esc(fmtTime(s.createdAt))}</span></div>` : ""}
     </div>`;
   const open = $("sigDOpen");
-  if (s.url) { open.href = s.url; open.style.display = ""; } else open.style.display = "none";
+  // Validate before trusting: this URL is producer-supplied (a news item, an SEC filing, an ad
+  // library page), and this was the one anchor in the app assigning .href with no scheme check —
+  // javascript:, data: and vbscript: all reached it. Note it uses the same test as safeUrl() but
+  // NOT safeUrl() itself: that HTML-escapes its result, which is right for markup and wrong for a
+  // DOM property, where it would turn every "&" in a query string into "&amp;".
+  const su = /^https?:\/\//i.test(String(s.url ?? "").trim()) ? String(s.url).trim() : "";
+  if (su) { open.href = su; open.style.display = ""; } else open.style.display = "none";
   $("sigDDismiss").onclick = async () => {
     try { await fetch(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
     closeSigDrawer(); loadSignals({ background: true });
@@ -1481,8 +1514,11 @@ async function scOpenDetail(id) {
 $("scDetailBack").onclick = () => { scCloseStream(); scShow("list"); scLoadList(); };
 $("scStop").onclick = async () => {
   if (!scId) return;
-  await mutate("/api/signal-checks/" + encodeURIComponent(scId) + "/stop", { method: "POST" }, "Could not stop the check");
-  toast("Stopping — in-flight domains finish first");
+  // mutate() returns null and has ALREADY shown the error toast when the call failed. This was the
+  // one call site that ignored that, so a failed stop showed "Could not stop the check" immediately
+  // followed by "Stopping…" — two contradictory toasts, and the user believed the second.
+  const r = await mutate("/api/signal-checks/" + encodeURIComponent(scId) + "/stop", { method: "POST" }, "Could not stop the check");
+  if (r) toast("Stopping — in-flight domains finish first");
 };
 $("scDownload").onclick = () => { if (scId) window.open("/api/signal-checks/" + encodeURIComponent(scId) + "/export", "_blank"); };
 $("scDelete").onclick = async () => {
@@ -2172,10 +2208,17 @@ $("verifyBtn").onclick = async () => {
   // Calling stop() unconditionally closed the stream (killing that retry), re-enabled the button and
   // claimed failure — while the server carried on verifying, so the message was false and the user
   // could start a second run on top of the first. acStreamDetail already makes this distinction.
-  es.addEventListener("error", (e) => {
-    if (!e.data) return;   // no payload → transient reconnect, let EventSource handle it
-    stop();
-    toast("Verify failed (connection lost).", true);
+  // Tell a transient blip from a real failure by READYSTATE, not by e.data: this stream only ever
+  // sends start/progress/done, so `if (!e.data) return` matched every error and stop() could never
+  // run — a dropped connection left the button stuck on "Verifying n/m…" forever while EventSource
+  // silently reconnected and the server started the whole sweep again from the top.
+  let retries = 0;
+  es.addEventListener("error", () => {
+    if (es.readyState === EventSource.CLOSED) { stop(); toast("Verify failed (connection lost).", true); return; }
+    // CONNECTING: the browser is retrying by itself. Each retry re-runs the sweep server-side, so
+    // this is capped rather than left to loop.
+    if (++retries > 3) { stop(); toast("Verify kept losing the connection — stopped.", true); return; }
+    btn.textContent = `Reconnecting… (${retries}/3)`;
   });
 };
 $("dedupeBtn").onclick = async () => {
@@ -2440,14 +2483,21 @@ function buildTechFilter(panelId, btnId, sel, onChange) {
   panel.onclick = (e) => e.stopPropagation();
   btn.onclick = (e) => {
     e.stopPropagation();
-    msCloseAll(panel);
-    const open = panel.classList.toggle('open');
-    panel.style.transform = ""; // reset any prior flip
-    if (open) {
+    // Go through the SHARED msToggle. This used to be its own `classList.toggle('open')`, which
+    // stopped working the moment .ms-panel gained a base `opacity: 0` that only `.in` clears — the
+    // Technology dropdown still opened, occupied layout and took clicks, while being completely
+    // invisible. One open/close path per component class is the fix; it also picks up the exit
+    // animation, edge-flip and close-on-Escape that this copy never had.
+    const wasOpen = panel.classList.contains("open");
+    msToggle(panel, btn);
+    panel.style.marginLeft = "";                       // reset any prior horizontal nudge
+    if (!wasOpen) {
       // Keep the dropdown in-viewport regardless of where the trigger wrapped to (esp. mobile).
+      // Nudge with margin, NOT transform: transform is what msToggle animates, so writing an inline
+      // one here would cancel the entrance and re-break the panel in a subtler way.
       const r = panel.getBoundingClientRect();
       const over = r.right - (window.innerWidth - 8);
-      if (over > 0) panel.style.transform = `translateX(${-Math.min(over, Math.max(0, r.left - 8))}px)`;
+      if (over > 0) panel.style.marginLeft = `${-Math.min(over, Math.max(0, r.left - 8))}px`;
       setTimeout(() => input.focus(), 0);
     }
   };
@@ -3993,6 +4043,22 @@ function admPaintPager() {
 }
 const admPaintSel = () => { $("admSelCount").textContent = adm.sel.size ? `${adm.sel.size} selected` : ""; };
 function admReset() { adm.offset = 0; adm.sel.clear(); loadAdmin(); }
+// Put the Jobs database back to an unfiltered scope. admReset() only rewinds the page and the
+// selection, so a drill-in that called it still inherited whatever search text, dropdowns and
+// advanced conditions the user had left behind — landing on "No records" while the toast said the
+// opposite. Anything that opens the view with its OWN filter must start from a clean scope.
+function admClearScope() {
+  $("admQ").value = "";
+  $("admFuzzy").checked = false;
+  for (const id of ["admSource", "admStatus", "admMatches", "admSince", "admMonitor", "admHasDesc"]) {
+    const el = $(id);
+    if (el) el.value = el.options[0]?.value ?? "";   // the od wrapper patches .value, so the pill repaints
+  }
+  delete state.adv["admin"];                          // drop any saved advanced-condition tree
+  try { localStorage.setItem("se_adv", JSON.stringify(state.adv)); } catch { /* quota — not fatal */ }
+  adm.techSel.length = 0;
+  adm.offset = 0; adm.sel.clear();
+}
 for (const id of ["admSource", "admStatus", "admMatches", "admSince"]) $(id).onchange = admReset;
 let admT; $("admQ").oninput = () => { clearTimeout(admT); admT = setTimeout(admReset, 250); };
 $("admFuzzy").onchange = () => { if ($("admQ").value) admReset(); };
@@ -4403,8 +4469,15 @@ function evalCond(c, hit, cs) {
   if (boot) { boot.classList.add("hidden"); setTimeout(() => { boot.style.display = "none"; }, 400); }
   // A URL hash wins over the remembered tab, so a refresh or a shared link lands where it says.
   const hashView = (location.hash || "").replace(/^#\/?/, "").split("/")[0];
-  showView(hashView || localStorage.getItem("se_view") || "home"); // else the Accounts home; returning users keep their last tab
-  applyHash(); // restores a Signals sub-tab from the hash
+  if (hashView) {
+    // The hash already says where to go — let applyHash drive the whole thing. Calling showView
+    // first ran syncHash(), which rewrote "#/signals/checks" down to "#/signals" (sigTab is still
+    // its "feed" default at that point) BEFORE applyHash could read the sub-tab, so every deep link
+    // and every refresh on a Signals sub-tab silently landed back on Feed.
+    applyHash(true);
+  } else {
+    showView(localStorage.getItem("se_view") || "home"); // the Accounts home; returning users keep their last tab
+  }
   labelFields();       // name every .field control that only had a visual caption
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   refreshUnseenBadges(); // sidebar NEW badges from the last-seen watermarks

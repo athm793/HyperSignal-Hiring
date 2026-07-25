@@ -3,6 +3,7 @@
 // resume paused tasks) runs in the background and flips the "ready" flag when done. Fetching happens
 // on the per-client schedules + the manual button — never synchronously on boot — so a scraper error
 // can't take down the dashboard.
+import "./env.ts";   // MUST be first: populates process.env from .env before any module reads it
 import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
@@ -33,7 +34,19 @@ setTimeout(async () => {
     // the dashboard connection-refused rather than "loading" for the first 1-13 seconds. Each step is
     // gated and yields between chunks, so a steady-state boot does nothing and the loading screen
     // keeps painting while a first-time backfill runs.
-    await dbMigrate();
+    // The migration is one-time housekeeping (backfills, index stats). Everything after it — the
+    // scheduler, the tech tagger, resuming paused checks — is what the app IS, and none of it
+    // depends on the migration having finished. Sharing one try/catch meant a single failed
+    // backfill silently skipped all of it and then called markReady(), so the dashboard opened
+    // looking healthy with no schedules running and no way to tell. Isolate it: log loudly,
+    // degrade to "search may be incomplete", and still bring the app up.
+    try {
+      await dbMigrate();
+    } catch (e) {
+      console.error("[boot] one-time database migration FAILED — the app is starting anyway, but"
+        + " fuzzy search and some backfilled fields may be incomplete until it succeeds on a"
+        + " later boot:", (e as Error).message);
+    }
     // Technology dictionary: seed from the local CSV on first boot, register the ingest-time tagger,
     // and backfill detections over existing jobs if none are recorded yet.
     seedTechnologiesIfEmpty();

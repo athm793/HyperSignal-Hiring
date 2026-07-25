@@ -88,11 +88,16 @@ export function startServer(port: number): void {
 
   // ---- Local-only guard ------------------------------------------------------------------------
   // This dashboard has no login: every route is fully trusted, and several destructive ones
-  // (purge-old, shutdown, bulk-delete) take no body and no confirmation. That is only safe while
-  // the sole thing able to reach them is a browser on this machine, so there are two independent
-  // locks: the socket binds to loopback (see listen() at the bottom of this file), and this guard
-  // rejects anything whose Host or Origin says it came from elsewhere. The guard is what still
-  // holds if someone sets HOST=0.0.0.0 to reach the dashboard from their phone.
+  // (purge-old, shutdown, bulk-delete) take no body and no confirmation. The ONE thing that makes
+  // that safe is the socket binding to loopback (see listen() at the bottom of this file).
+  //
+  // The Host check below is NOT a second lock — the Host header is client-controlled, so anything
+  // that can reach the port can send "Host: localhost". Its real and only job is to stop DNS
+  // rebinding, where a hostile page resolves its own name to 127.0.0.1 and thereby becomes
+  // same-origin with us. It is enforced only while we are actually bound to loopback; if the
+  // operator sets HOST to something reachable, they have deliberately exposed an unauthenticated
+  // app and the boot warning says so, so pretending to check Host there would be theatre that
+  // breaks the real browser (whose Host is the LAN IP) while stopping no attacker.
   const isLocalHostname = (h: string): boolean => {
     const s = h.trim().toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
     return s === "localhost" || s === "127.0.0.1" || s === "::1";
@@ -104,18 +109,47 @@ export function startServer(port: number): void {
     const i = s.lastIndexOf(":");
     return i > 0 ? s.slice(0, i) : s;
   };
+  const BOUND_LOCAL = isLocalHostname(process.env.HOST || "127.0.0.1");
   app.use((req, res, next) => {
     const host = req.headers.host;
-    if (!host || !isLocalHostname(hostOnly(host))) {
+    if (BOUND_LOCAL && (!host || !isLocalHostname(hostOnly(host)))) {
       res.status(403).json({ error: "This dashboard only accepts requests from this computer." });
       return;
     }
-    // A cross-site page can send a no-preflight POST, but it cannot forge Origin.
+    // Cross-site guard. Origin alone is NOT enough to decide this:
+    //   - a sandboxed iframe sends the literal string "null", not a forgeable origin, and
+    //   - <img>, <script>, <link> and form GETs send no Origin header at all,
+    // so "if (origin && origin !== 'null')" waved through exactly the requests it existed to stop —
+    // a hostile page could fire POST /api/jobs/purge-old from a sandboxed frame, or start a full
+    // verify sweep with <img src=".../api/jobs/verify-stream">.
+    //
+    // One exemption, and it is load-bearing: a TOP-LEVEL DOCUMENT NAVIGATION by a safe method. That
+    // is the user going to the page — from a bookmark, a chat message, the new-tab page — and the
+    // browser labels it Sec-Fetch-Site: cross-site, so without this the dashboard 403s any link
+    // that is not already on it (this is not hypothetical; the first version of this guard did
+    // exactly that and served the error JSON instead of the app). It is safe because a navigation
+    // only reads, and the attacker gains nothing they could not get by telling the user to click.
+    // A cross-site form POST also navigates, so the exemption is restricted to GET/HEAD.
+    const method = req.method.toUpperCase();
+    const safeMethod = method === "GET" || method === "HEAD";
+    if (safeMethod && req.headers["sec-fetch-mode"] === "navigate"
+        && req.headers["sec-fetch-dest"] === "document") { next(); return; }
+    // So: an Origin, if present, must be one of ours ("null" never is. It means "opaque").
     const origin = req.headers.origin;
-    if (origin && origin !== "null") {
+    if (origin !== undefined) {
       let ok = false;
-      try { ok = isLocalHostname(new URL(origin).hostname); } catch { ok = false; }
+      try { ok = origin !== "null" && isLocalHostname(new URL(origin).hostname); } catch { ok = false; }
       if (!ok) { res.status(403).json({ error: "Cross-site requests are not allowed." }); return; }
+    } else {
+      // No Origin. Every current browser still states the request's provenance in Sec-Fetch-Site:
+      // "same-origin" (our own page), "none" (typed/bookmarked navigation) — both fine; "cross-site"
+      // and "same-site" mean another page caused this, which is precisely the attack. A non-browser
+      // client (curl on this machine, a script) sends neither header, and that is allowed: it is
+      // already inside the loopback boundary, which is the actual security control here.
+      const site = req.headers["sec-fetch-site"];
+      if (site !== undefined && site !== "same-origin" && site !== "none") {
+        res.status(403).json({ error: "Cross-site requests are not allowed." }); return;
+      }
     }
     res.setHeader("X-Content-Type-Options", "nosniff");
     // SAMEORIGIN, not DENY: cross-origin framing is the clickjacking threat and is still blocked,
@@ -137,6 +171,20 @@ export function startServer(port: number): void {
   app.use("/api/signal-checks", bigBody);      // pasted domain list
   app.use("/api/technologies/import", bigBody); // technology CSV
   app.use(express.json({ limit: "1mb" }));
+  // Tightening the default limit to 1mb made 413 reachable on ~60 routes. Express's built-in
+  // handler answers those with an HTML page carrying a Node stack trace — which every caller here
+  // then feeds to res.json(), so the user sees "Unexpected token <" instead of what went wrong.
+  // Same for malformed JSON (400). Answer both in the shape the frontend actually parses.
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const e = err as { type?: string; status?: number };
+    if (!e || res.headersSent) return next(err);
+    if (e.type === "entity.too.large") {
+      res.status(413).json({ error: "That request is too large. Paste a smaller list, or import it as a CSV." });
+      return;
+    }
+    if (e.type === "entity.parse.failed") { res.status(400).json({ error: "The request body was not valid JSON." }); return; }
+    next(err);
+  });
   app.use(express.static(WEB_DIR));
 
   // Resolve a kind ("search"/"watchlist") to its client names — scopes the per-tab "All" view so the
@@ -486,11 +534,11 @@ export function startServer(port: number): void {
               GROUP_CONCAT(DISTINCT m.client) AS clients
        FROM matches m JOIN raw_jobs j ON j.id = m.job_id
        ${mWhere} AND j.company IS NOT NULL AND j.company <> ''
-       GROUP BY LOWER(j.company)
+       GROUP BY jslower(j.company)
        HAVING open_roles >= 2 ORDER BY open_roles DESC LIMIT 25`).all(...cp);
     // True count of distinct companies with ≥1 visible matched role in scope (not capped, not doubled).
     const companiesHiring = (db.prepare(
-      `SELECT COUNT(DISTINCT LOWER(j.company)) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+      `SELECT COUNT(DISTINCT jslower(j.company)) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
        ${mWhere} AND j.company IS NOT NULL AND j.company <> ''`).get(...cp) as any).c;
     const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
     res.json({ client, totalFound, totalMatches, bySource, byState, byCountry, topCompanies, companiesHiring, statusCounts });
@@ -542,7 +590,13 @@ export function startServer(port: number): void {
     const cur = dbGetSettings();
     const mode = ["off", "hide", "delete"].includes(b.retentionMode) ? b.retentionMode : cur.retentionMode;
     const days = b.retentionDays === undefined ? cur.retentionDays : Math.max(1, Math.min(3650, Number(b.retentionDays) || cur.retentionDays));
-    const batch = b.webhookBatchSize === undefined ? cur.webhookBatchSize : Math.max(0, Math.min(10000, Number(b.webhookBatchSize) || 0));
+    // `Number(x) || 0` turned any unparsable value into 0, and 0 means UNLIMITED batching here — so
+    // a typo silently switched the user from 100-signal batches to one giant POST. Every other field
+    // in this block falls back to the current value on bad input; this one now does too.
+    const batchRaw = b.webhookBatchSize === undefined ? undefined : Number(b.webhookBatchSize);
+    const batch = batchRaw === undefined || !Number.isFinite(batchRaw)
+      ? cur.webhookBatchSize
+      : Math.max(0, Math.min(10000, Math.trunc(batchRaw)));
     const speed = ["gentle", "normal", "aggressive"].includes(b.fetchSpeed) ? b.fetchSpeed : cur.fetchSpeed;
     const autoShutdown = typeof b.autoShutdown === "boolean" ? b.autoShutdown : cur.autoShutdown;
     // Reject an obviously-wrong key (autofilled email, stray spaces) instead of storing it and
@@ -1290,11 +1344,20 @@ export function startServer(port: number): void {
     setTimeout(() => gracefulShutdown("dashboard request"), 250); // …then tear down cleanly
   });
 
-  // Bind loopback ONLY. Without a host argument Node binds 0.0.0.0 + ::, which put every
+  // Bind loopback ONLY. Without a host argument Node binds 0.0.0.0 + ::, which would put every
   // destructive route above on the local network for anything that could reach this machine.
-  // HOST is the deliberate escape hatch (e.g. HOST=0.0.0.0 to open the dashboard on a phone);
-  // the local-only guard at the top of startServer still applies when it is used.
+  // HOST is a deliberate escape hatch, and it is a REAL exposure, not a guarded one: this app has
+  // no authentication, so anyone who can reach the port owns it. Nothing in the request can change
+  // that — the Host header is client-controlled, so a guard on it would only block the operator's
+  // own phone (whose Host is the LAN IP) while an attacker sends "Host: localhost" and sails past.
+  // The only honest thing to do is bind loopback by default and say plainly what HOST costs.
   const host = process.env.HOST || "127.0.0.1";
+  if (!isLocalHostname(host)) {
+    console.warn(
+      `[server] ⚠  HOST=${host} — the dashboard is bound beyond loopback and has NO LOGIN.\n` +
+      `[server] ⚠  Anyone who can reach ${host}:${port} can purge jobs, delete records and shut it down.\n` +
+      `[server] ⚠  Only do this on a network you trust, and unset HOST when you are done.`);
+  }
   const srv = app.listen(port, host, () => console.log(`[server] dashboard on http://localhost:${port}`));
   _srv = srv;
   srv.on("error", (e: NodeJS.ErrnoException) => {

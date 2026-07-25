@@ -27,6 +27,15 @@ export function dbCheckpoint(): void {
   try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* best-effort */ }
 }
 
+/** Allow-list of sortable columns → SQL, on a NULL prototype.
+ *  These maps gate a value that is string-interpolated into ORDER BY, and the gate is
+ *  `MAP[key] ? MAP[key] : default`. A plain object literal inherits Object.prototype, so
+ *  ?sort=constructor (or toString, valueOf, hasOwnProperty…) passed the check and put a function's
+ *  source text into the SQL — a 500 rather than a silent default. Object.create(null) has no
+ *  inherited keys, so only the columns actually listed can ever match. */
+const sortMap = (m: Record<string, string>): Record<string, string> =>
+  Object.assign(Object.create(null) as Record<string, string>, m);
+
 // SQLite's built-in LOWER() only folds ASCII: lower('ŠKODA') is 'Škoda', while JavaScript's
 // toLowerCase() gives 'škoda'. Keys are WRITTEN from JS (company_key = company.trim().toLowerCase())
 // and were READ back with SQL LOWER(), so any company with a non-ASCII capital could never match its
@@ -401,22 +410,58 @@ export async function dbMigrate(): Promise<void> {
     if (n) console.log(`[jobs] set country=US on ${n} row(s) that had a US state but no country`);
   }
 
-  // 4. FTS index, when empty but jobs exist.
-  if (ftsReady && ftsIns) {
-    const ftsCount = (db.prepare("SELECT COUNT(*) c FROM jobs_fts").get() as { c: number }).c;
+  // 4. FTS index, for any job missing from it.
+  //    Gated by a durable marker like every other step here, NOT by "is the index empty". It used
+  //    to be `if (ftsCount === 0)`, which was safe only while the backfill was one atomic
+  //    transaction. Once it was chunked to keep the loading screen alive, the first committed chunk
+  //    made ftsCount non-zero — so an interruption (the auto-quit timer fires when the user closes
+  //    the tab mid-migration, or a crash, or Ctrl+C) froze a partially-built index permanently, and
+  //    every later fuzzy search silently returned matches from a fraction of the corpus.
+  //    Selecting only the rows actually missing also makes this resumable AND idempotent: it picks
+  //    up exactly where it stopped, and costs one cheap anti-join when there is nothing to do.
+  //    The resume cursor is the last raw_jobs.id written, advanced inside the SAME transaction as
+  //    its chunk — so the marker can never claim progress that rolled back. It deliberately does
+  //    NOT ask jobs_fts which ids are missing: job_id is an UNINDEXED FTS5 column, so an anti-join
+  //    would scan the entire index once per job.
+  if (ftsReady && ftsIns && getMeta("backfill:fts") !== "1") {
     const jobCount = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
-    if (ftsCount === 0 && jobCount > 0) {
-      const rows = db.prepare("SELECT id, title, company, description FROM raw_jobs")
-        .all() as Array<{ id: string; title: string; company: string | null; description: string | null }>;
-      for (let i = 0; i < rows.length; i += CHUNK) {
+    const ftsCount = (db.prepare("SELECT COUNT(*) c FROM jobs_fts").get() as { c: number }).c;
+    let cursor = getMeta("backfill:fts:cursor");
+    if (cursor == null) {
+      // Fresh start. An index that already covers every job was built by an older version that
+      // finished — adopt it. Anything else is partial or unknown, so clear it and rebuild rather
+      // than guess which rows are present (and risk duplicate FTS rows for the ones that are).
+      if (jobCount > 0 && ftsCount >= jobCount) {
+        setMeta("backfill:fts", "1");
+      } else {
+        if (ftsCount > 0) console.log(`[fts] search index is incomplete (${ftsCount}/${jobCount}) — rebuilding`);
+        db.exec("DELETE FROM jobs_fts");
+        cursor = "";
+      }
+    } else {
+      console.log(`[fts] resuming the search-index backfill where it stopped`);
+    }
+    if (cursor != null && getMeta("backfill:fts") !== "1") {
+      const page = db.prepare(
+        "SELECT id, title, company, description FROM raw_jobs WHERE id > ? ORDER BY id LIMIT ?",
+      );
+      let n = 0;
+      for (;;) {
+        const rows = page.all(cursor, CHUNK) as
+          Array<{ id: string; title: string; company: string | null; description: string | null }>;
+        if (!rows.length) break;
         db.exec("BEGIN");
         try {
-          for (const r of rows.slice(i, i + CHUNK)) ftsIns.run(r.id, r.title, r.company ?? "", r.description ?? "");
+          for (const r of rows) ftsIns.run(r.id, r.title, r.company ?? "", r.description ?? "");
+          cursor = rows[rows.length - 1]!.id;
+          setMeta("backfill:fts:cursor", cursor);
           db.exec("COMMIT");
         } catch (e) { db.exec("ROLLBACK"); throw e; }
+        n += rows.length;
         await yieldToLoop();
       }
-      console.log(`[fts] backfilled ${rows.length} job(s) into the search index`);
+      setMeta("backfill:fts", "1");
+      if (n) console.log(`[fts] backfilled ${n} job(s) into the search index`);
     }
   }
 
@@ -811,7 +856,7 @@ export function dbFinishRun(id: number, r: { fetched: number; fresh: number; mat
   finRun.run(r.fetched, r.fresh, r.matched, r.error ?? null, id);
 }
 export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "asc" | "desc" = "desc"): { total: number; items: Array<Record<string, unknown>> } {
-  const SORTS: Record<string, string> = { started_at: "started_at", client: "LOWER(client)", fetched: "fetched", fresh: "fresh", matched: "matched" };
+  const SORTS: Record<string, string> = sortMap({ started_at: "started_at", client: "LOWER(client)", fetched: "fetched", fresh: "fresh", matched: "matched" });
   const col = SORTS[sort] ?? "started_at"; const d = dir === "asc" ? "ASC" : "DESC";
   const total = (db.prepare("SELECT COUNT(*) c FROM fetch_runs").get() as { c: number }).c;
   const items = db.prepare(
@@ -882,10 +927,10 @@ export function dbTechCount(): number {
 /** Browse the dictionary — most-adopted first (for the Technologies view's default listing, no query). */
 /** Sortable columns for the Technologies list. Server-side, so a sort covers all 29k rows rather
  *  than reordering the page you happen to be on. Text folds case-insensitively via jslower. */
-const TECH_SORTS: Record<string, string> = {
+const TECH_SORTS: Record<string, string> = sortMap({
   name: "jslower(name)", category: "jslower(COALESCE(category,''))",
   companies: "companies_count", jobs: "jobs_count",
-};
+});
 export function dbTechList(limit = 100, offset = 0, sort?: string, dir?: string): { total: number; items: Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> } {
   const total = dbTechCount();
   const col = (sort && TECH_SORTS[sort]) || null;
@@ -956,10 +1001,10 @@ export interface SignalFilter {
 /** Sortable columns for the Signals feed. Applied server-side so a sort covers every signal in
  *  scope, not just the rows currently on screen. `signal` sorts by the human label's lifecycle-ish
  *  grouping (category, then type) rather than the raw key, which is meaningless to read. */
-const SIGNAL_SORTS: Record<string, string> = {
+const SIGNAL_SORTS: Record<string, string> = sortMap({
   when: SIGNAL_EVENT_DATE, company: "jslower(COALESCE(company, domain, ''))",
   signal: "category || '|' || type", what: "jslower(title)", monitor: "jslower(COALESCE(client,''))",
-};
+});
 /** Paginated signal list. Scope by watchlist client(s)/check, filter by type/text/domain, and — for
  * historical reference ("was this company funded in the past year?") — by an event-date range and
  * whether to include dismissed rows. Ordered by event date when a range is set, else newest-recorded. */
@@ -1382,6 +1427,13 @@ export function getUndelivered(client: string, limit = -1): Array<Record<string,
 export function countUndelivered(client: string): number {
   return (undeliveredCount.get(client) as { c: number }).c;
 }
+const markAllDeliveredForClient = db.prepare("UPDATE matches SET delivered = 1 WHERE client = ? AND delivered = 0");
+/** Mark a client's whole undelivered backlog as delivered, for the no-webhook case where the
+ *  dashboard is the only sink. One UPDATE: the previous route read every row — each carrying its
+ *  full `raw` JSON blob — into an array purely to collect the ids, then issued one UPDATE per id. */
+export function markAllUndeliveredDelivered(client: string): number {
+  return Number(markAllDeliveredForClient.run(client).changes ?? 0);
+}
 /** Run a batch of writes in one transaction. SQLite autocommits every statement otherwise, which
  *  measured 3-8x slower on the write loops here even under WAL + synchronous=NORMAL. */
 export function dbTransaction<T>(fn: () => T): T {
@@ -1526,7 +1578,7 @@ const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = {
   tech: new Set(["has", "nhas", "anyof", "noneof", "empty", "nempty"]),
 };
 // FTS column filter for a given text field (which raw_jobs column the fuzzy match scopes to).
-const FTS_COLUMN: Record<string, string> = { title: "title", company: "company", description: "description" };
+const FTS_COLUMN: Record<string, string> = sortMap({ title: "title", company: "company", description: "description" });
 const isGroup = (n: QueryCond | QueryGroup): n is QueryGroup => Array.isArray((n as QueryGroup).children);
 type P = (string | number | bigint | null)[];
 
@@ -1595,7 +1647,7 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     switch (c.op) {
       case "has": case "nhas": {
         const v = String(c.value ?? ""); out.push(v.toLowerCase());
-        const ex = `EXISTS (SELECT 1 FROM json_each(${E}) WHERE lower(json_each.value) = ?)`;
+        const ex = `EXISTS (SELECT 1 FROM json_each(${E}) WHERE jslower(json_each.value) = ?)`;
         return c.op === "has" ? ex : `NOT ${ex}`;
       }
       case "empty": return `(${E} IS NULL OR ${E} = '[]')`;
@@ -1604,10 +1656,10 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     throw new Error(`unhandled list op '${c.op}'`);
   }
   switch (c.op) {
-    case "contains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `instr(${E}, ?) > 0` : `instr(lower(${E}), ?) > 0`; }
-    case "ncontains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR instr(${E}, ?) = 0)` : `(${E} IS NULL OR instr(lower(${E}), ?) = 0)`; }
-    case "eq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `${E} = ?` : `lower(${E}) = ?`; }
-    case "neq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR ${E} <> ?)` : `(${E} IS NULL OR lower(${E}) <> ?)`; }
+    case "contains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `instr(${E}, ?) > 0` : `instr(jslower(${E}), ?) > 0`; }
+    case "ncontains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR instr(${E}, ?) = 0)` : `(${E} IS NULL OR instr(jslower(${E}), ?) = 0)`; }
+    case "eq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `${E} = ?` : `jslower(${E}) = ?`; }
+    case "neq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR ${E} <> ?)` : `(${E} IS NULL OR jslower(${E}) <> ?)`; }
     case "empty": return `(${E} IS NULL OR TRIM(${E}) = '')`;
     case "nempty": return `(${E} IS NOT NULL AND TRIM(${E}) <> '')`;
     case "is": case "anyof": { const vs = arr(c.value); if (!vs.length) return "1=1"; for (const v of vs) out.push(v); return `${E} IN (${vs.map(() => "?").join(",")})`; }
@@ -1657,11 +1709,11 @@ export interface MatchFilter {
 }
 // Sortable match columns → their SQL expression (whitelist; text folds case-insensitively, status by
 // lifecycle order not alphabetically, NULLs last). Starred always wins as the first tiebreak.
-const MATCH_SORTS: Record<string, string> = {
+const MATCH_SORTS: Record<string, string> = sortMap({
   matched: "matchedAt", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
   location: "jslower(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
   status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
-};
+});
 
 // Quick "Technology" filter (job mentions ANY of the selected detected technologies). Shared by the
 // matches + Jobs-database WHERE builders. Pushes lowercased names as bound params; returns "" if empty.
@@ -1806,10 +1858,10 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
 
 // ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
 export interface CompanyFilter { client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
-const COMPANY_SORTS: Record<string, string> = {
+const COMPANY_SORTS: Record<string, string> = sortMap({
   score: "score", company: "jslower(company)", openRoles: "openRoles", roles: "roles",
   lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
-};
+});
 /** One row per hiring company in scope: open roles, monitors that flagged it, salary ceiling, a repeat
  *  flag, first/last seen, and a hiring-signal SCORE (more open roles + repeats + recent posting velocity
  *  rank hotter). Server-side sorted + paginated. `count`=true returns just the group count. */
@@ -1906,12 +1958,12 @@ export function dbAdminJobsCount(f: AdminJobFilter): number {
   const { clause, params } = adminWhere(f);
   return (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
 }
-const ADMIN_SORTS: Record<string, string> = {
+const ADMIN_SORTS: Record<string, string> = sortMap({
   seen: "j.seen_at", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
   location: "jslower(j.location)", status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
   salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)", source: "j.source",
   matches: "(SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id)",
-};
+});
 export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
   const { clause, params } = adminWhere(f);
   const limit = Math.min(f.limit ?? 50, 200); const offset = Math.max(f.offset ?? 0, 0);

@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { countryFromLocation, countryFromDomain, foldDiacritics, transliterate, stripLegalSuffix } from "./geo.ts";
-import { deriveState } from "./normalize.ts";
+import { deriveState, deriveCountry } from "./normalize.ts";
 
 test("an explicit country name wins over everything else", () => {
   assert.equal(countryFromLocation("Berlin, Germany"), "DE");
@@ -96,4 +96,44 @@ test("a location naming two countries is not confident, so the US state fallback
   // Two mentions of the SAME country are still confident.
   assert.equal(countryFromLocation("Berlin, Germany or Munich, Germany"), "DE");
   assert.equal(countryFromLocation("Remote — USA, United States"), "US");
+});
+
+// A foreign address's OWN subdivision code frequently spells a US state: WA in Australia, and in
+// Brazil and India almost half of them (SC, PA, MT, MS, AL, MA / TN, GA, OR). Scanning the whole
+// string for a US-state-looking token therefore filed "Perth, WA, Australia" as Washington State,
+// USA — the same class of error as reading "Berlin, DE" as Delaware, one input shape over. Inside a
+// single address, a 2-letter code belongs to that address's country.
+test("a foreign subdivision that spells a US state does not make the job American", () => {
+  for (const [loc, cc] of [
+    ["Perth, WA, Australia", "AU"],
+    ["Florianópolis, SC, Brazil", "BR"],
+    ["Belém, PA, Brazil", "BR"],
+    ["Cuiabá, MT, Brazil", "BR"],
+    ["Chennai, TN, India", "IN"],
+    ["Panaji, GA, India", "IN"],
+  ] as const) {
+    assert.equal(countryFromLocation(loc), cc, `country for ${loc}`);
+    assert.equal(deriveState(loc), null, `${loc} must have no US state`);
+    assert.equal(deriveCountry(loc), cc, `${loc} must not fall back to US`);
+  }
+});
+
+// The multi-region escape hatch must still fire — but only on a genuine SECOND listing.
+test("only a separate listing makes a location multi-region", () => {
+  assert.equal(countryFromLocation("Remote (US) | Berlin, Germany"), null);
+  assert.equal(countryFromLocation("Paris, France; Austin, TX"), null);
+  assert.equal(deriveState("Paris, France; Austin, TX"), "TX");
+  // …and a single address is never multi-region, however many commas it has.
+  assert.equal(countryFromLocation("Level 3, 100 King St, Perth, WA, Australia"), "AU");
+});
+
+// The US path must be byte-for-byte unchanged — this is the safety property the whole module rests
+// on ("unknown is not US"), so every previously-working American location still behaves.
+test("US locations are unaffected", () => {
+  assert.equal(deriveState("Austin, TX, United States"), "TX");
+  assert.equal(deriveState("Wilmington, DE"), "DE");
+  assert.equal(deriveState("Indianapolis, IN"), "IN");
+  assert.equal(deriveState("San Francisco, CA"), "CA");
+  assert.equal(deriveCountry("New York, NY"), "US");
+  assert.equal(deriveCountry("Remote"), null);
 });

@@ -112,13 +112,23 @@ const COUNTRY_RE = new RegExp(
 export function countryFromLocation(loc: string | null | undefined): string | null {
   const cc = countryOnly(loc);
   if (!cc || cc === "US") return cc;
-  // Confidently foreign — but if the SAME string independently names a US state, this is a
-  // multi-region posting ("New York, NY / London, UK", "Paris, France; Austin, TX") and no single
-  // country is the answer. "Independently" matters: in "Berlin, DE" the DE that looks like Delaware
-  // IS the country token, so that must stay Germany. Answering GB for a NY/London posting both named
-  // the wrong country and nulled deriveState, dropping the job out of US-scoped searches entirely.
-  const st = usStateFromLocation(loc);
-  return st && st !== cc ? null : cc;
+  // Confidently foreign — unless the string is really TWO postings and the other one is American
+  // ("New York, NY / London, UK", "Paris, France; Austin, TX"), where no single country is right.
+  //
+  // The US signal has to come from a SEPARATE listing, not from anywhere in the text. The earlier
+  // version tested the whole string for a US-state-looking token, which meant every foreign address
+  // whose own subdivision code happens to spell a US state was read as American: "Perth, WA,
+  // Australia" became Washington State, and Brazil (SC, MA, PA, MT, MS, AL) and India (TN, GA, OR)
+  // collide constantly. That reproduced the exact "Berlin, DE filed as Delaware" bug this function
+  // exists to prevent, one input class over. Inside one address a 2-letter code belongs to that
+  // address's country, so only a genuine list separator can introduce a second region.
+  const parts = String(loc).split(/[\/;|\n]/).map((s) => s.trim()).filter(Boolean);
+  const saysUS = (p: string) =>
+    countryOnly(p) === "US"
+    || /\b(?:US|USA|U\.S\.?A?\.?)\b/.test(p)          // "Remote (US)" names no city and no state
+    || (countryOnly(p) === null && usStateFromLocation(p) !== null);
+  if (parts.length > 1 && parts.some(saysUS)) return null;
+  return cc;
 }
 
 /** US states live here rather than in normalize.ts because countryFromLocation needs them to spot a

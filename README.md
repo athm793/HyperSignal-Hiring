@@ -14,12 +14,25 @@ Beyond job posts, **13 signal producers** answer "what changed at this company?"
 enrichment-style, exportable) and **continuous watchlist monitoring** (diff vs the last scan →
 signals feed + `signals.new` webhooks). Every emission is idempotent by dedup key.
 
-**On first scan:** for *continuous monitoring*, the first scan of a domain is baseline-only — it
-records the current state and emits nothing, so history never floods a webhook. A *one-off Signal
-Check* is different by design: it reports what it finds on that single run, and if the check has a
-webhook URL set it delivers those findings (`src/server.ts` — "One-off checks can POST too"). A
-check also runs `readonly` and never advances the shared monitoring baseline, so a watchlist
-watching the same domain does not miss its next diff.
+**On first scan.** The producers split into two kinds, and it matters for what a brand-new watchlist
+sends you:
+
+- **State-diff producers (10 of 13)** — DNS, ATS, tech stack, subdomains, SEC, Companies House, app
+  presence, news, GDELT, Meta ads. These record a baseline on the first scan and emit **nothing**,
+  so a new watchlist never floods your webhook with history. From the second scan on, only changes
+  fire.
+- **Event producers (3 of 13)** — hiring velocity, WARN notices and Product Hunt. These have no
+  baseline (`grep domain_state src/signals/{velocity,warn,launches}.ts` → 0 hits) because each of
+  their findings *is* a dated event, kept unique by its own dedup key. They **do** emit on the very
+  first scan: WARN reports any notice from the last **200 days** (`RECENT_DAYS`, warn.ts:18). So the
+  first delivery for a new domain can legitimately include a layoff notice from months ago.
+
+**One-off Signal Checks** report what they find on that single run and, if the check has a webhook
+URL, deliver it (`src/server.ts` — "One-off checks can POST too"). Note the 10 state-diff producers
+have no prior baseline in a check and therefore contribute **no signals** to it — a check surfaces
+current-state *facts* in the grid, and only the 3 event producers can add signals. A check also runs
+`readonly`, so it never advances the shared monitoring baseline and a watchlist on the same domain
+does not miss its next diff.
 
 | Producer | Source (all free, no keys) | Signals |
 |---|---|---|
@@ -220,7 +233,9 @@ npm run probe             # re-probe every candidate source live
 
 **Configuration:** `.env.example` lists all **31** environment variables the code actually reads,
 each commented out and showing its real built-in default — so an untouched copy changes nothing.
-Copy it to `.env` and uncomment only what you want to override.
+Copy it to `.env` and uncomment only what you want to override; `src/env.ts` loads that file before
+anything else starts (no dependency — it is ~20 lines over `node:fs`). A variable already set in
+your shell always wins over the file, so `HOST=0.0.0.0 npm start` still works as a one-off.
 
 Dashboard: http://localhost:4000 — filter matches by client / source / state /
 remote / recency, search, and see top hiring companies by velocity.
@@ -517,19 +532,24 @@ number into a CRM and nobody catches it. Treat a null currency as "amount known,
 `compensation` itself is null when no pay was published, and `posted_at`, `company_domain`,
 `description` and every enrichment field can be null too.
 
-**`source` values.** Two of them are **prefixes, not fixed strings** — match those with
-`startsWith`, never equality:
+**`source` values.** The payload carries a **coarsened** source, not the raw database value:
+`delivery.ts` keeps only the part before the first colon and folds `hcorg` into `hiringcafe`. So the
+complete set a webhook consumer can ever receive is these seven, and **plain equality is correct** —
+you will never see a city or an ATS vendor here:
 
-| Value | Meaning |
+| Value in the payload | Covers |
 |---|---|
-| `hiringcafe` | a keyword search on hiring.cafe |
-| `hcorg` | a company pulled directly by domain via hiring.cafe `/org/<domain>` |
-| `simplyhired` | SimplyHired (a "Local" source) |
+| `hiringcafe` | a hiring.cafe keyword search **and** a company pulled by domain via `/org/<domain>` (stored as `hcorg`, delivered as `hiringcafe`) |
+| `ats` | any direct ATS board — the vendor and company slug are stripped |
+| `craigslist` | Craigslist — the city is stripped |
+| `simplyhired` | SimplyHired |
 | `remoteok` | the free RemoteOK feed |
 | `weworkremotely` | the free WeWorkRemotely feed |
 | `manual` | added by hand |
-| **`craigslist:<city>`** | Craigslist, e.g. `craigslist:newyork` — **prefix** |
-| **`ats:<vendor>:<slug>`** | a direct ATS board, e.g. `ats:greenhouse:stripe` — **prefix**. Vendors: `greenhouse`, `lever`, `ashby`, `workable`, `recruitee`, `smartrecruiters`, `personio` |
+
+The finer-grained originals (`hcorg`, `craigslist:<city>`, `ats:<vendor>:<slug>` — vendors
+`greenhouse`, `lever`, `ashby`, `workable`, `recruitee`, `smartrecruiters`, `personio`) exist in
+`raw_jobs.source` and in the CSV export, just not in the webhook.
 
 ### `signals.new` — new company signals
 
@@ -550,10 +570,10 @@ producers emit, delivered per client/watchlist and batched the same way as `matc
       "signal_type": "funding-form-d",
       "signal_category": "funding",
       "evidence_rank": 100,
-      "title": "Form D — raised capital",
+      "title": "Raised (Form D) — filed 2026-07-15",
       "company": "Globex", "company_domain": "globex.com",
       "url": "https://www.sec.gov/Archives/edgar/data/…",
-      "detail": { "amount": 12000000, "filed": "2026-07-15" },
+      "detail": { "form": "D", "date": "2026-07-15", "accession": "0001234567-26-000123", "cik": "0001234567" },
       "observed_at": "2026-07-15T00:00:00.000Z",
       "first_seen_at": "2026-07-16T04:12:08.551Z"
     }
