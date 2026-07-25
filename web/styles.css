@@ -544,10 +544,13 @@
      is the catch-all, so a newly-added type can never render uncoloured (the old per-family scheme
      silently left `ch-share-allotment` and `gdelt-funding` transparent). */
   .sig-cat-funding { background: #15803d; }
-  .sig-cat-corporate { background: #0f766e; }
+  /* was #0f766e — identical to .sig-cat-tooling, which resolves --accent to that same teal, so two
+     categories rendered as the same pill. 12 categories minus the banned purple/indigo band leaves a
+     tight hue budget: this is 9° off partnership but far darker (9.46:1 vs 5.36:1), so they read apart. */
+  .sig-cat-corporate { background: #0c4a6e; }
   .sig-cat-layoffs { background: #b91c1c; }
   .sig-cat-launch { background: #c2410c; } /* #ea580c gave white text 3.56:1 — the only category pill under AA */
-  .sig-cat-expansion { background: #7c3aed; }
+  .sig-cat-expansion { background: #3f6212; } /* was #7c3aed — the exact "AI purple" the house style bans; this is 56° off its nearest neighbour and 7.08:1 on white */
   .sig-cat-hiring { background: #2563eb; }
   .sig-cat-leadership { background: #b45309; }
   .sig-cat-partnership { background: #0e7490; }
