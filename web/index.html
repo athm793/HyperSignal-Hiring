@@ -597,7 +597,11 @@
         <input type="search" id="sigQ" aria-label="Search signals by company, domain or signal" placeholder="Search company, domain, or signal…" />
         <label class="sig-histtog" data-tip="When several sources report the SAME event (a raise found in an SEC filing, a UK filing and two articles), show it as one row with the strongest evidence first. Turn off to see every report separately. Webhooks always deliver each signal individually."><input type="checkbox" id="sigGroup" checked /> Group similar</label>
         <label class="sig-histtog" data-tip="Include signals you've dismissed — keeps the full historical record searchable"><input type="checkbox" id="sigHistory" /> All history</label>
-        <span class="cb-actions"><button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button></span>
+        <span class="cb-actions">
+          <button class="pill" id="sigExport" type="button" data-tip="Download every signal matching the current filters as a CSV — not just this page">Export CSV</button>
+          <button class="pill" id="sigCopy" type="button" data-tip="Copy every signal matching the current filters to the clipboard, ready to paste into a sheet">Copy</button>
+          <button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button>
+        </span>
       </span>
     </div>
 

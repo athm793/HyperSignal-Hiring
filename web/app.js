@@ -77,8 +77,18 @@ const safeUrl = (u) => (/^https?:\/\//i.test(String(u ?? "").trim()) ? esc(u) : 
 //     so row details were mouse-only; tabindex + Enter/Space fixes that. No role is set: a row is
 //     still a row, and role="button" would strip it out of the table for a screen reader.
 const INNER_CONTROL = "a,button,input,select,textarea,label,[data-stop]";
+/** Make a whole row activatable by mouse AND keyboard.
+ *
+ *  role + a name matter as much as the tabIndex: a <tr> with a tabindex and an Enter handler is
+ *  announced as a plain table row, so nothing tells assistive tech it does anything. The name is
+ *  taken from the row's first cell (the company/domain/title), which is what a user would call it. */
 function rowActivate(el, fn) {
   el.tabIndex = 0;
+  if (!el.hasAttribute("role")) el.setAttribute("role", "button");
+  if (!el.hasAttribute("aria-label")) {
+    const name = (el.querySelector("td, .ac-row-name")?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (name) el.setAttribute("aria-label", name + " — open details");
+  }
   el.onclick = (e) => { if (e.target.closest(INNER_CONTROL)) return; fn(e); };
   el.onkeydown = (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
@@ -756,7 +766,10 @@ async function loadRuns() {
   if (loadStale("runs", tok)) return;   // a newer sort/page started while this was in flight
   runs.total = d.total;
   $("runsEmpty").style.display = d.items.length ? "none" : "block";
-  const kindLabel = (k) => k === "watchlist" ? "Account Monitoring" : k === "account-check" ? "Account Check" : "Client Monitoring";
+  // "signal-check" fell through to the else and was filed as Client Monitoring — the wrong monitor
+  // type entirely, for a run that fetches no jobs at all.
+  const kindLabel = (k) => k === "watchlist" ? "Account Monitoring" : k === "account-check" ? "Account Check"
+    : k === "signal-check" ? "Signal Check" : "Client Monitoring";
   $("runsRows").innerHTML = d.items.map((r, i) => `
     <tr style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgoHtml(r.startedAt)}</td>
@@ -962,6 +975,15 @@ async function ensureTaxonomy() {
 }
 const sigCategory = (type) => (TYPE_META[type] || {}).category || "other";
 const sigLabel = (type) => (TYPE_META[type] || {}).label || type;
+/** Offer to put a just-dismissed signal back. Mirrors the job-hide Undo, which has always had one. */
+function undismissToast(id) {
+  toastUndo("Signal dismissed.", async () => {
+    const ok = await mutate(`/api/signals/${id}/dismiss`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dismissed: false }),
+    }, "Could not restore that signal");
+    if (ok) loadSignals({ background: true });
+  });
+}
 // How this signal got attached to this company. Unknown types default to "name" — the cautious
 // answer, matching src/signals/taxonomy.ts, so a type the UI hasn't heard of is never printed as a
 // first-hand observation.
@@ -1038,7 +1060,12 @@ async function loadSignalStats() {
   const box = $("sigStats"); if (!box) return;
   const tok = loadToken("sigStats");
   let s;
-  try { s = await fjson("/api/signals/stats" + (sigState.client ? "?client=" + encodeURIComponent(sigState.client) : "")); }
+  // Pass the grouping toggle: the KPI strip and the breakdown sit directly above the feed, so they
+  // must count the rows the feed shows, not the raw reports behind them.
+  const sp = new URLSearchParams();
+  if (sigState.client) sp.set("client", sigState.client);
+  if (!sigState.group) sp.set("group", "0");
+  try { s = await fjson("/api/signals/stats" + (sp.toString() ? "?" + sp : "")); }
   catch { return; } // keep last values
   if (loadStale("sigStats", tok)) return;   // a newer monitor filter is already on screen
   const cards = [
@@ -1092,11 +1119,9 @@ function syncSigTypeBtn() {
   if (panel) panel.querySelectorAll("input[type=checkbox]").forEach((cb) => { cb.checked = sigState.typeSel.includes(cb.value); });
 }
 
-async function loadSignals(opts) {
-  const tok = loadToken("signals");
-  maybeSkeleton(opts, "sigRows", 6, sigState.limit);
-  await ensureTaxonomy();
-  loadSignalStats();
+/** The feed's filters as a query string, WITHOUT pagination. The list request and the CSV export
+ *  both build from this, so an export can never quietly cover a different set than the screen. */
+function sigFilterParams() {
   const p = new URLSearchParams();
   if (sigState.client) p.set("client", sigState.client);
   if (sigState.typeSel.length) p.set("types", sigState.typeSel.join(","));
@@ -1106,6 +1131,14 @@ async function loadSignals(opts) {
   if (sigState.history) p.set("history", "1");               // include dismissed = full record
   if (!sigState.group) p.set("collapse", "0");               // "Group similar" off = one row per report
   if (sigState.sort) { p.set("sort", sigState.sort); p.set("dir", sigState.dir); }
+  return p;
+}
+async function loadSignals(opts) {
+  const tok = loadToken("signals");
+  maybeSkeleton(opts, "sigRows", 6, sigState.limit);
+  await ensureTaxonomy();
+  loadSignalStats();
+  const p = sigFilterParams();
   p.set("limit", sigState.limit); p.set("offset", sigState.offset);
   let d;
   try { d = await fjson("/api/signals?" + p); }
@@ -1192,8 +1225,11 @@ async function loadSignals(opts) {
   });
   $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
+    // Dismiss is reversible — the endpoint already takes { dismissed: false } — but nothing in the
+    // UI offered it, so a mis-click was permanent with no un-dismiss control anywhere.
     if (!await mutate(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Could not dismiss that signal")) return;
     loadSignals({ background: true });
+    undismissToast(b.dataset.dismiss);
   });
   // Sortable columns, like every other table in the app. Server-side, so a sort orders the whole
   // signal set rather than reshuffling the 15 rows that happen to be on screen.
@@ -1300,6 +1336,7 @@ function openSignalDrawer(s) {
   $("sigDDismiss").onclick = async () => {
     if (!await mutate(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Could not dismiss that signal")) return;
     closeSigDrawer(); loadSignals({ background: true });
+    undismissToast(s.id);
   };
   openDrawer("sigBg", "sigDrawer", closeSigDrawer);
 }
@@ -1372,7 +1409,22 @@ async function loadSignalsView() {
       sigState.offset = 0; loadSignals();
     });
     // Grouping is a DISPLAY choice — webhooks always deliver every signal individually.
-    $("sigGroup").onchange = () => { sigState.group = $("sigGroup").checked; sigState.offset = 0; loadSignals(); };
+    // The stats must re-read too — they are scoped by the same toggle.
+    $("sigGroup").onchange = () => { sigState.group = $("sigGroup").checked; sigState.offset = 0; loadSignals(); loadSignalStats(); };
+    // Export + copy: the feed is the daily working surface and had no way out of it but opening
+    // rows one at a time. Both cover the CURRENT filter and grouping, not just the visible page.
+    $("sigExport").onclick = () => window.open("/api/signals/export?" + sigFilterParams(), "_blank");
+    $("sigCopy").onclick = async () => {
+      const btn = $("sigCopy");
+      setBtnLoading("sigCopy", true, "Copying…");
+      try {
+        const text = await (await fetch("/api/signals/export?" + sigFilterParams())).text();
+        await navigator.clipboard.writeText(text);
+        const rows = Math.max(0, text.trim().split("\n").length - 1);
+        toast(`Copied ${fmtNum(rows)} signal${rows === 1 ? "" : "s"} to the clipboard`);
+      } catch (e) { toast("Couldn't copy — " + (e?.message || "clipboard unavailable"), true); }
+      finally { setBtnLoading("sigCopy", false); btn.textContent = "Copy"; }
+    };
     let sq; $("sigQ").oninput = () => { clearTimeout(sq); sq = setTimeout(() => { sigState.q = $("sigQ").value.trim(); sigState.offset = 0; loadSignals(); }, 250); };
     // "When" range → the earliest event date to include (event date = observed_at, else created_at).
     $("sigWhen").onchange = () => {
@@ -1548,6 +1600,20 @@ $("scRun").onclick = async () => {
   const msg = (t, err) => { $("scMsg").textContent = t; $("scMsg").className = "msg " + (err ? "err" : "ok"); };
   if (!domains.length) return msg("Add at least one domain", true);
   if (!signals.length) return msg("Pick at least one signal type", true);
+  // A signal check runs EVERY selected producer against EVERY domain — strictly more work per
+  // domain than an account check, which sits beside it and has warned about size since it shipped.
+  // Same shape of estimate, from the same kind of arithmetic: 6 domains in flight at once, and a
+  // domain costs roughly 4s per producer (network-bound; each producer bounds its own concurrency).
+  const nDom = domains.length, SC_CONCURRENCY = 6, PER_PRODUCER_SECS = 4;
+  const secs = Math.ceil(nDom / SC_CONCURRENCY) * signals.length * PER_PRODUCER_SECS;
+  const estimate = secs <= 90 ? `under ${Math.ceil(secs / 30) * 30} seconds`
+    : secs < 5400 ? `roughly ${Math.max(1, Math.round(secs / 60))} min`
+    : `roughly ${(secs / 3600).toFixed(1)} hours`;
+  if (nDom > 25) {
+    const warn = `Checking ${fmtNum(nDom)} domain${nDom === 1 ? "" : "s"} against ${signals.length} signal type${signals.length === 1 ? "" : "s"} — ${estimate}.`
+      + ` That is ${fmtNum(nDom * signals.length)} lookups. It runs in the background — you can close this and come back to it.`;
+    if (!await uiConfirm(warn + "\n\nStart?", { title: "Large signal check", confirmLabel: "Start" })) return;
+  }
   setBtnLoading("scRun", true, "Starting…");
   try {
     const res = await fetch("/api/signal-checks", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -1614,6 +1680,7 @@ let scGridPage = 0;
 // Client-side because the whole result set is already in scSnapshot.results — a check is bounded by
 // the domain list the user uploaded, so there is nothing to page in from the server.
 const scGrid = { sort: "signals", dir: "desc", q: "", has: "" };
+const scExpanded = new Set();   // domains the user has opened, preserved across live re-renders
 // Per-producer sort value for one row. A producer column has no single number, so it sorts by how
 // much it actually found: a real hit (facts present) outranks a miss, and a miss outranks a producer
 // that errored or never ran. Ties fall through to the domain so the order is stable.
@@ -1678,7 +1745,18 @@ function scRenderGrid(s) {
       filtered ? "No domain matches this filter. Clear it to see all " + fmtNum(all.length) + "."
       : s.status === "running" ? "Results build here as domains complete…" : "No results."}</td></tr>`;
   // Whole row toggles expanded/collapsed (links inside stay clickable).
-  $("scBody").querySelectorAll("tr[data-x]").forEach((tr) => rowActivate(tr, () => tr.classList.toggle("collapsed")));
+  // Restore whatever the user had expanded. Every SSE progress tick rebuilds this table via
+  // innerHTML, so a row opened while a check was still running snapped shut a second later —
+  // during the exact operation you would be reading it. Keyed by domain, not row index, so it
+  // survives the rows moving as the sort or filter changes.
+  $("scBody").querySelectorAll("tr[data-x]").forEach((tr) => {
+    const dom = tr.querySelector("b")?.textContent || "";
+    if (scExpanded.has(dom)) tr.classList.remove("collapsed");
+    rowActivate(tr, () => {
+      tr.classList.toggle("collapsed");
+      if (tr.classList.contains("collapsed")) scExpanded.delete(dom); else scExpanded.add(dom);
+    });
+  });
   // Same shared helper every other sortable table uses, so these headers get the caret, aria-sort,
   // focusability and Enter/Space activation for free.
   wireSortHeaders("#scHead", "data-scsort", () => scGrid.sort, () => scGrid.dir, (k, d) => {
@@ -1705,6 +1783,7 @@ async function scOpenDetail(id) {
   // …and on an unfiltered, default-sorted grid. Carrying the last check's filter over made a new
   // check look like it had found nothing.
   scGrid.sort = "signals"; scGrid.dir = "desc"; scGrid.q = ""; scGrid.has = "";
+  scExpanded.clear();
   $("scFilterQ").value = ""; $("scFilterHas").value = "";
   scId = id; scShow("detail");
   await Promise.all([sigProducers(), adRegions()]); // grid column labels + the ads-region chip label
@@ -1837,7 +1916,10 @@ async function loadCompanies(opts) {
     </tr>`;
   }).join("");
   // whole row → open that company's postings
+  // While a bulk selection is in progress a plain row click must NOT navigate — it discards the
+  // selection silently. Signals>Companies already guarded this; Companies and Home did not.
   $("coRows").querySelectorAll(".co-row").forEach(tr => rowActivate(tr, () => {
+    if (bulkSC.surf) return;
     const co = tr.getAttribute("data-company");
     state.postTab = "postings"; postTabHtml("postings");
     $("q").value = co; resetAndLoad();
@@ -1966,7 +2048,7 @@ async function loadHome(opts) {
       <td style="white-space:nowrap">${fmtAgoHtml(c.lastSeen)}</td>
     </tr>`;
   }).join("");
-  $("homeRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => homeOpenCompany(tr.dataset.company, tr.dataset.monitors)));
+  $("homeRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company, tr.dataset.monitors); }));
   $("homeRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
   $("homeRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadHome); });
   wireSortHeaders("#homeHead", "data-sort", () => homeState.sort, () => homeState.dir, (k, dir) => {
@@ -3103,7 +3185,8 @@ function uiPrompt(msg, { title = "", placeholder = "", confirmLabel = "Save" } =
 const activeFetches = new Map(); // key -> latest running FetchActivity (removed on done/error)
 let fetchHideTimer = null;
 // Each activity now carries its own kind (no CONFIGS lookup needed; works for account checks too).
-const kindLabel = (a) => a.kind === "watchlist" ? "Account Monitoring" : a.kind === "account-check" ? "Account Checking" : "Client Monitoring";
+const kindLabel = (a) => a.kind === "watchlist" ? "Account Monitoring" : a.kind === "account-check" ? "Account Checking"
+  : a.kind === "signal-check" ? "Signal Check" : "Client Monitoring";
 const unitNoun = (a) => a.kind === "search" ? "sources" : "accounts";
 const acIdOf = (a) => (typeof a.key === "string" && a.key.startsWith("ac:")) ? a.key.slice(3) : null;
 // Does a fetch belong to the big monitor bar (#fetchwrap) on the screen you're on? Monitoring kinds only:
@@ -3827,8 +3910,10 @@ $("settingsSave").onclick = async () => {
   // omitted field, so a blank box must not be read as "clear it" (that's what Remove key is for).
   const chTyped = $("setChKey").value.trim();
   if (chTyped) body.companiesHouseKey = chTyped;
-  const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const data = await res.json();
+  // Same as the admin save: unguarded, so a failed request left the footer on "Saving…".
+  let res, data;
+  try { res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); data = await res.json(); }
+  catch (e) { return setMsg("Couldn't reach the server — " + (e?.message || "try again"), true); }
   if (!res.ok) { // e.g. a rejected API key — show the reason on the field too, not just the footer
     if (data.error && /api key|email address|too short|spaces/i.test(data.error)) $("chKeyGuide").innerHTML = `<span style="color:var(--danger)">${esc(data.error)}</span>`;
     return setMsg(data.error || "Save failed", true);
@@ -4378,7 +4463,14 @@ function admClearScope() {
   }
   delete state.adv["admin"];                          // drop any saved advanced-condition tree
   try { localStorage.setItem("se_adv", JSON.stringify(state.adv)); } catch { /* quota — not fatal */ }
-  adm.techSel.length = 0;
+  // Every multiselect, not just tech. Seniority and Company-signal were left set, so "clear
+  // filters" could still land on an empty page while the toast said the scope had been reset —
+  // and the pills kept showing counts for filters the user believed were gone. Rebuild each one
+  // so its trigger label repaints (the arrays are shared by reference with the widgets).
+  adm.techSel.length = 0; adm.seniSel.length = 0; adm.signalSel.length = 0;
+  buildMultiselect("msAdmSeniorityPanel", "msAdmSeniorityBtn", SENIORITY_OPTS, adm.seniSel, "Seniority", admReset);
+  buildMultiselect("msAdmSignalPanel", "msAdmSignalBtn", FILTERABLE_SIGNALS, adm.signalSel, "Company signal", admReset);
+  buildTechFilter("msAdmTechPanel", "msAdmTechBtn", adm.techSel, admReset);
   adm.offset = 0; adm.sel.clear();
 }
 for (const id of ["admSource", "admStatus", "admMatches", "admSince"]) $(id).onchange = admReset;
@@ -4414,7 +4506,11 @@ $("admSave").onclick = async () => {
     posted_at: $("admfPosted").value || null, url: $("admfUrl").value, description: $("admfDesc").value || null,
   };
   $("admMsg").textContent = "Saving…"; $("admMsg").className = "msg";
-  const res = await fetch("/api/admin/jobs/" + adm.editing, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  // No catch here meant a network failure left the drawer reading "Saving…" forever, with no way
+  // to tell a slow save from a dead one.
+  let res;
+  try { res = await fetch("/api/admin/jobs/" + adm.editing, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  catch (e) { $("admMsg").textContent = "Couldn't reach the server — " + (e?.message || "try again"); $("admMsg").className = "msg err"; return; }
   if (!res.ok) { const e = await res.json().catch(() => ({})); $("admMsg").textContent = e.error || "Save failed"; $("admMsg").className = "msg err"; return; }
   $("admMsg").textContent = "Saved"; $("admMsg").className = "msg ok";
   setTimeout(admCloseEdit, 350); loadAdmin({ background: true });

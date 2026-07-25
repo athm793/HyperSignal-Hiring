@@ -16,7 +16,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
 import { AD_REGIONS, normalizeAdRegion } from "./signals/adActivity.ts";
-import { SIGNAL_CATEGORIES, SIGNAL_TYPE_META, isCategory } from "./signals/taxonomy.ts";
+import { SIGNAL_CATEGORIES, SIGNAL_TYPE_META, isCategory, attributionOf } from "./signals/taxonomy.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
 import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
@@ -368,15 +368,12 @@ export function startServer(port: number): void {
   app.get("/api/signals/taxonomy", (_req, res) => {
     res.json({ categories: SIGNAL_CATEGORIES, types: SIGNAL_TYPE_META });
   });
-  app.get("/api/signals", (req, res) => {
-    const q = req.query;
+  // Read the feed's filters off a query string. Shared by the list route and the CSV export so an
+  // export can never disagree with the rows on screen.
+  const signalFilterFrom = (q: Record<string, unknown>) => {
     const parseList = (v: unknown) => (v == null || v === "" ? undefined : String(v).split(",").map((s) => s.trim()).filter(Boolean));
     const cats = parseList(q.categories)?.filter(isCategory); // unknown keys dropped, never a 500
-    // Collapse (merge one event reported by several sources) is on by default, but NEVER for a
-    // one-off check: that's an inventory of what's true for each domain, so hiding rows the user
-    // explicitly asked to see would be wrong.
-    const collapse = q.check ? false : !(q.collapse === "0" || q.collapse === "false");
-    res.json(dbListSignals({
+    return {
       client: q.client ? String(q.client) : undefined,
       checkId: q.check ? String(q.check) : undefined,
       types: parseList(q.types),
@@ -385,10 +382,48 @@ export function startServer(port: number): void {
       domain: q.domain ? String(q.domain) : undefined,
       since: q.since ? String(q.since) : undefined,   // event-date range for historical lookups
       until: q.until ? String(q.until) : undefined,
-      sort: q.sort ? String(q.sort) : undefined,   // validated against SIGNAL_SORTS in db.ts
+      sort: q.sort ? String(q.sort) : undefined,      // validated against SIGNAL_SORTS in db.ts
       dir: q.dir ? String(q.dir) : undefined,
       history: q.history === "1" || q.history === "true", // include dismissed = full record
-      collapse,
+      // Collapse (merge one event reported by several sources) is on by default, but NEVER for a
+      // one-off check: that's an inventory of what's true for each domain, so hiding rows the user
+      // explicitly asked to see would be wrong.
+      collapse: q.check ? false : !(q.collapse === "0" || q.collapse === "false"),
+    };
+  };
+
+  // CSV of the CURRENT feed — same filters, same grouping, no pagination. The daily working surface
+  // had no export, no copy and no bulk action, so the only way anything left it was opening rows one
+  // at a time. Capped, and the cap is stated in the response headers rather than silently applied.
+  const SIGNAL_EXPORT_MAX = 20000;
+  app.get("/api/signals/export", (req, res) => {
+    const f = signalFilterFrom(req.query as Record<string, unknown>);
+    const { total, items } = dbListSignals({ ...f, limit: SIGNAL_EXPORT_MAX, offset: 0 });
+    const cols = ["when", "company", "domain", "signal", "category", "matched_by", "title", "detail", "url", "monitor", "reports_grouped"];
+    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const rows = items.map((s) => [
+      s.observedAt ?? s.createdAt, s.company ?? "", s.domain ?? "", s.type,
+      s.category ?? "other", attributionOf(String(s.type)), s.title,
+      // A null detail is an EMPTY cell. JSON.stringify(s.detail ?? "") turned it into the two-character
+      // string `""`, which the CSV writer then escaped to `""""` — a quote mark in every empty cell.
+      s.detail == null ? "" : typeof s.detail === "string" ? s.detail : JSON.stringify(s.detail),
+      s.url ?? "", s.client ?? (s.checkId ? "check" : ""), s.groupCount ?? 1,
+    ].map(cell).join(","));
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="signals-${new Date().toISOString().slice(0, 10)}.csv"`);
+    if (total > items.length) res.setHeader("X-HyperSignal-Truncated", `${items.length} of ${total}`);
+    res.write(cols.join(",") + "\n");
+    for (let k = 0; k < rows.length; k += 2000) res.write(rows.slice(k, k + 2000).join("\n") + "\n");
+    res.end();
+  });
+
+  app.get("/api/signals", (req, res) => {
+    const q = req.query;
+    // Collapse (merge one event reported by several sources) is on by default, but NEVER for a
+    // one-off check: that's an inventory of what's true for each domain, so hiding rows the user
+    // explicitly asked to see would be wrong.
+    res.json(dbListSignals({
+      ...signalFilterFrom(q as Record<string, unknown>),
       limit: Math.min(Number(q.limit) || 15, 200),
       offset: Math.max(Number(q.offset) || 0, 0),
     }));
@@ -403,7 +438,12 @@ export function startServer(port: number): void {
     }));
   });
   app.get("/api/signals/stats", (req, res) => {
-    res.json(dbSignalStats({ client: req.query.client ? String(req.query.client) : undefined }));
+    // `group` mirrors the feed's grouping toggle (same default: on). The KPI strip and the category
+    // breakdown sit directly above the feed and must count the same rows it shows.
+    res.json(dbSignalStats({
+      client: req.query.client ? String(req.query.client) : undefined,
+      grouped: req.query.group !== "0",
+    }));
   });
   // Current-state flags for one domain (the per-company signal panel — no re-scan).
   app.get("/api/signals/flags", (req, res) => {

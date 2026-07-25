@@ -1405,7 +1405,15 @@ export function dbListCurrentSignals(f: { q?: string; limit?: number; offset?: n
   return { total, items };
 }
 /** Feed KPI strip: totals in scope. Same scoping as dbListSignals (watchlist client, else all). */
-export function dbSignalStats(f: { client?: string }): {
+/** KPI strip + category breakdown for the Signals screen.
+ *
+ *  `grouped` must match the feed's grouping toggle. Without it the screen showed two different
+ *  totals for the same thing side by side — "Signals 9" above a feed of 5 rows — and every
+ *  breakdown cell's number was larger than the feed it filtered to, because the stats counted raw
+ *  signals while the feed collapses several reports of one event into a single row. Counting the
+ *  same primaries the feed shows (rn = 1 over the identical partitioning) makes the numbers mean
+ *  what the screen says they mean. */
+export function dbSignalStats(f: { client?: string; grouped?: boolean }): {
   total: number; last24h: number; companies: number;
   topType: { type: string; c: number } | null;
   byType: Array<{ type: string; c: number; last24h: number }>;
@@ -1415,23 +1423,41 @@ export function dbSignalStats(f: { client?: string }): {
   const w: string[] = ["dismissed = 0"]; const p: (string | number)[] = [];
   if (f.client) { w.push("client = ?"); p.push(f.client); }
   const clause = `WHERE ${w.join(" AND ")}`;
+  // The same partitioning collapsedSignals uses, reduced to "one row per group". Everything below
+  // then reads from `src` instead of the signals table, so raw and grouped modes share one shape.
+  const src = f.grouped === false ? `(SELECT * FROM signals ${clause})` : `(
+    WITH base AS (
+      SELECT *, julianday(${SIGNAL_EVENT_DATE}) AS jd, ${collapseGroupCaseSql()} AS cg, ${collapseWindowCaseSql()} AS win
+        FROM signals ${clause}),
+    marked AS (
+      SELECT *, CASE WHEN LAG(jd) OVER w IS NULL OR (LAG(jd) OVER w - jd) > win THEN 1 ELSE 0 END AS st
+        FROM base WINDOW w AS (PARTITION BY domain, cg ORDER BY jd DESC, id DESC)),
+    grouped AS (
+      SELECT *, SUM(st) OVER (PARTITION BY domain, cg ORDER BY jd DESC, id DESC ROWS UNBOUNDED PRECEDING) AS grp
+        FROM marked),
+    ranked AS (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY domain, cg, grp
+                                   ORDER BY evidence_rank DESC, jd DESC, id DESC) AS rn
+        FROM grouped)
+    SELECT * FROM ranked WHERE rn = 1)`;
+  // Each statement repeats the WHERE parameters as many times as `src` inlines the clause (once).
   const one = (sql: string) => (db.prepare(sql).get(...p) as { c: number }).c;
-  const total = one(`SELECT COUNT(*) c FROM signals ${clause}`);
-  const last24h = one(`SELECT COUNT(*) c FROM signals ${clause} AND created_at >= datetime('now','-1 day')`);
-  const companies = one(`SELECT COUNT(DISTINCT COALESCE(company, domain)) c FROM signals ${clause}`);
+  const total = one(`SELECT COUNT(*) c FROM ${src}`);
+  const last24h = one(`SELECT COUNT(*) c FROM ${src} WHERE created_at >= datetime('now','-1 day')`);
+  const companies = one(`SELECT COUNT(DISTINCT COALESCE(company, domain)) c FROM ${src}`);
   // Per-signal-type breakdown: total + last-24h count for every type that has at least one live signal.
   const byType = db.prepare(
     `SELECT type,
             COUNT(*) c,
             SUM(CASE WHEN created_at >= datetime('now','-1 day') THEN 1 ELSE 0 END) last24h
-       FROM signals ${clause} GROUP BY type ORDER BY c DESC, type ASC`
+       FROM ${src} GROUP BY type ORDER BY c DESC, type ASC`
   ).all(...p) as Array<{ type: string; c: number; last24h: number }>;
   // Same breakdown by CATEGORY — what the feed shows by default (one cell per meaning, not per source).
   const byCategory = db.prepare(
     `SELECT category,
             COUNT(*) c,
             SUM(CASE WHEN created_at >= datetime('now','-1 day') THEN 1 ELSE 0 END) last24h
-       FROM signals ${clause} GROUP BY category ORDER BY c DESC, category ASC`
+       FROM ${src} GROUP BY category ORDER BY c DESC, category ASC`
   ).all(...p) as Array<{ category: string; c: number; last24h: number }>;
   return { total, last24h, companies, topType: byType[0] ?? null, byType, topCategory: byCategory[0] ?? null, byCategory };
 }
