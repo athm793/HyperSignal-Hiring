@@ -39,6 +39,10 @@ const LOCAL_EDITIONS: Record<string, { gl: string; hl: string; ceid: string }> =
   CZ: { gl: "CZ", hl: "cs", ceid: "CZ:cs" }, RO: { gl: "RO", hl: "ro", ceid: "RO:ro" }, HU: { gl: "HU", hl: "hu", ceid: "HU:hu" },
 };
 const MAX_LOCAL_EDITIONS = 3;
+// Ceiling on stored baseline keys per domain, so carrying prior keys through a partial edition
+// failure can't grow the row indefinitely. Each edition returns ~100 items × 2 keys, so 7 editions
+// fit comfortably; the excess is old stories that have already aged out of the feed.
+const NEWS_STATE_CAP = 2000;
 // Cross-edition story key: the same story carries a DIFFERENT Google link per edition, so dedupe by
 // normalized title too — lowercase, drop the trailing " - Source" suffix, strip non-alphanumerics.
 export const normTitleKey = (title: string): string =>
@@ -141,13 +145,28 @@ export const newsProducer: SignalProducer = {
       facts[`${n + 1}. ${cls[0]!.toUpperCase() + cls.slice(1)}`] = `${i.title.slice(0, 110)} ${i.link}`;
     });
 
-    const state: Record<string, string> = { _v: "3" };
+    // The edition set this scan actually read. It is no longer a constant: the local-language ones
+    // come from dbDomainCountries, so it CHANGES mid-life the first time a company starts posting
+    // jobs in a new country. _v alone only covered the one-time format bump.
+    const edKey = editions.map((e) => e.ceid).sort().join(",");
+    const state: Record<string, string> = { _v: "3", _ed: edKey };
     for (const i of classed) { state[`seen:${hash(i.link)}`] = i.type; state[`t:${hash(normTitleKey(i.title))}`] = i.type; }
     const prior = dbGetDomainState(domain, "news");
-    // Baseline-format upgrade (v1→v2 added the GB/IN/AU editions, v2→v3 the local-language ones): the
-    // stored baseline can't contain the new editions' items, so every one of them would read as "new"
-    // and flood the feed. Re-baseline silently for one scan (same cost as any first scan).
-    const upgrading = prior.size > 0 && prior.get("_v") !== "3";
+    // Some editions failed: their stories are missing from `classed`, so replacing the baseline
+    // wholesale would forget items only they carried — and those re-emit as "new" the moment that
+    // edition recovers. Union with the prior keys instead, capped so repeated partial failures
+    // cannot grow the row without bound (newest wins; anything dropped has long aged out of the feed).
+    if (okBatches.length < editions.length) {
+      for (const [k, v] of prior) {
+        if (Object.keys(state).length >= NEWS_STATE_CAP) break;
+        if ((k.startsWith("seen:") || k.startsWith("t:")) && !(k in state)) state[k] = v;
+      }
+    }
+    // Baseline-format upgrade (v1→v2 added the GB/IN/AU editions, v2→v3 the local-language ones), OR
+    // a change in which editions apply to this company: either way the stored baseline cannot contain
+    // the new editions' items, so every one would read as "new" and flood the feed. Re-baseline
+    // silently for one scan (same cost as any first scan).
+    const upgrading = prior.size > 0 && (prior.get("_v") !== "3" || prior.get("_ed") !== edKey);
     const signals: SignalDraft[] = [];
     const draft = (i: (typeof interesting)[number], dedupKey: string): SignalDraft => {
       const t = new Date(i.date).getTime();

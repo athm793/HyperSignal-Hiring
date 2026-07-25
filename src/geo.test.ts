@@ -84,3 +84,16 @@ test("stripLegalSuffix strips international legal forms without eating real name
   assert.equal(stripLegalSuffix("Limited Brands"), "Limited Brands"); // suffix only strips at the END
   assert.equal(stripLegalSuffix("Ltd"), "Ltd");                       // never returns empty
 });
+
+// A location that names TWO different countries is not evidence for either. Picking one used to
+// both name the wrong country and null out deriveState, so the job silently stopped matching a
+// US-scoped search — a common remote/ATS posting shape.
+test("a location naming two countries is not confident, so the US state fallback still works", () => {
+  assert.equal(countryFromLocation("San Francisco, CA, United States; London, United Kingdom"), null);
+  assert.equal(countryFromLocation("New York, NY / London, UK"), null);
+  assert.equal(deriveState("San Francisco, CA, United States; London, United Kingdom"), "CA");
+  assert.equal(deriveState("New York, NY / London, UK"), "NY");
+  // Two mentions of the SAME country are still confident.
+  assert.equal(countryFromLocation("Berlin, Germany or Munich, Germany"), "DE");
+  assert.equal(countryFromLocation("Remote — USA, United States"), "US");
+});

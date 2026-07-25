@@ -37,6 +37,15 @@ export function fetchStarted(key: string, info: { client: string; kind: FetchKin
   active.set(key, { key, client: info.client, kind: info.kind, phase: "running", total: info.total, completed: 0, fetched: 0, fresh: 0, matched: 0, startedAt: Date.now() });
   broadcast("start", active.get(key)!);
 }
+/** Correct the unit total after the run has already claimed its key. Needed because the overlap
+ *  guard must claim the key synchronously (see runClientSources), but the real unit count is only
+ *  known after an awaited ATS-discovery step. */
+export function fetchSetTotal(key: string, total: number): void {
+  const a = active.get(key);
+  if (!a) return;
+  a.total = total;
+  broadcast("progress", a);
+}
 export function fetchProgress(key: string, p: { completed: number; fetched: number; fresh: number; matched: number }): void {
   const a = active.get(key);
   if (!a) return;

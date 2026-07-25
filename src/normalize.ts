@@ -1,25 +1,11 @@
 import { createHash } from "node:crypto";
-import { countryFromLocation } from "./geo.ts";
+import { countryFromLocation, usStateFromLocation } from "./geo.ts";
 import type { RawJob } from "./types.ts";
 
 export function jobId(source: string, externalId: string): string {
   return createHash("sha1").update(`${source}:${externalId}`).digest("hex");
 }
 
-const US_STATES: Record<string, string> = {
-  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA",
-  colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA",
-  hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS",
-  kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD", massachusetts: "MA",
-  michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO", montana: "MT",
-  nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
-  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND",
-  ohio: "OH", oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI",
-  "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX",
-  utah: "UT", vermont: "VT", virginia: "VA", washington: "WA", "west virginia": "WV",
-  wisconsin: "WI", wyoming: "WY",
-};
-const ABBRS = new Set(Object.values(US_STATES));
 
 /** Best-effort 2-letter US state from a free-text location — US ONLY.
  *  A location we are confident is outside the US returns null instead of a state, because the raw
@@ -28,21 +14,21 @@ const ABBRS = new Set(Object.values(US_STATES));
  *  is sure, so every location that used to yield a state still yields the same one. */
 export function deriveState(location: string | null): string | null {
   if (!location) return null;
+  // countryFromLocation already returns null for a multi-region string that carries an independent
+  // US state, so a surviving non-US answer here means the location really is foreign.
   const cc = countryFromLocation(location);
   if (cc && cc !== "US") return null;
-  const m = location.match(/\b([A-Z]{2})\b/);
-  if (m && ABBRS.has(m[1]!)) return m[1]!;
-  const low = location.toLowerCase();
-  for (const [name, abbr] of Object.entries(US_STATES)) {
-    if (low.includes(name)) return abbr;
-  }
-  return null;
+  return usStateFromLocation(location);
 }
 
 /** Country for a location: what geo is sure of, else "US" when a US state survived deriveState
  *  (a state only survives when the location is not confidently foreign), else null = unknown. */
-export function deriveCountry(location: string | null): string | null {
-  return countryFromLocation(location) ?? (deriveState(location) ? "US" : null);
+/** `state` lets a caller supply a US state the source already gave structurally, which the free-text
+ *  location may not repeat. The country backfill applied that rule ("a US state implies US") but the
+ *  live insert path did not, so 375 rows ended up with a state and a NULL country — dropped by a
+ *  Country=US filter while the State facet still showed them in NY/CA/TX. Same rule on both paths. */
+export function deriveCountry(location: string | null, state?: string | null): string | null {
+  return countryFromLocation(location) ?? ((state || deriveState(location)) ? "US" : null);
 }
 
 export function looksRemote(...fields: (string | null | undefined)[]): boolean {
@@ -132,7 +118,8 @@ export function makeJob(input: {
     company: input.company?.trim() || null,
     location,
     state: deriveState(location),
-    country: deriveCountry(location),
+    country: deriveCountry(location), // no structured state on this input — deriveCountry derives it
+
     remote: input.remote ?? looksRemote(location, input.title),
     url: input.url,
     postedAt: input.postedAt ?? null,

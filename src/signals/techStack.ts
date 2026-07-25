@@ -94,6 +94,15 @@ export const techStackProducer: SignalProducer = {
     const state: Record<string, string> = {};
     for (const f of found) state[`tech:${f.name}`] = f.category ?? "1";
 
+    // A 200 that yields ZERO detections is not evidence that the site dropped its whole stack — it is
+    // a cookie wall, an empty SPA shell, a geo-block page, or a missing fingerprint file (data/ is
+    // gitignored, and an absent cache memoizes to "no patterns" for the whole process). Treating it
+    // as real fired up to MAX_REMOVED_SIGNALS false "possible churn" signals AND wiped the baseline,
+    // because dbReplaceDomainState deletes every key when handed an empty object. The !res.ok branch
+    // above already reasons this way for a non-2xx; the three sibling producers all guard it too
+    // (appPresence "Object.keys(state).length", atsSwitch "if (haveNow)", dns's wipe comment).
+    if (!found.length) return { facts, signals: [] };
+
     const prior = dbGetDomainState(domain, "tech");
     const signals: SignalDraft[] = [];
     if (prior.size > 0) {

@@ -110,13 +110,63 @@ const COUNTRY_RE = new RegExp(
  *  Confidence order: explicit country name → unambiguous trailing code → ambiguous code resolved by
  *  the preceding city → bare world city. Anything else is null, so US parsing keeps working. */
 export function countryFromLocation(loc: string | null | undefined): string | null {
+  const cc = countryOnly(loc);
+  if (!cc || cc === "US") return cc;
+  // Confidently foreign — but if the SAME string independently names a US state, this is a
+  // multi-region posting ("New York, NY / London, UK", "Paris, France; Austin, TX") and no single
+  // country is the answer. "Independently" matters: in "Berlin, DE" the DE that looks like Delaware
+  // IS the country token, so that must stay Germany. Answering GB for a NY/London posting both named
+  // the wrong country and nulled deriveState, dropping the job out of US-scoped searches entirely.
+  const st = usStateFromLocation(loc);
+  return st && st !== cc ? null : cc;
+}
+
+/** US states live here rather than in normalize.ts because countryFromLocation needs them to spot a
+ *  multi-region location, and this module must stay import-free (db.ts loads it during boot). */
+export const US_STATES: Record<string, string> = {
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA",
+  colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA",
+  hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS",
+  kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD", massachusetts: "MA",
+  michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO", montana: "MT",
+  nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
+  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND",
+  ohio: "OH", oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI",
+  "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX",
+  utah: "UT", vermont: "VT", virginia: "VA", washington: "WA", "west virginia": "WV",
+  wisconsin: "WI", wyoming: "WY",
+};
+export const US_STATE_ABBRS = new Set(Object.values(US_STATES));
+
+/** Raw US-state scan with NO country gate. On its own it reads "Berlin, DE" as Delaware, which is
+ *  exactly why deriveState() wraps it — do not use this directly as a job's state. */
+export function usStateFromLocation(loc: string | null | undefined): string | null {
+  const raw = (loc ?? "").trim();
+  if (!raw) return null;
+  const m = raw.match(/\b([A-Z]{2})\b/);
+  if (m && US_STATE_ABBRS.has(m[1]!)) return m[1]!;
+  const low = lc(raw);
+  for (const [name, abbr] of Object.entries(US_STATES)) if (low.includes(name)) return abbr;
+  return null;
+}
+
+function countryOnly(loc: string | null | undefined): string | null {
   const raw = (loc ?? "").trim();
   if (!raw) return null;
   const low = lc(raw);
-  // 1. explicit country name as a whole word (longest alias wins: "united states" beats "states")
+  // 1. explicit country name as a whole word (longest alias wins: "united states" beats "states").
+  // If the text names two DIFFERENT countries we are not confident about either. That pattern is
+  // common on remote/ATS postings ("San Francisco, CA, United States; London, United Kingdom"), and
+  // picking one used to both name the wrong country AND null out deriveState, so a US-scoped search
+  // silently stopped matching the job. Returning null lets the US state fallback run as before.
   let best = "";
+  const named = new Set<string>();
   COUNTRY_RE.lastIndex = 0;
-  for (const m of low.matchAll(COUNTRY_RE)) if (m[0].length > best.length) best = m[0];
+  for (const m of low.matchAll(COUNTRY_RE)) {
+    named.add(NAME_TO_CC.get(m[0])!);
+    if (m[0].length > best.length) best = m[0];
+  }
+  if (named.size > 1) return null;
   if (best) return NAME_TO_CC.get(best)!;
   const segs = raw.split(",").map((s) => s.trim()).filter(Boolean);
   const last = segs.length ? lc(segs[segs.length - 1]!) : "";

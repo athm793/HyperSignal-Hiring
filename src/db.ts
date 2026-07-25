@@ -27,6 +27,13 @@ export function dbCheckpoint(): void {
   try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* best-effort */ }
 }
 
+// SQLite's built-in LOWER() only folds ASCII: lower('ŠKODA') is 'Škoda', while JavaScript's
+// toLowerCase() gives 'škoda'. Keys are WRITTEN from JS (company_key = company.trim().toLowerCase())
+// and were READ back with SQL LOWER(), so any company with a non-ASCII capital could never match its
+// own row: it never left the "needs a domain" backlog, "Resolve all domains" looped on it forever,
+// and it therefore produced no signals at all. jslower is the same function on both sides.
+db.function("jslower", { deterministic: true }, (s: unknown) => (s == null ? null : String(s).toLowerCase()));
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS raw_jobs (
     id TEXT PRIMARY KEY,
@@ -645,18 +652,30 @@ const touchClosed = db.prepare(`
 // ---- ATS board discovery cache (domain → which Greenhouse/Lever/Ashby boards it publishes) ----
 // Positive results re-verify after ~24h; negative (no board found) results are trusted ~7 days so we
 // don't re-probe a domain that has no ATS on every fetch.
-const ATS_POS_TTL = "-1 day";
-const ATS_NEG_TTL = "-7 days";
+const ATS_POS_TTL_DAYS = 1;   // a live board is re-verified daily
+const ATS_NEG_TTL_DAYS = 7;   // a vendor that has never heard of this company is unlikely to change
 export interface AtsBoardRow { domain: string; vendor: string; slug: string | null; found: number }
-const atsFresh = db.prepare(
-  `SELECT domain, vendor, slug, found FROM ats_boards
-   WHERE domain = ? AND ((found = 1 AND checked_at > datetime('now', ?)) OR (found = 0 AND checked_at > datetime('now', ?)))`);
+const atsRows = db.prepare(
+  `SELECT domain, vendor, slug, found, checked_at AS checkedAt FROM ats_boards WHERE domain = ?`);
 const atsUpsert = db.prepare(
   `INSERT INTO ats_boards (domain, vendor, slug, found, checked_at) VALUES (?, ?, ?, ?, datetime('now'))
    ON CONFLICT(domain, vendor) DO UPDATE SET slug = excluded.slug, found = excluded.found, checked_at = excluded.checked_at`);
-/** Cached board rows for a domain that are still within TTL (empty → needs a fresh probe). */
+/** Cached board rows for a domain that are still within TTL (empty → needs a fresh probe).
+ *
+ *  Freshness is a property of the DOMAIN, not of each row, because dbSaveAtsProbe writes the whole
+ *  set — the hit and the six negative markers — in one call with one timestamp. Judging each row
+ *  separately meant that from 24h to 7d after a probe the positive had expired while the negatives
+ *  had not: the caller saw a non-empty cache, filtered it down to the (now missing) found rows, and
+ *  concluded the company had no board. A discovered board was therefore actually fetched roughly one
+ *  day in seven, and the day-7 re-probe restamped everything so the cycle repeated forever. */
 export function dbGetAtsBoards(domain: string): AtsBoardRow[] {
-  return atsFresh.all(domain, ATS_POS_TTL, ATS_NEG_TTL) as unknown as AtsBoardRow[];
+  const rows = atsRows.all(domain) as unknown as Array<AtsBoardRow & { checkedAt: string }>;
+  if (!rows.length) return [];
+  const ttlDays = rows.some((r) => r.found === 1) ? ATS_POS_TTL_DAYS : ATS_NEG_TTL_DAYS;
+  // SQLite datetime('now') is "YYYY-MM-DD HH:MM:SS" in UTC.
+  const newest = Math.max(...rows.map((r) => Date.parse(String(r.checkedAt).replace(" ", "T") + "Z")));
+  if (!Number.isFinite(newest) || Date.now() - newest > ttlDays * 86400e3) return [];
+  return rows.map(({ checkedAt: _drop, ...r }) => r);
 }
 /** Persist a probe result set: the found boards, plus negative markers for vendors that returned nothing. */
 export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; slug: string }>): void {
@@ -1010,10 +1029,10 @@ export function dbCompaniesMissingDomain(limit: number, retryDays = 7): { items:
   const base = `
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     WHERE m.dismissed = 0 AND j.company IS NOT NULL AND j.company <> ''
-    GROUP BY LOWER(j.company)
+    GROUP BY jslower(j.company)
     HAVING NULLIF(GROUP_CONCAT(DISTINCT NULLIF(j.domain,'')),'') IS NULL
-       AND NOT EXISTS (SELECT 1 FROM company_domains cd WHERE cd.company_key = LOWER(j.company))
-       AND NOT EXISTS (SELECT 1 FROM resolve_attempts ra WHERE ra.company_key = LOWER(j.company)
+       AND NOT EXISTS (SELECT 1 FROM company_domains cd WHERE cd.company_key = jslower(j.company))
+       AND NOT EXISTS (SELECT 1 FROM resolve_attempts ra WHERE ra.company_key = jslower(j.company)
                         AND ra.attempted_at > datetime('now', ?))`;
   const win = `-${Math.max(1, retryDays)} days`;
   const total = (db.prepare(`SELECT COUNT(*) c FROM (SELECT 1 ${base})`).get(win) as { c: number }).c;
@@ -1030,7 +1049,7 @@ export function dbDomainCountries(domain: string, companyName?: string | null): 
   if (fromTld) out.push(fromTld);
   const rows = db.prepare(
     `SELECT country, COUNT(*) c FROM raw_jobs
-     WHERE country IS NOT NULL AND country <> '' AND (domain = ? ${companyName ? "OR LOWER(company) = ?" : ""})
+     WHERE country IS NOT NULL AND country <> '' AND (domain = ? ${companyName ? "OR jslower(company) = ?" : ""})
      GROUP BY country ORDER BY c DESC LIMIT 5`,
   ).all(...(companyName ? [domain, companyName.toLowerCase()] : [domain])) as { country: string }[];
   for (const r of rows) if (!out.includes(r.country)) out.push(r.country);
@@ -1042,7 +1061,7 @@ export function dbDomainCountries(domain: string, companyName?: string | null): 
 export function dbCompanyCountries(company: string): string[] {
   const rows = db.prepare(
     `SELECT country, COUNT(*) c FROM raw_jobs
-     WHERE LOWER(company) = ? AND country IS NOT NULL AND country <> ''
+     WHERE jslower(company) = ? AND country IS NOT NULL AND country <> ''
      GROUP BY country ORDER BY c DESC LIMIT 3`,
   ).all(company.trim().toLowerCase()) as { country: string }[];
   return rows.map((r) => r.country);
@@ -1141,7 +1160,7 @@ export function upsertJob(j: RawJob): boolean {
   }
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.country ?? deriveCountry(j.location), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc,
+    j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc,
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
@@ -1371,7 +1390,7 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     }
     const vs = arr(c.value); if (!vs.length) return "1=1";
     for (const v of vs) out.push(v.toLowerCase());
-    const ex = `EXISTS (SELECT 1 FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id AND LOWER(t.name) IN (${vs.map(() => "?").join(",")}))`;
+    const ex = `EXISTS (SELECT 1 FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id AND jslower(t.name) IN (${vs.map(() => "?").join(",")}))`;
     return (c.op === "nhas" || c.op === "noneof") ? `NOT ${ex}` : ex;
   }
   // Fuzzy full-text (FTS5): the `anytext` field matches all columns; a text field's matches/nmatches
@@ -1463,8 +1482,8 @@ export interface MatchFilter {
 // Sortable match columns → their SQL expression (whitelist; text folds case-insensitively, status by
 // lifecycle order not alphabetically, NULLs last). Starred always wins as the first tiebreak.
 const MATCH_SORTS: Record<string, string> = {
-  matched: "matchedAt", posted: "j.posted_at", company: "LOWER(j.company)", title: "LOWER(j.title)",
-  location: "LOWER(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
+  matched: "matchedAt", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
+  location: "jslower(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
   status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
 };
 
@@ -1473,7 +1492,7 @@ const MATCH_SORTS: Record<string, string> = {
 function techClause(tech: string[] | undefined, params: (string | number | bigint | null)[]): string {
   if (!tech?.length) return "";
   for (const t of tech) params.push(t.toLowerCase());
-  return `EXISTS (SELECT 1 FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id AND LOWER(t.name) IN (${tech.map(() => "?").join(",")}))`;
+  return `EXISTS (SELECT 1 FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id AND jslower(t.name) IN (${tech.map(() => "?").join(",")}))`;
 }
 
 function buildWhere(opts: MatchFilter): { clause: string; params: (string | number | bigint | null)[] } {
@@ -1581,7 +1600,13 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   const sortCol = opts.sort && MATCH_SORTS[opts.sort]
     ? (opts.grouped && opts.sort === "matched" ? "MAX(m.created_at)" : MATCH_SORTS[opts.sort])
     : null;
-  const orderBy = sortCol ? `ORDER BY j.starred DESC, ${sortCol} ${dir} NULLS LAST` : `ORDER BY j.starred DESC, ${opts.grouped ? "MAX(m.created_at)" : "m.created_at"} DESC`;
+  // j.id is the tiebreaker, and it is NOT optional. Every sortable column here is non-unique and
+  // created_at is only second-granularity — 11,133 of 11,185 matches share a second with another,
+  // and one single second holds 3,325 of them. Without a unique last key SQLite's temp b-tree may
+  // order a tie block differently per execution, so paging shows a row twice and skips another.
+  const orderBy = (sortCol
+    ? `ORDER BY j.starred DESC, ${sortCol} ${dir} NULLS LAST`
+    : `ORDER BY j.starred DESC, ${opts.grouped ? "MAX(m.created_at)" : "m.created_at"} DESC`) + ", j.id DESC";
   const sql = opts.grouped
     ? `
     SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
@@ -1606,7 +1631,7 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
 // ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
 export interface CompanyFilter { client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
 const COMPANY_SORTS: Record<string, string> = {
-  score: "score", company: "LOWER(company)", openRoles: "openRoles", roles: "roles",
+  score: "score", company: "jslower(company)", openRoles: "openRoles", roles: "roles",
   lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
 };
 /** One row per hiring company in scope: open roles, monitors that flagged it, salary ceiling, a repeat
@@ -1623,13 +1648,18 @@ function companyBase(f: CompanyFilter): { clause: string; params: P } {
 }
 export function dbCompaniesCount(f: CompanyFilter): number {
   const { clause, params } = companyBase(f);
-  return (db.prepare(`SELECT COUNT(*) c FROM (SELECT 1 FROM matches m JOIN raw_jobs j ON j.id = m.job_id ${clause} GROUP BY LOWER(j.company))`).get(...params) as { c: number }).c;
+  return (db.prepare(`SELECT COUNT(*) c FROM (SELECT 1 FROM matches m JOIN raw_jobs j ON j.id = m.job_id ${clause} GROUP BY jslower(j.company))`).get(...params) as { c: number }).c;
 }
+/** The paged UI's ceiling on ?limit=. It must NOT reach the export path — see below. */
+const COMPANY_PAGE_MAX = 200;
 export function dbCompanies(f: CompanyFilter): Array<Record<string, unknown>> {
+  return companyRows(f, Math.min(f.limit ?? 15, COMPANY_PAGE_MAX), Math.max(f.offset ?? 0, 0));
+}
+/** limit < 0 emits no LIMIT clause (SQLite reads a negative limit as "no limit"). */
+function companyRows(f: CompanyFilter, limit: number, offset: number): Array<Record<string, unknown>> {
   const { clause, params } = companyBase(f);
   const sortKey = COMPANY_SORTS[f.sort ?? "score"] ?? "score";
   const dir = f.dir === "asc" ? "ASC" : "DESC";
-  const limit = Math.min(f.limit ?? 15, 200); const offset = Math.max(f.offset ?? 0, 0);
   // score = open-role weight + repeat bonus + recent-posting velocity (roles posted in the last 14d),
   // all counted server-side over the group. A company hiring many recent roles ranks hottest.
   const sql = `
@@ -1646,16 +1676,18 @@ export function dbCompanies(f: CompanyFilter): Array<Record<string, unknown>> {
             + SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) * 2
             + (COUNT(DISTINCT j.id) - COUNT(DISTINCT j.title)) * 2) AS score
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-    LEFT JOIN company_domains cd ON cd.company_key = LOWER(j.company)
+    LEFT JOIN company_domains cd ON cd.company_key = jslower(j.company)
     ${clause}
-    GROUP BY LOWER(j.company)
-    ORDER BY ${sortKey} ${dir}, LOWER(j.company) ASC
-    LIMIT ${limit} OFFSET ${offset}`;
+    GROUP BY jslower(j.company)
+    ORDER BY ${sortKey} ${dir}, jslower(j.company) ASC
+    ${limit < 0 ? "" : `LIMIT ${limit} OFFSET ${offset}`}`;
   return db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
 }
-/** All companies in scope (no pagination) for CSV / clipboard export — GTM-ready. */
+/** All companies in scope (genuinely no pagination) for CSV / clipboard export and bulk select-all.
+ *  This used to call dbCompanies({ limit: 100000 }) — which the 200 page-ceiling silently clamped,
+ *  so "export every company" returned 200 of 2,334 and the UI reported success either way. */
 export function dbCompaniesForExport(f: CompanyFilter): Array<Record<string, unknown>> {
-  return dbCompanies({ ...f, limit: 100000, offset: 0 });
+  return companyRows(f, -1, 0);
 }
 
 // ───────────────────────── Admin: direct raw_jobs management ─────────────────────────
@@ -1699,8 +1731,8 @@ export function dbAdminJobsCount(f: AdminJobFilter): number {
   return (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
 }
 const ADMIN_SORTS: Record<string, string> = {
-  seen: "j.seen_at", posted: "j.posted_at", company: "LOWER(j.company)", title: "LOWER(j.title)",
-  location: "LOWER(j.location)", status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
+  seen: "j.seen_at", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
+  location: "jslower(j.location)", status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
   salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)", source: "j.source",
   matches: "(SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id)",
 };
@@ -1714,7 +1746,7 @@ export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
             j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.description AS description, ${FACET_COLS},
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
-     FROM raw_jobs j ${clause} ORDER BY ${col} ${dir} NULLS LAST LIMIT ${limit} OFFSET ${offset}`,
+     FROM raw_jobs j ${clause} ORDER BY ${col} ${dir} NULLS LAST, j.id DESC LIMIT ${limit} OFFSET ${offset}`,
   ).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
   return rows;
 }

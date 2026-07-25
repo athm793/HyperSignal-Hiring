@@ -58,3 +58,11 @@ test("short non-Latin names below their script's floor are still rejected", () =
   assert.equal(companyNameMatches("楽", "楽天が発表"), false);   // 1 Han char
   assert.equal(companyNameMatches("카카", "카카오가 발표"), false); // 2 Hangul chars
 });
+
+// 的 is a possessive particle in Chinese but a productive ADJECTIVE suffix in Japanese, so treating
+// it as a name boundary made any 2-character Han name match an ordinary word built from it.
+test("的 is not a name boundary — 楽天的 (optimistic) is not Rakuten", () => {
+  assert.equal(companyNameMatches("楽天", "楽天的な予測が広がる"), false);
+  assert.equal(companyNameMatches("楽天", "楽天が新サービスを発表"), true);   // real particle still matches
+  assert.equal(companyNameMatches("阿里巴巴", "阿里巴巴和腾讯が提携"), true); // 和 ("and") still matches
+});

@@ -88,19 +88,34 @@ export const appPresenceProducer: SignalProducer = {
     } catch { /* Play is scrape-hostile at times — silence, iOS still stands */ }
 
     const prior = dbGetDomainState(domain, "apps");
+    // Which storefronts this scan actually looked in. This USED to be US-only; widening it to the
+    // company's own countries means an app that was always there, just invisible to the US store,
+    // suddenly appears — and "appeared since last time" is exactly what app-published fires on. So
+    // a baseline measured under a different storefront set is not comparable: record the scope and
+    // suppress the transition for one scan while the new basis is established. (adActivity got this
+    // guard in the same commit that widened the ads search; app presence did not.)
+    const scope = fronts.join(",");
+    const sameScope = prior.get("_fronts") === scope;
     // Carry a platform's PRIOR state forward when we couldn't measure it this scan — otherwise a failed
     // lookup wipes the row and the next successful scan false-fires "app-published". Only a definitive
     // measurement is allowed to change (or clear) a platform's stored state. The per-platform "checked"
     // marker (_ck:<plat>) is carried too, so we remember we'd definitively measured that platform.
     if (!measured.ios) for (const k of ["ios", "iosUpdated", "iosUrl", "_ck:ios"]) { const v = prior.get(k); if (v != null) state[k] = v; }
     if (!measured.android) for (const k of ["android", "_ck:android"]) { const v = prior.get(k); if (v != null) state[k] = v; }
+    // The scan-level markers are only re-written when something WAS measured, so a scan that measured
+    // nothing must carry them or dbReplaceDomainState drops them — losing _fronts would then look
+    // like a scope change and re-baseline for no reason, and losing _checked would forget we had ever
+    // established a real "they had no apps".
+    if (!measured.ios && !measured.android) {
+      for (const k of ["_checked", "_fronts"]) { const v = prior.get(k); if (v != null) state[k] = v; }
+    }
     const signals: SignalDraft[] = [];
     if (prior.size > 0) {
       for (const plat of ["ios", "android"] as const) {
         // Fire "published" only if THIS platform was definitively measured before (so its prior absence
         // was real). A global baseline marker would false-fire when a platform's first-ever successful
         // read lands after an earlier scan where only the OTHER platform was measurable.
-        if (state[plat] && prior.has(`_ck:${plat}`) && !prior.has(plat)) {
+        if (state[plat] && prior.has(`_ck:${plat}`) && !prior.has(plat) && sameScope) {
           signals.push({
             dedupKey: `app-published:${domain}:${plat}`, type: "app-published",
             title: `Published ${plat === "ios" ? "an iOS" : "an Android"} app${plat === "ios" && facts["iOS app"] ? `: ${facts["iOS app"]}` : ""}`,
@@ -126,6 +141,7 @@ export const appPresenceProducer: SignalProducer = {
     if (measured.ios || measured.android) state["_checked"] = new Date().toISOString().slice(0, 10);
     if (measured.ios) state["_ck:ios"] = "1";
     if (measured.android) state["_ck:android"] = "1";
+    if (measured.ios || measured.android) state["_fronts"] = scope; // the basis this baseline was measured on
     if (!ctx.readonly && Object.keys(state).length) dbReplaceDomainState(domain, "apps", state); // readonly probe: don't consume the diff baseline
     // Flag only when we definitively measured at least one platform this scan (else leave the prior).
     const flag = (measured.ios || measured.android)

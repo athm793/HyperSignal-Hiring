@@ -27,7 +27,12 @@ function cleanTitle(t: string, domain: string): string {
 // Grammatical particles that legitimately follow a company name with no space in Japanese, Chinese
 // and Korean. Without these, every "楽天が…" headline is a miss; without the letter guard, "楽天" also
 // matches "楽天モバイル" (a different company). Longest first so ROM/particle alternation is greedy.
-const CJK_PARTICLES = ["から", "まで", "では", "には", "とは", "が", "は", "を", "の", "に", "で", "と", "も", "や", "へ", "的", "在", "和", "與", "与", "이", "가", "는", "은", "을", "를", "에", "와", "과", "의", "도"];
+// 的 is deliberately NOT here. In Chinese it is a possessive particle, but in Japanese it is a
+// productive adjective suffix, so a 2-character Han name plus 的 is often just an ordinary word:
+// companyNameMatches("楽天", "楽天的な予測が広がる") matched, and 楽天的 means "optimistic" — nothing
+// to do with Rakuten. Per this function's own rule, a missed match is a quiet feed while a false
+// match is a bogus sales signal. 和 / 與 / 与 ("and") stay: they genuinely follow a name in a list.
+const CJK_PARTICLES = ["から", "まで", "では", "には", "とは", "が", "は", "を", "の", "に", "で", "と", "も", "や", "へ", "在", "和", "與", "与", "이", "가", "는", "은", "을", "를", "에", "와", "과", "의", "도"];
 const reEsc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const HAN_KANA = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const HANGUL = /[\p{Script=Hangul}]/u;

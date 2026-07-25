@@ -7,7 +7,7 @@ import { scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { gateDescConcurrency } from "./sources/hcGate.ts";
 import { atsSourcesForDomains } from "./sources/ats.ts";
 import { Semaphore } from "./sources/browser.ts";
-import { fetchStarted, fetchProgress, fetchDone, isFetching, clientKey } from "./fetchBus.ts";
+import { fetchStarted, fetchSetTotal, fetchProgress, fetchDone, isFetching, clientKey } from "./fetchBus.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 
 // JD scrapes per source-run. DEFAULT UNLIMITED — scrape a full description for EVERY newly-matched
@@ -191,17 +191,29 @@ export async function runClientSources(
   // Never overlap two runs of the SAME client (e.g. a manual fetch while its scheduled one is mid-flight).
   const key = clientKey(client.name);
   if (isFetching(key)) return { fetched: 0, fresh: 0, matched: 0, sources: [], skipped: true };
-  const enabled = materializeSources(client); // standardized search → concrete adapter configs
-  // Direct ATS boards (Greenhouse/Lever/Ashby) for the client's watched domains — discovered once and
-  // cached. These pull each company's live jobs straight from the source (full descriptions, free) and
-  // dedup against the hiring.cafe /org/ rows. Opt out per client with search.useAts === false.
-  const orgDomains = (client.search?.orgDomains ?? []).map((x) => String(x ?? "").trim()).filter(Boolean);
-  if (orgDomains.length && client.search?.useAts !== false) {
-    try {
-      const maxPages = Number((enabled.find((s) => s.type === "hcorg")?.maxPages) ?? 25);
-      const ats = await atsSourcesForDomains(orgDomains, maxPages, "0 * * * *");
-      if (ats.length) { enabled.push(...ats); console.log(`[ats] +${ats.length} board(s) for ${client.name}`); }
-    } catch (e) { console.warn(`[ats] discovery failed for ${client.name}: ${(e as Error).message}`); }
+  // Claim the key in the SAME synchronous step as the check above — this used to happen ~20 lines
+  // later, after an awaited ATS-discovery step that runs six concurrent probes at 15s each. A manual
+  // "Fetch New Jobs" landing inside that window ran the whole watchlist twice, and once run 1's
+  // fetchDone() removed the key, isFetching() reported false while run 2 was still in flight, so the
+  // guard stayed defeated for further starts. The real unit total is set once discovery is done.
+  fetchStarted(key, { client: client.name, kind: client.kind ?? "search", total: 0 });
+  let enabled: SourceConfig[];
+  try {
+    enabled = materializeSources(client); // standardized search → concrete adapter configs
+    // Direct ATS boards (Greenhouse/Lever/Ashby) for the client's watched domains — discovered once and
+    // cached. These pull each company's live jobs straight from the source (full descriptions, free) and
+    // dedup against the hiring.cafe /org/ rows. Opt out per client with search.useAts === false.
+    const orgDomains = (client.search?.orgDomains ?? []).map((x) => String(x ?? "").trim()).filter(Boolean);
+    if (orgDomains.length && client.search?.useAts !== false) {
+      try {
+        const maxPages = Number((enabled.find((s) => s.type === "hcorg")?.maxPages) ?? 25);
+        const ats = await atsSourcesForDomains(orgDomains, maxPages, "0 * * * *");
+        if (ats.length) { enabled.push(...ats); console.log(`[ats] +${ats.length} board(s) for ${client.name}`); }
+      } catch (e) { console.warn(`[ats] discovery failed for ${client.name}: ${(e as Error).message}`); }
+    }
+  } catch (e) {
+    fetchDone(key, { fetched: 0, fresh: 0, matched: 0 }, (e as Error).message); // release the claim
+    throw e;
   }
   const total = enabled.length;
   const sources: SourceStats[] = new Array(total);
@@ -211,7 +223,7 @@ export async function runClientSources(
   const unitsOf = (src: SourceConfig) => Array.isArray(src.domains) ? Math.max(1, src.domains.length) : 1;
   const totalUnits = enabled.reduce((s, src) => s + unitsOf(src), 0);
   let fetched = 0, fresh = 0, matched = 0, completed = 0, doneUnits = 0;
-  fetchStarted(key, { client: client.name, kind: client.kind ?? "search", total: totalUnits }); // → /api/activity feed (manual AND scheduled fetches both broadcast)
+  fetchSetTotal(key, totalUnits); // real unit count now that discovery is done (claim was taken above)
   const runId = dbStartRun(key, client.name, client.kind ?? "search"); // run-history row (System panel)
   try {
     // Sources run through a bounded worker pool, not an unbounded Promise.all. A keyword search has a
