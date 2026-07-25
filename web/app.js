@@ -20,7 +20,9 @@ const ICONS = {
   starFill: SVG('<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 18.9 6.1 21.5l1.2-6.5L2.5 9.4l6.6-.9z" fill="currentColor"/>'),
   hide: SVG('<path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 10 8 10 8a18 18 0 0 1-2.16 3.19M6.6 6.6A18 18 0 0 0 2 12s3 8 10 8a9 9 0 0 0 5.4-1.6"/><path d="M3 3l18 18"/>'),
 };
-const icon = (n) => ICONS[n] || "";
+// aria-hidden + focusable=false at the ONE place icons are produced: all 162 are decorative
+// path-only glyphs whose parent button already carries the accessible name.
+const icon = (n) => (ICONS[n] || "").replace("<svg ", "<svg aria-hidden=\"true\" focusable=\"false\" ");
 const state = { offset: 0, limit: 15, total: 0, client: localStorage.getItem("se_client") || "", sources: [], remoteSel: [],
   kind: "search", view: "clients", seniSel: [], techSel: [], signalSel: [], postTab: "postings", starredOnly: false,
   // advanced-filter trees per scope ("m:search" | "m:watchlist" | "admin" | "checking"), persisted
@@ -266,6 +268,17 @@ function showView(view) {
   state.view = view;
   localStorage.setItem("se_view", view); // persist the active tab across reload/restart
   syncHash();                            // and put it in the URL so Back/refresh/bookmark all work
+  // Move focus into the new view so the change is ANNOUNCED and the next Tab starts from the
+  // content, not the top of the 12-item sidebar. Only on a real change, and only when focus was
+  // not already deliberately placed inside something (a drawer, a field).
+  if (changing) requestAnimationFrame(() => {
+    const main = $("mainContent");
+    if (!main || main.contains(document.activeElement)) return;
+    const h = main.querySelector(".view-title, h1, h2");
+    const target = h || main;
+    if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    target.focus({ preventScroll: true });
+  });
   document.querySelectorAll(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   $("viewMonitor").hidden = (view !== "clients" && view !== "accounts");
   $("viewChecking").hidden = (view !== "checking");
@@ -426,6 +439,58 @@ async function mutate(url, init, failMsg = "That didn't go through") {
 window.addEventListener("unhandledrejection", (e) => {
   console.error("[unhandled]", e.reason);
   toast("Something didn't reach the server. Check that the engine is running, then try again.", true);
+});
+
+// ── Slide-over drawers: the dialog contract ──────────────────────────────────────────────────────
+// All seven drawers used to be a bare classList.add("open") on a div that hardcoded aria-hidden
+// ="true" in the markup and never removed it. So every one of them — Settings, job detail, signal
+// detail, new watchlist, admin edit, the query builder — was invisible to a screen reader WHILE
+// VISIBLY OPEN, kept ~95 focusable controls in the tab order while CLOSED (hidden only by a
+// transform), never moved focus in, never trapped it, could not be dismissed with Escape, and never
+// gave focus back. uiDialog in this same file already did all of this correctly; this is that
+// pattern, shared. The closed-state tab stops are handled in CSS (visibility on .drawer).
+const drawerStack = [];
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function openDrawer(bgId, drawerId, onClose) {
+  const bg = $(bgId), el = $(drawerId);
+  if (!bg || !el) return;
+  el.removeAttribute("aria-hidden");           // it IS on screen now
+  el.inert = false;
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  const h = el.querySelector("h2");            // every drawer already renders one
+  if (h) { if (!h.id) h.id = drawerId + "-title"; el.setAttribute("aria-labelledby", h.id); }
+  drawerStack.push({ el, bg, opener: document.activeElement, onClose });
+  labelFields(el);                             // drawer bodies are rendered late, so name their fields now
+  bg.classList.add("open"); el.classList.add("open");
+  setTimeout(() => {                           // not rAF: an unfocused window can defer that forever
+    if (!el.classList.contains("open")) return;
+    const first = el.querySelector(FOCUSABLE);
+    (first || el).focus?.();
+  }, 0);
+}
+function closeDrawer(bgId, drawerId) {
+  const bg = $(bgId), el = $(drawerId);
+  if (!bg || !el) return;
+  const i = drawerStack.findIndex((e) => e.el === el);
+  const entry = i >= 0 ? drawerStack.splice(i, 1)[0] : null;
+  bg.classList.remove("open"); el.classList.remove("open");
+  el.setAttribute("aria-hidden", "true");
+  el.inert = true;                             // the guarantee that a closed drawer is untabbable
+  el.removeAttribute("aria-modal");
+  entry?.opener?.focus?.();                    // back to whatever opened it
+}
+// One listener drives Escape + the Tab cycle for whichever drawer is on top.
+document.addEventListener("keydown", (e) => {
+  const top = drawerStack[drawerStack.length - 1];
+  if (!top || !top.el.classList.contains("open")) return;
+  if (e.key === "Escape") { e.preventDefault(); (top.onClose || (() => closeDrawer(top.bg.id, top.el.id)))(); return; }
+  if (e.key !== "Tab") return;
+  const f = [...top.el.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 });
 
 // ── .ms-panel open/close ─────────────────────────────────────────────────────────────────────────
@@ -1006,7 +1071,7 @@ async function renderCurrentSignalsFallback() {
 }
 
 // Signal detail drawer — mirrors the job drawer: title + type pill, facts grid, attribution, source link.
-const closeSigDrawer = () => { $("sigBg").classList.remove("open"); $("sigDrawer").classList.remove("open"); };
+const closeSigDrawer = () => { closeDrawer("sigBg", "sigDrawer"); };
 function openSignalDrawer(s) {
   if (!s) return;
   const footer = $("sigDrawerFoot"); if (footer) footer.style.display = ""; // restore (openDomainCheck hides it)
@@ -1043,7 +1108,7 @@ function openSignalDrawer(s) {
     try { await fetch(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
     closeSigDrawer(); loadSignals({ background: true });
   };
-  $("sigBg").classList.add("open"); $("sigDrawer").classList.add("open");
+  openDrawer("sigBg", "sigDrawer", closeSigDrawer);
 }
 $("sigDCloseX") && ($("sigDCloseX").onclick = closeSigDrawer);
 $("sigBg") && ($("sigBg").onclick = closeSigDrawer);
@@ -1064,7 +1129,7 @@ async function openDomainCheck(domain) {
   const skel = [0, 1, 2, 3].map(() => `<div class="scp-skel"></div>`).join("");
   $("sigDBody").innerHTML = `<div class="jd-head"><div class="sig-drawer-title">Checking ${esc(domain)}…</div>
     <div class="jd-co">Running every signal producer — this can take a moment</div></div><div class="sig-check-list">${skel}</div>`;
-  $("sigBg").classList.add("open"); $("sigDrawer").classList.add("open");
+  openDrawer("sigBg", "sigDrawer", closeSigDrawer);
   let d;
   try { d = await (await fetch("/api/signals/check-domain", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain, signals: QUICK_CHECK_SIGNALS }) })).json(); }
   catch { $("sigDBody").innerHTML = `<div class="jd-head"><div class="sig-drawer-title">Check failed</div></div><div class="sig-explain">Couldn't reach the server — try again.</div>`; return; }
@@ -1266,7 +1331,7 @@ async function scOpenNew() {
     const hasAds = items.some((p) => p.key === "ads");
     adRow.innerHTML = hasAds
       ? `<label for="scAdCountry">Look for ads in
-           <span class="tip" data-tip="Which region of the Meta Ad Library to search for THIS check. Worldwide finds ads wherever they run. Pick one country and a company with no ads there is reported as 'not checked elsewhere' rather than 'no ads' — we can't see the rest of the world. This choice applies to this check only; the default lives in Settings.">i</span>
+           <button type="button" class="tip" aria-label="More information" data-tip="Which region of the Meta Ad Library to search for THIS check. Worldwide finds ads wherever they run. Pick one country and a company with no ads there is reported as 'not checked elsewhere' rather than 'no ads' — we can't see the rest of the world. This choice applies to this check only; the default lives in Settings.">i</button>
          </label>
          <select id="scAdCountry">${adRegionOptions(regions.default || "ALL")}</select>`
       : "";
@@ -1368,7 +1433,7 @@ function scRenderGrid(s) {
   $("scPageNext").disabled = scGridPage >= totalPages - 1;
   $("scBody").innerHTML = rows.length ? rows.map((r) => `
     <tr class="sc-xrow collapsed" data-x data-tip="Click to expand or collapse this row's full results">
-      <td style="white-space:nowrap"><span class="sc-caret">${icon("chevron")}</span><b>${esc(r.domain)}</b>${r.facts?.company?.["Resolved name"] ? `<div class="sc-fact"><span>${esc(r.facts.company["Resolved name"])}</span></div>` : ""}${r.errors?.length ? ` <span class="tip" data-tip="${esc(r.errors.join("; "))}">!</span>` : ""}</td>
+      <td style="white-space:nowrap"><span class="sc-caret">${icon("chevron")}</span><b>${esc(r.domain)}</b>${r.facts?.company?.["Resolved name"] ? `<div class="sc-fact"><span>${esc(r.facts.company["Resolved name"])}</span></div>` : ""}${r.errors?.length ? ` <button type="button" class="tip" aria-label="More information" data-tip="${esc(r.errors.join("; "))}">!</button>` : ""}</td>
       ${keys.map((k) => {
         const f = r.facts?.[k];
         const entries = f ? Object.entries(f) : [];
@@ -1762,7 +1827,7 @@ const bulkRowsEl = () => bulkSC.surf ? $(BULK_ROWS[bulkSC.surf]) : null;
 function bulkCbHtml(surf, company, domain) {
   if (bulkSC.surf !== surf) return "";
   if (!domain) return `<span class="bulk-cb bulk-cb-off" data-tip="Add this company's website first — signals need a domain to check">–</span>`;
-  return `<label class="bulk-cb"><input type="checkbox" class="bulk-row-cb" data-domain="${esc(domain)}" data-company="${esc(company)}" ${bulkSC.sel.has(domain) ? "checked" : ""}/></label>`;
+  return `<label class="bulk-cb"><input type="checkbox" class="bulk-row-cb" aria-label="Select ${esc(company || domain)}" data-domain="${esc(domain)}" data-company="${esc(company)}" ${bulkSC.sel.has(domain) ? "checked" : ""}/></label>`;
 }
 // Wire every checkbox in a freshly-rendered rows container + refresh the floating bar.
 function bulkWire(surf, rowsEl) {
@@ -1905,7 +1970,7 @@ function wireTriage(root) {
 }
 // Toast with an Undo action.
 function toastUndo(msg, onUndo) {
-  let c = $("toasts"); if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; document.body.appendChild(c); }
+  let c = $("toasts"); if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; c.setAttribute("role", "status"); c.setAttribute("aria-live", "polite"); document.body.appendChild(c); }
   const t = document.createElement("div"); t.className = "toast";
   t.innerHTML = `<span class="ti">${icon("check")}</span><span>${esc(msg)}</span> <button class="toast-undo">Undo</button>`;
   c.appendChild(t); requestAnimationFrame(() => t.classList.add("in"));
@@ -1997,7 +2062,7 @@ function openJobDrawer(r) {
     <div class="jd-dates">
       ${r.postedAt ? `Posted ${fmtAgo(r.postedAt)}` : ""}${r.matchedAt ? ` · Found ${fmtAgo(r.matchedAt)}` : ""}${r.lastSeenAt ? ` · Last seen ${fmtAgo(r.lastSeenAt)}` : ""}
     </div>`;
-  $("jdBg").classList.add("open"); $("jobDrawer").classList.add("open");
+  openDrawer("jdBg", "jobDrawer", closeJobDrawer);
   // Detected technologies (async — the n-gram detections stored per job, distinct from the posting's own tool tags)
   if (r.id) fetch(`/api/jobs/${encodeURIComponent(r.id)}/technologies`).then(x => x.json()).then((d) => {
     if (myReq !== jdReqSeq) return; // a newer drawer opened (or this one closed) → don't paint stale tech
@@ -2024,7 +2089,7 @@ function openJobDrawer(r) {
     } catch { toast("Couldn't hide", true); }
   };
 }
-const closeJobDrawer = () => { jdReqSeq++; $("jdBg").classList.remove("open"); $("jobDrawer").classList.remove("open"); };
+const closeJobDrawer = () => { jdReqSeq++; closeDrawer("jdBg", "jobDrawer"); };
 $("jdCloseX").onclick = closeJobDrawer; $("jdBg").onclick = closeJobDrawer;
 
 // Starred-only quick filter (matches views).
@@ -2150,7 +2215,7 @@ const REMOTE_OPTS = [["remote", "Remote"], ["onsite", "On-site"]];
 function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
   const panel = $(panelId), btn = $(btnId);
   panel.innerHTML = opts.map(([v, l]) => `<label class="ms-opt"><input type="checkbox" value="${v}" ${sel.includes(v) ? "checked" : ""}/> ${l}</label>`).join("")
-    + `<div class="ms-foot"><a data-act="all">Select all</a><a data-act="none">Clear</a></div>`;
+    + `<div class="ms-foot"><button type="button" class="linklike" data-act="all">Select all</button><button type="button" class="linklike" data-act="none">Clear</button></div>`;
   const sync = () => {
     sel.length = 0;
     panel.querySelectorAll('input:checked').forEach((c) => sel.push(c.value));
@@ -2159,7 +2224,7 @@ function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
   };
   panel.onclick = (e) => e.stopPropagation(); // keep dropdown open while checking boxes
   panel.querySelectorAll('input').forEach((c) => c.onchange = sync);
-  panel.querySelectorAll('.ms-foot a').forEach((a) => a.onclick = (e) => {
+  panel.querySelectorAll('.ms-foot [data-act]').forEach((a) => a.onclick = (e) => {
     e.stopPropagation();
     panel.querySelectorAll('input').forEach((c) => c.checked = a.dataset.act === "all");
     sync();
@@ -2187,6 +2252,28 @@ function odCloseAll(except) {
 document.addEventListener('click', () => odCloseAll(null));
 window.addEventListener('resize', () => odCloseAll(null));
 
+// Associate each .field's visible caption with its control. The captions were rendered as bare
+// <label class="hc-lab"> with no `for`, so 100 of the app's 390 controls had NO programmatic name —
+// a screen reader read "edit, blank" for "Min years experience". The text is already on screen;
+// this only makes the association machine-readable. Idempotent, so it can run after any render.
+let fieldIdSeq = 0;
+function labelFields(root = document) {
+  root.querySelectorAll(".field").forEach((f) => {
+    const lab = f.querySelector("label:not([for]), .hc-lab:not([for])");
+    if (!lab) return;
+    // Skip controls that already carry their own name: a wrapping <label>, an aria-label,
+    // or a hidden file input driven by a visible button.
+    const ctl = [...f.querySelectorAll("input:not([type=hidden]), textarea, select")].find(
+      (c) => !c.closest("label") && !c.getAttribute("aria-label") && c.type !== "file",
+    );
+    if (!ctl) return;
+    if (!ctl.id) ctl.id = "fld-" + (++fieldIdSeq);
+    if (lab.tagName === "LABEL") lab.setAttribute("for", ctl.id);
+    else ctl.setAttribute("aria-label", lab.textContent.trim().replace(/\s+/g, " ").slice(0, 80));
+  });
+}
+
+let odSeq = 0; // unique ids for each combobox's listbox + options (needed by aria-activedescendant)
 function enhanceSelect(sel) {
   if (!sel || sel.multiple || sel.dataset.od === '1') return;
   sel.dataset.od = '1';
@@ -2202,12 +2289,27 @@ function enhanceSelect(sel) {
   btn.type = 'button';
   btn.className = 'od-btn ' + [...sel.classList].filter((c) => c !== 'od-native').join(' '); // inherit class-based width rules (.sig-monitor, .qb-field…)
   btn.setAttribute('role', 'combobox'); btn.setAttribute('aria-haspopup', 'listbox'); btn.setAttribute('aria-expanded', 'false');
-  const al = sel.getAttribute('aria-label') || sel.getAttribute('title'); if (al) btn.setAttribute('aria-label', al);
+  // Accessible name. Copying only aria-label/title left 26 of the 30 comboboxes named by nothing but
+  // their current VALUE — "USD, combobox", "Any time, combobox" — with no clue what they control.
+  // Fall back to a real <label for>, a wrapping <label>, or the .field caption the app renders.
+  const labelText = (() => {
+    const direct = sel.getAttribute('aria-label') || sel.getAttribute('title');
+    if (direct) return direct;
+    const forLab = sel.id && document.querySelector(`label[for="${CSS.escape(sel.id)}"]`);
+    if (forLab) return forLab.textContent.trim();
+    const wrapLab = sel.closest('label');
+    if (wrapLab) return wrapLab.textContent.trim();
+    const fieldLab = sel.closest('.field')?.querySelector('label, .hc-lab, .lab');
+    if (fieldLab) return fieldLab.textContent.trim();
+    return "";
+  })().replace(/\s+/g, " ").slice(0, 80);
+  if (labelText) btn.setAttribute('aria-label', labelText);
   if (sel.dataset.tip) btn.dataset.tip = sel.dataset.tip;
   const valEl = document.createElement('span'); valEl.className = 'od-val';
   const caret = document.createElement('span'); caret.className = 'od-caret'; caret.innerHTML = icon('chevron');
   btn.append(valEl, caret);
   const panel = document.createElement('div'); panel.className = 'od-panel'; panel.setAttribute('role', 'listbox');
+  const panelId = 'odp-' + (++odSeq); panel.id = panelId; btn.setAttribute('aria-controls', panelId);
   panel.addEventListener('click', (e) => e.stopPropagation());
   wrap.append(btn, panel);
 
@@ -2218,6 +2320,7 @@ function enhanceSelect(sel) {
     [...sel.options].forEach((o, i) => {
       const opt = document.createElement('div');
       opt.className = 'od-opt'; opt.setAttribute('role', 'option'); opt.dataset.i = i;
+      opt.id = panelId + '-o' + i;
       opt.setAttribute('aria-selected', i === sel.selectedIndex ? 'true' : 'false');
       opt.innerHTML = `<span class="od-ck">${icon('check')}</span><span>${esc(o.textContent)}</span>`;
       opt.addEventListener('click', () => choose(i));
@@ -2228,7 +2331,8 @@ function enhanceSelect(sel) {
   const setHl = (i) => {
     hl = Math.max(0, Math.min(sel.options.length - 1, i));
     panel.querySelectorAll('.od-opt').forEach((o) => o.classList.toggle('hl', +o.dataset.i === hl));
-    const a = panel.querySelector('.od-opt.hl'); if (a) a.scrollIntoView({ block: 'nearest' });
+    const a = panel.querySelector('.od-opt.hl');
+    if (a) { a.scrollIntoView({ block: 'nearest' }); btn.setAttribute('aria-activedescendant', a.id); }
   };
   const choose = (i) => {
     if (i < 0 || i >= sel.options.length) return;
@@ -2245,6 +2349,7 @@ function enhanceSelect(sel) {
   };
   const close = () => {
     panel.classList.remove('in'); wrap.classList.remove('open'); btn.setAttribute('aria-expanded', 'false');
+    btn.removeAttribute('aria-activedescendant');
     setTimeout(() => panel.classList.remove('open', 'flip'), 150);
     btn.focus();
   };
@@ -2300,7 +2405,7 @@ enhanceAllSelects(); // initial pass over everything already in the DOM
 function buildTechFilter(panelId, btnId, sel, onChange) {
   const panel = $(panelId), btn = $(btnId);
   const paintBtn = () => btn.innerHTML = `Technology${sel.length ? `: <span class="badge">${sel.length}</span>` : ": any"} <span class="caret">${icon('chevron')}</span>`;
-  panel.innerHTML = `<input type="search" class="tech-ms-input" placeholder="Type a technology…" autocomplete="off"/>
+  panel.innerHTML = `<input type="search" class="tech-ms-input" aria-label="Search technologies to add" placeholder="Type a technology…" autocomplete="off"/>
     <div class="tech-ms-selected"></div><div class="tech-ms-results"></div>`;
   const input = panel.querySelector('.tech-ms-input');
   const selBox = panel.querySelector('.tech-ms-selected');
@@ -2411,7 +2516,7 @@ function renderHcFilters(p, opts = {}) {
     <div class="hc-note"><b>Companies</b> covers employers of every size with the full filter set below. <b>+ Local businesses</b> also surfaces small and local businesses (matched on keyword + location only).</div>` : ""}
     <div class="hc-sec">Location</div>
     <div class="field hc-ac">
-      <input type="text" id="${p}_locInput" placeholder="Type a city, state, or country…" autocomplete="off" />
+      <input type="text" id="${p}_locInput" aria-label="Add a location" placeholder="Type a city, state, or country…" autocomplete="off" />
       <div class="hc-ac-menu" id="${p}_locMenu"></div>
       <div class="hc-chips" id="${p}_locChips"></div>
     </div>
@@ -2553,7 +2658,9 @@ $("fetchBtn").onclick = () => startFetch(false);
 // ---- Toast notifications ----
 function toast(msg, isErr) {
   let c = $("toasts");
-  if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; document.body.appendChild(c); }
+  // role/aria-live so a toast is ANNOUNCED, not just drawn. Errors are assertive: a silent failure
+  // that only exists on screen is how a user ends up believing a failed save succeeded.
+  if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; c.setAttribute("role", "status"); c.setAttribute("aria-live", "polite"); document.body.appendChild(c); }
   const t = document.createElement("div");
   t.className = "toast" + (isErr ? " err" : "");
   t.innerHTML = `<span class="ti">${icon(isErr ? "x" : "check")}</span><span>${esc(msg)}</span>`;
@@ -2565,35 +2672,52 @@ function toast(msg, isErr) {
 // ---- On-design confirm / alert dialogs (replace native confirm()/alert() everywhere) ----
 // uiConfirm(msg, {title, confirmLabel, danger}) → Promise<boolean>; uiAlert(msg, {title}) → Promise<void>.
 // Portal-rendered modal with keyboard support (Enter = confirm, Esc = cancel) and reduced-motion-safe CSS.
+let cfmSeq = 0; // unique ids so each dialog's body can be aria-describedby its own container
+// Keep Tab inside an open modal. Without this, Tab walks straight out of the dialog into the page
+// behind it — the user keeps typing into a form they can no longer see.
+function cfmTrap(e, bg) {
+  const f = [...bg.querySelectorAll(FOCUSABLE)].filter((n) => n.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
 function uiDialog(msg, { title = "", confirmLabel = "OK", cancelLabel = "Cancel", danger = false, alertOnly = false } = {}) {
   return new Promise((resolve) => {
     const bg = document.createElement("div");
     bg.className = "cfm-bg";
+    const msgId = "cfm-msg-" + (++cfmSeq);   // the body text must be ANNOUNCED, not just the title
     bg.innerHTML = `
-      <div class="cfm" role="${alertOnly ? "alertdialog" : "dialog"}" aria-modal="true" aria-label="${esc(title || (alertOnly ? "Notice" : "Confirm"))}">
+      <div class="cfm" role="${alertOnly ? "alertdialog" : "dialog"}" aria-modal="true" aria-describedby="${msgId}" aria-label="${esc(title || (alertOnly ? "Notice" : "Confirm"))}">
         ${title ? `<div class="cfm-title">${esc(title)}</div>` : ""}
-        <div class="cfm-msg">${esc(msg).replace(/\n/g, "<br>")}</div>
+        <div class="cfm-msg" id="${msgId}">${esc(msg).replace(/\n/g, "<br>")}</div>
         <div class="cfm-actions">
           ${alertOnly ? "" : `<button class="btn ghost cfm-cancel" type="button">${esc(cancelLabel)}</button>`}
           <button class="btn ${danger ? "danger" : "primary"} cfm-ok" type="button">${esc(confirmLabel)}</button>
         </div>
       </div>`;
+    const opener = document.activeElement;   // put focus back where it came from
     const done = (v) => {
       bg.classList.remove("in");
       setTimeout(() => bg.remove(), 160);
       document.removeEventListener("keydown", onKey, true);
+      if (opener && document.contains(opener)) opener.focus?.();
       resolve(v);
     };
     const onKey = (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(!alertOnly ? false : undefined); }
       if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(true); }
+      if (e.key === "Tab") cfmTrap(e, bg);   // a modal must not let Tab wander into the page behind it
     };
     bg.addEventListener("mousedown", (e) => { if (e.target === bg && !alertOnly) done(false); });
     bg.querySelector(".cfm-ok").onclick = () => done(true);
     const c = bg.querySelector(".cfm-cancel"); if (c) c.onclick = () => done(false);
     document.addEventListener("keydown", onKey, true);
     document.body.appendChild(bg);
-    requestAnimationFrame(() => { bg.classList.add("in"); bg.querySelector(".cfm-ok").focus(); });
+    requestAnimationFrame(() => bg.classList.add("in"));
+    // Focus is a correctness contract, not decoration — don't gate it on a frame callback,
+    // which a background/unfocused window can defer indefinitely.
+    setTimeout(() => { if (document.contains(bg)) bg.querySelector(".cfm-ok").focus(); }, 0);
   });
 }
 const uiConfirm = (msg, opts = {}) => uiDialog(msg, { confirmLabel: opts.confirmLabel || "Confirm", ...opts });
@@ -2602,25 +2726,28 @@ const uiAlert = (msg, opts = {}) => uiDialog(msg, { ...opts, alertOnly: true }).
 function uiPrompt(msg, { title = "", placeholder = "", confirmLabel = "Save" } = {}) {
   return new Promise((resolve) => {
     const bg = document.createElement("div"); bg.className = "cfm-bg";
+    const msgId = "cfm-msg-" + (++cfmSeq);
+    const opener = document.activeElement;
     bg.innerHTML = `
-      <div class="cfm" role="dialog" aria-modal="true" aria-label="${esc(title || msg)}">
+      <div class="cfm" role="dialog" aria-modal="true" aria-describedby="${msgId}" aria-label="${esc(title || msg)}">
         ${title ? `<div class="cfm-title">${esc(title)}</div>` : ""}
-        <div class="cfm-msg">${esc(msg)}</div>
-        <input class="cfm-input" type="text" placeholder="${esc(placeholder)}" />
+        <div class="cfm-msg" id="${msgId}">${esc(msg)}</div>
+        <input class="cfm-input" type="text" aria-label="${esc(msg)}" placeholder="${esc(placeholder)}" />
         <div class="cfm-actions">
           <button class="btn ghost cfm-cancel" type="button">Cancel</button>
           <button class="btn primary cfm-ok" type="button">${esc(confirmLabel)}</button>
         </div>
       </div>`;
     const inp = bg.querySelector(".cfm-input");
-    const done = (v) => { bg.classList.remove("in"); setTimeout(() => bg.remove(), 160); document.removeEventListener("keydown", onKey, true); resolve(v); };
-    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); done(null); } if (e.key === "Enter") { e.preventDefault(); done(inp.value || null); } };
+    const done = (v) => { bg.classList.remove("in"); setTimeout(() => bg.remove(), 160); document.removeEventListener("keydown", onKey, true); if (opener && document.contains(opener)) opener.focus?.(); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); done(null); } if (e.key === "Enter") { e.preventDefault(); done(inp.value || null); } if (e.key === "Tab") cfmTrap(e, bg); };
     bg.addEventListener("mousedown", (e) => { if (e.target === bg) done(null); });
     bg.querySelector(".cfm-ok").onclick = () => done(inp.value || null);
     bg.querySelector(".cfm-cancel").onclick = () => done(null);
     document.addEventListener("keydown", onKey, true);
     document.body.appendChild(bg);
-    requestAnimationFrame(() => { bg.classList.add("in"); inp.focus(); });
+    requestAnimationFrame(() => bg.classList.add("in"));
+    setTimeout(() => { if (document.contains(bg)) inp.focus(); }, 0);
   });
 }
 
@@ -2979,9 +3106,9 @@ async function openEditor(name) {
   try { cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT); }
   catch { toast("Couldn't load that search — the engine may be restarting.", true); return; }
   editingConfig = cfg; fillForm(cfg); showMsg("", false);
-  $("drawerBg").classList.add("open"); $("drawer").classList.add("open");
+  openDrawer("drawerBg", "drawer", closeEditor);
 }
-const closeEditor = () => { $("drawerBg").classList.remove("open"); $("drawer").classList.remove("open"); };
+const closeEditor = () => { closeDrawer("drawerBg", "drawer"); };
 
 async function saveClient() {
   let cfg; try { cfg = collectForm(); } catch (e) { return showMsg(e.message, true); }
@@ -3146,9 +3273,9 @@ async function openWatchlist(name) {
   buildTechPicker("wlTechPicker", wlTechSel);
   renderWlSignals(wlSignalsSel);
   wlUpdateCount();
-  $("wlBg").classList.add("open"); $("wlDrawer").classList.add("open");
+  openDrawer("wlBg", "wlDrawer", closeWatchlist);
 }
-const closeWatchlist = () => { $("wlBg").classList.remove("open"); $("wlDrawer").classList.remove("open"); };
+const closeWatchlist = () => { closeDrawer("wlBg", "wlDrawer"); };
 function collectWatchlist() {
   return {
     name: $("wlName").value.trim(), active: $("wlActive").checked, kind: "watchlist",
@@ -3318,7 +3445,7 @@ async function openSettings() {
   $("setAdCountry").value = s.adCountry || "ALL";
   $("settingsMsg").textContent = "";
   refreshTechCount();
-  $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
+  openDrawer("settingsBg", "settingsDrawer", closeSettings);
 }
 async function refreshTechCount() {
   try { const r = await (await fetch("/api/technologies")).json(); $("techCount").innerHTML = `<b>${fmtNum(r.count)}</b> technologies in the detection dictionary.`; }
@@ -3341,7 +3468,7 @@ $("techImportBtn").onclick = async () => {
   } catch { msg.textContent = "Import failed."; msg.className = "msg err"; }
   finally { $("techImportBtn").disabled = false; }
 };
-const closeSettings = () => { $("settingsBg").classList.remove("open"); $("settingsDrawer").classList.remove("open"); };
+const closeSettings = () => { closeDrawer("settingsBg", "settingsDrawer"); };
 const setMsg = (t, err) => { const m = $("settingsMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
 
 $("settingsBtn").onclick = openSettings;
@@ -3835,7 +3962,7 @@ async function loadAdmin(opts) {
 }
 function admRowHtml(r, i) {
   return `<tr style="--i:${i}">
-    <td><input type="checkbox" class="adm-cb" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
+    <td><input type="checkbox" class="adm-cb" aria-label="Select ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
     <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
     <td class="role">${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
     ${jdCell(r.description)}
@@ -3877,9 +4004,9 @@ async function admOpenEdit(id) {
   $("admfLocation").value = j.location || ""; $("admfState").value = j.state || "";
   $("admfStatus").value = j.status || "open"; $("admfRemote").value = j.remote ? "1" : "0";
   $("admfPosted").value = j.posted_at || j.postedAt || ""; $("admfUrl").value = j.url || ""; $("admfDesc").value = j.description || "";
-  $("admBg").classList.add("open"); $("adminDrawer").classList.add("open");
+  openDrawer("admBg", "adminDrawer", admCloseEdit);
 }
-const admCloseEdit = () => { $("admBg").classList.remove("open"); $("adminDrawer").classList.remove("open"); };
+const admCloseEdit = () => { closeDrawer("admBg", "adminDrawer"); };
 $("admClose").onclick = admCloseEdit; $("admCancel").onclick = admCloseEdit; $("admBg").onclick = admCloseEdit;
 $("admSave").onclick = async () => {
   if (!adm.editing) return;
@@ -4038,9 +4165,9 @@ function openBuilder(scope) {
   $("qbTitle").textContent = "Advanced filter — " + (qbScope === "admin" ? "Jobs database" : qbScope === "checking" ? "Account Checking" : state.kind === "watchlist" ? "Account Monitoring" : "Client Monitoring");
   renderBuilder();
   renderPresetList();
-  $("qbBg").classList.add("open"); $("qbDrawer").classList.add("open");
+  openDrawer("qbBg", "qbDrawer", closeBuilder);
 }
-const closeBuilder = () => { $("qbBg").classList.remove("open"); $("qbDrawer").classList.remove("open"); };
+const closeBuilder = () => { closeDrawer("qbBg", "qbDrawer"); };
 
 // ---- Saved filter presets (per builder scope, localStorage) ----
 const loadPresets = () => { try { return JSON.parse(localStorage.getItem("se_presets") || "{}"); } catch { return {}; } };
@@ -4269,6 +4396,7 @@ function evalCond(c, hit, cs) {
   const hashView = (location.hash || "").replace(/^#\/?/, "").split("/")[0];
   showView(hashView || localStorage.getItem("se_view") || "home"); // else the Accounts home; returning users keep their last tab
   applyHash(); // restores a Signals sub-tab from the hash
+  labelFields();       // name every .field control that only had a visual caption
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   refreshUnseenBadges(); // sidebar NEW badges from the last-seen watermarks
   // Config refreshes on EVERY view (the Matched-by dropdown + builder monitor options stay current);

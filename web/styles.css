@@ -1,5 +1,8 @@
   :root {
-    --bg: #f6f7f9; --card: #ffffff; --ink: #111827; --muted: #6b7280; --faint: #8a94a3;
+    --bg: #f6f7f9; --card: #ffffff; --ink: #111827; --muted: #6b7280; --faint: #667085;
+    /* --faint was #8a94a3: 3.07:1 on white, 2.86:1 on --bg, under the 4.5:1 AA floor on every one
+       of the ~50 hint/sub-label nodes that use it. #667085 clears it on both. */
+    --muted-on-tint: #5b6472; /* --muted is 4.84:1 on white but only 4.24:1 on the tinted panels */
     --line: #e7e9ee; --line2: #eef0f4; --line-strong: #d1d5db;
     --accent: #0f766e; --accent-soft: #f0fdfa; --accent-strong: #115e59; --accent-line: #99f6e4;
     --good: #0f9d6b; --good-soft: #e7f6ef; --warn: #b45309;
@@ -201,10 +204,16 @@
   /* slide-over editor */
   .drawer-bg { position: fixed; inset: 0; background: rgba(17,24,39,.34); opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 50; }
   .drawer-bg.open { opacity: 1; pointer-events: auto; }
+  /* visibility, not just the transform. Hidden by transform alone, a CLOSED drawer's controls stay
+     in the tab order as invisible off-screen stops — measured 95 of them across the seven drawers,
+     55% of every focusable element on the page, so Tab wandered into a panel nobody could see.
+     visibility is transition-safe: delay it out so the slide still plays on close. */
   .drawer { position: fixed; top: 0; right: 0; height: 100vh; width: 480px; max-width: 94vw; background: var(--card);
-    box-shadow: var(--elev-3); transform: translateX(100%); transition: transform var(--dur-slow) cubic-bezier(.22,1,.36,1); z-index: 51;
+    box-shadow: var(--elev-3); transform: translateX(100%); z-index: 51;
+    visibility: hidden;
+    transition: transform var(--dur-slow) cubic-bezier(.22,1,.36,1), visibility 0s linear var(--dur-slow);
     display: flex; flex-direction: column; }
-  .drawer.open { transform: translateX(0); }
+  .drawer.open { transform: translateX(0); visibility: visible; transition: transform var(--dur-slow) cubic-bezier(.22,1,.36,1), visibility 0s; }
   .drawer header { padding: 18px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; position: static; }
   .drawer header h2 { margin: 0; font-size: 16px; font-weight: 680; }
   .drawer header .x { border: none; background: none; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1;
@@ -355,9 +364,9 @@
   .tri-btn { border: none; background: none; cursor: pointer; padding: 3px; border-radius: 6px; color: var(--faint);
     display: inline-flex; opacity: 0; transition: opacity .12s ease, color .12s ease, background .12s ease; }
   .tri-btn .ic { width: 15px; height: 15px; }
-  .job-row:hover .tri-btn { opacity: 1; }
+  .job-row:hover .tri-btn, .job-row:focus-within .tri-btn, .tri-btn:focus-visible { opacity: 1; }
   .tri-btn:hover { background: var(--line2); color: var(--ink); }
-  @media (pointer: coarse) { .tri-btn { opacity: .55; } } /* touch users can't hover to reveal — keep it visible */
+  @media (pointer: coarse) { .tri-btn { opacity: .55; padding: 8px; } } /* touch users can't hover to reveal — keep it visible */
   .tri-star.on { opacity: 1; color: #f5a623; }
   .tri-hide:hover { color: var(--danger); }
   .chip.new { background: var(--accent); color: #fff; font-weight: 700; font-size: 9.5px; letter-spacing: .03em; padding: 1px 6px; }
@@ -537,7 +546,7 @@
   .sig-cat-funding { background: #15803d; }
   .sig-cat-corporate { background: #0f766e; }
   .sig-cat-layoffs { background: #b91c1c; }
-  .sig-cat-launch { background: #ea580c; }
+  .sig-cat-launch { background: #c2410c; } /* #ea580c gave white text 3.56:1 — the only category pill under AA */
   .sig-cat-expansion { background: #7c3aed; }
   .sig-cat-hiring { background: #2563eb; }
   .sig-cat-leadership { background: #b45309; }
@@ -587,10 +596,10 @@
   .sb-new { font-size: 10.5px; font-weight: 700; color: var(--accent); white-space: nowrap; }
   .sb-count { min-width: 22px; text-align: right; font-size: 13px; font-weight: 720; letter-spacing: -.01em; }
   .sig-dismiss { border: none; background: none; cursor: pointer; color: var(--faint); padding: 3px; border-radius: 6px; display: inline-flex; opacity: 0; transition: opacity var(--dur-fast), color var(--dur-fast), background var(--dur-fast); }
-  .sig-row:hover .sig-dismiss { opacity: 1; }
+  .sig-row:hover .sig-dismiss, .sig-row:focus-within .sig-dismiss, .sig-dismiss:focus-visible { opacity: 1; }
   .sig-dismiss:hover { background: var(--danger-soft); color: var(--danger); }
   .sig-dismiss .ic { width: 14px; height: 14px; }
-  @media (pointer: coarse) { .sig-dismiss { opacity: .55; } }
+  @media (pointer: coarse) { .sig-dismiss { opacity: .55; padding: 8px; } .bulk-cb { padding: 6px; } .bulk-cb input { width: 18px; height: 18px; } }
   .sig-title { color: var(--ink); }
   .sig-detail { color: var(--muted); font-size: 11.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
   .sig-row { cursor: pointer; }
@@ -878,7 +887,9 @@
   .empty-cta { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
 
   /* inline help ⓘ badge — the bubble itself renders via the shared #tipPortal (app.js) */
-  .tip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
+  /* now a <button> (was a <span>): the help text was hover-only, so keyboard and touch users
+     could not read any of it. Reset the button chrome. */
+  .tip { border: 0; padding: 0; font: inherit; cursor: help; position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
     border-radius: 50%; background: #e7e9ee; color: #6b7280; font-size: 10px; font-weight: 700; cursor: help; margin-left: 5px; vertical-align: middle; flex: none; }
   .tip:hover { background: var(--accent); color: #fff; }
   /* Shared tooltip portal: ONE on-design bubble (light card + hairline + crisp elevation + arrow)
@@ -1097,3 +1108,11 @@
     .sidebar.collapsed .sb-name, .sidebar.collapsed .si-label { opacity: 1; pointer-events: auto; }
     .main, .view { height: auto; overflow: visible; }
   }
+
+  /* Skip link: 9-12 sidebar items sit ahead of the content on every route, so a keyboard user
+     had to traverse the whole nav on each navigation. Visible only when focused. */
+  .skip-link { position: absolute; left: 8px; top: -60px; z-index: 9999; background: var(--card); color: var(--ink);
+    border: 1px solid var(--accent); border-radius: var(--r-md); padding: 10px 14px; font-size: 13px; font-weight: 600;
+    box-shadow: var(--elev-3); transition: top var(--dur-fast); }
+  .skip-link:focus { top: 8px; }
+  main:focus { outline: none; }

@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+<a class="skip-link" href="#mainContent">Skip to content</a>
 <!-- Startup loading screen — covers the page until the backend reports ready (/api/ready) -->
 <div class="app-overlay" id="bootScreen">
   <div class="ov-card">
@@ -90,7 +91,7 @@
   </div>
 </nav>
 
-<main class="main">
+<main class="main" id="mainContent" tabindex="-1">
 <section class="view" id="viewHome" hidden>
   <div class="view-head"><h2>Home</h2><p class="view-sub">Every company you're tracking, ranked by who's worth reaching out to right now.</p></div>
   <div class="wrap">
@@ -114,13 +115,13 @@
     </div>
     <div class="tbl-scroll" id="homeScroll">
       <table>
-        <thead><tr id="homeHead">
-          <th data-sort="company">Company</th>
-          <th>Why now</th>
-          <th data-sort="score" style="width:84px">Hot score</th>
-          <th data-sort="openRoles" style="width:92px">Open roles</th>
-          <th style="width:150px">Monitors</th>
-          <th data-sort="lastSeen" style="width:92px">Last seen</th>
+        <th scope="col"ead><tr id="homeHead">
+          <th scope="col" data-sort="company">Company</th>
+          <th scope="col">Why now</th>
+          <th scope="col" data-sort="score" style="width:84px">Hot score</th>
+          <th scope="col" data-sort="openRoles" style="width:92px">Open roles</th>
+          <th scope="col" style="width:150px">Monitors</th>
+          <th scope="col" data-sort="lastSeen" style="width:92px">Last seen</th>
         </tr></thead>
         <tbody id="homeRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
       </table>
@@ -172,7 +173,7 @@
       <button class="pill ms-btn" id="msSignalBtn">Company signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel" id="msSignalPanel"></div>
     </div>
-    <input type="search" id="q" placeholder="Search role or company…" />
+    <input type="search" id="q" aria-label="Search matched jobs by role or company" placeholder="Search role or company…" />
     <label class="check ftschk" data-tip="Fuzzy: matches word stems (manage→managing) and prefixes (salesf* → Salesforce); word-level so 'java' doesn't hit 'javascript'"><input type="checkbox" id="qFuzzy" /> Fuzzy</label>
     <button class="pill" id="starFilter" data-tip="Show starred jobs only" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 18.9 6.1 21.5l1.2-6.5L2.5 9.4l6.6-.9z"/></svg> Starred</button>
     <button class="pill adv-btn" id="advBtn" data-scope="matches" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="advBadge" hidden>0</span></button>
@@ -236,8 +237,8 @@
       </div>
       <div class="tbl-scroll" id="tblScroll">
         <table>
-          <thead><tr>
-            <th class="col-triage"></th><th class="col-client">Client</th><th data-msort="company">Company</th><th data-msort="title">Role</th><th class="jd-h">Job description</th><th data-msort="salary">Salary</th><th data-msort="location">Location</th><th data-msort="state">State</th><th data-msort="status">Status</th><th data-msort="posted">Posted</th><th data-msort="matched">Found</th><th>Why</th>
+          <th scope="col"ead><tr>
+            <th scope="col" class="col-triage"></th><th scope="col" class="col-client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-msort="salary">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col">Why</th>
           </tr></thead>
           <tbody id="rows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -245,8 +246,8 @@
       </div>
       <div class="tbl-scroll" id="coScroll" style="display:none">
         <table>
-          <thead><tr id="coHead">
-            <th data-sort="company">Company</th><th>Domain</th><th data-sort="openRoles">Open roles</th><th data-sort="score">Hot score</th><th>Monitors</th><th data-sort="salary">Max salary</th><th data-sort="lastSeen">Last seen</th>
+          <th scope="col"ead><tr id="coHead">
+            <th scope="col" data-sort="company">Company</th><th scope="col">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score">Hot score</th><th scope="col">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
           </tr></thead>
           <tbody id="coRows"><tr><td colspan="7" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -269,7 +270,7 @@
 </section>
 
 <div class="drawer-bg" id="drawerBg"></div>
-<aside class="drawer" id="drawer" aria-hidden="true">
+<aside class="drawer" id="drawer" aria-hidden="true" inert>
   <header>
     <h2 id="drawerTitle">Edit client</h2>
     <button class="x" id="drawerClose" data-tip="Close" aria-label="Close">&times;</button>
@@ -283,7 +284,7 @@
       <textarea id="fKeywords" rows="3" placeholder="customer service&#10;data entry&#10;virtual assistant"></textarea>
     </div>
     <div class="field">
-      <label>Search depth <span class="hint">how many result pages to scan</span> <span class="tip" data-tip="All pages (default) scans every result page until a query runs out — most thorough. Balanced and Fast stop sooner for a quicker fetch. Applies to keyword searches and org-domain scans alike.">i</span></label>
+      <label>Search depth <span class="hint">how many result pages to scan</span> <button type="button" class="tip" aria-label="More information" data-tip="All pages (default) scans every result page until a query runs out — most thorough. Balanced and Fast stop sooner for a quicker fetch. Applies to keyword searches and org-domain scans alike.">i</button></label>
       <select id="fSearchDepth"><option value="deep">All pages (most thorough)</option><option value="standard">Balanced</option><option value="quick">Fast</option></select>
     </div>
     <div class="field">
@@ -295,12 +296,12 @@
 
     <div class="sec">Optional</div>
     <div class="field">
-      <label>Monitor specific companies by domain <span class="hint">one bare domain per line — e.g. stripe.com</span> <span class="tip" data-tip="Each company is looked up directly by its domain (no name guessing). Use bare domains like stripe.com (not https://www.stripe.com/careers) for the most accurate results. All of that company's openings are pulled, then filtered by your keywords/date/location. Runs alongside any keyword search above.">i</span></label>
+      <label>Monitor specific companies by domain <span class="hint">one bare domain per line — e.g. stripe.com</span> <button type="button" class="tip" aria-label="More information" data-tip="Each company is looked up directly by its domain (no name guessing). Use bare domains like stripe.com (not https://www.stripe.com/careers) for the most accurate results. All of that company's openings are pulled, then filtered by your keywords/date/location. Runs alongside any keyword search above.">i</button></label>
       <textarea id="fOrgDomains" rows="2" placeholder="stripe.com&#10;notion.so"></textarea>
     </div>
-    <label class="check" style="margin-top:2px"><input type="checkbox" id="fIncludeOrg" /> Also include roles from companies I track elsewhere <span class="tip" data-tip="On: this search also matches roles at companies in your watchlists and account checks, not just the keyword results and domains above. Off (default): the search stays limited to what it fetches itself, so unrelated tracked companies don't bleed in.">i</span></label>
+    <label class="check" style="margin-top:2px"><input type="checkbox" id="fIncludeOrg" /> Also include roles from companies I track elsewhere <button type="button" class="tip" aria-label="More information" data-tip="On: this search also matches roles at companies in your watchlists and account checks, not just the keyword results and domains above. Off (default): the search stays limited to what it fetches itself, so unrelated tracked companies don't bleed in.">i</button></label>
     <div class="field">
-      <label>Also search free remote boards <span class="hint">extra coverage for remote roles</span> <span class="tip" data-tip="Pulls matching roles from RemoteOK and WeWorkRemotely (free public feeds) alongside hiring.cafe. Filtered by your keywords. Off by default.">i</span></label>
+      <label>Also search free remote boards <span class="hint">extra coverage for remote roles</span> <button type="button" class="tip" aria-label="More information" data-tip="Pulls matching roles from RemoteOK and WeWorkRemotely (free public feeds) alongside hiring.cafe. Filtered by your keywords. Off by default.">i</button></label>
       <div class="inline" style="gap:14px">
         <label class="check"><input type="checkbox" id="fBoardRemoteok" /> RemoteOK</label>
         <label class="check"><input type="checkbox" id="fBoardWwr" /> WeWorkRemotely</label>
@@ -319,7 +320,7 @@
       <div class="tech-pick" id="fTechPicker"></div>
     </div>
     <div class="field">
-      <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <span class="tip" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</span></label>
+      <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <button type="button" class="tip" aria-label="More information" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</button></label>
       <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
     </div>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="fActive" checked /> Active — keep this search running</label>
@@ -339,7 +340,7 @@
     <!-- SCREEN: saved searches list -->
     <div id="acScreenList">
       <div class="ac-listbar">
-        <input type="search" id="acSearch" placeholder="Search saved checks by name…" />
+        <input type="search" id="acSearch" aria-label="Search saved account checks by name" placeholder="Search saved checks by name…" />
         <button class="btn primary" id="acNewBtn" type="button">+ New check</button>
       </div>
       <div id="acSavedList" class="ac-saved"></div>
@@ -347,14 +348,14 @@
 
     <!-- SCREEN: new check -->
     <div id="acScreenNew" style="display:none">
-      <a class="ac-back" id="acNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
+      <button type="button" class="ac-back" id="acNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
 
       <input type="text" id="acName" class="inline-title" placeholder="Name this check…" aria-label="Check name" />
 
-      <div class="sec" id="acSecList">Company domains <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/careers) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
+      <div class="sec" id="acSecList">Company domains <button type="button" class="tip" aria-label="More information" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/careers) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</button></div>
       <div class="field">
         <div class="ac-drop" id="acDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">one bare domain per row — e.g. stripe.com</span></div></div>
-        <input type="file" id="acFile" accept=".csv,text/csv,text/plain" style="display:none" />
+        <input type="file" id="acFile" aria-label="Upload a CSV of company domains" accept=".csv,text/csv,text/plain" style="display:none" />
         <div id="acMapWrap" style="display:none; margin-top:10px">
           <div class="grid2">
             <div class="field" style="margin-bottom:0">
@@ -367,7 +368,7 @@
           </div>
           <div class="ac-preview" id="acPreview"></div>
         </div>
-        <textarea id="acNames" rows="3" placeholder="stripe.com&#10;notion.so&#10;shopify.com" style="display:none; margin-top:8px"></textarea>
+        <textarea id="acNames" rows="3" aria-label="Company domains, one per line" placeholder="stripe.com&#10;notion.so&#10;shopify.com" style="display:none; margin-top:8px"></textarea>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px">
           <span class="hint" id="acCount">No file selected</span>
           <a class="src-add-link" id="acPasteToggle">or paste a list instead</a>
@@ -391,7 +392,7 @@
 
     <!-- SCREEN: detail (params + live-building results) -->
     <div id="acScreenDetail" style="display:none">
-      <a class="ac-back" id="acDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
+      <button type="button" class="ac-back" id="acDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
       <div class="ac-detail-head">
         <div><h3 id="acDName"></h3><span id="acDStatus"></span></div>
         <div class="ac-detail-actions">
@@ -416,7 +417,7 @@
         <button class="pill adv-btn" id="acAdvBtn" data-scope="checking" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="acAdvBadge" hidden>0</span></button>
       </div>
       <div class="ac-results" id="acResults">
-        <table class="ac"><thead><tr><th>Your account</th><th>Matched company</th><th>Role</th><th>Location</th><th>Status</th><th>Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
+        <table class="ac"><th scope="col"ead><tr><th scope="col">Your account</th><th scope="col">Matched company</th><th scope="col">Role</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
       </div>
     </div>
 
@@ -466,7 +467,7 @@
   <div class="view-head"><h2>Jobs database</h2><p class="view-sub">View, edit, and delete raw job records directly. Account-checked companies' openings are saved here too.</p></div>
   <div class="wrap">
     <div class="toolbar">
-      <input type="search" id="admQ" placeholder="Search role / company / domain / URL…" />
+      <input type="search" id="admQ" aria-label="Search the jobs database by role, company, domain or URL" placeholder="Search role / company / domain / URL…" />
       <label class="check ftschk" data-tip="Fuzzy: matches word stems + prefixes, word-level"><input type="checkbox" id="admFuzzy" /> Fuzzy</label>
       <select id="admSource"><option value="">All sources</option><option value="hiringcafe">Companies</option><option value="hcorg">Account / domain</option><option value="craigslist">Craigslist</option><option value="simplyhired">SimplyHired</option></select>
       <select id="admStatus"><option value="">Open &amp; closed</option><option value="open">Open only</option><option value="closed">Closed only</option></select>
@@ -504,8 +505,8 @@
         <div class="panel-head"><h2>Job records</h2><span class="meta" id="admMeta"></span></div>
         <div class="tbl-scroll" id="admScroll">
           <table>
-            <thead><tr>
-              <th style="width:26px"></th><th data-asort="company">Company</th><th data-asort="title">Role</th><th class="jd-h">Job description</th><th data-asort="salary">Salary</th><th data-asort="location">Location</th><th data-asort="status">Status</th><th data-asort="source">Source</th><th data-asort="matches">Matches</th><th data-asort="posted">Posted</th><th>Actions</th>
+            <th scope="col"ead><tr>
+              <th scope="col" style="width:26px"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-asort="salary">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
             </tr></thead>
             <tbody id="admRows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
           </table>
@@ -541,8 +542,8 @@
     <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
     <div class="tbl-scroll">
       <table>
-        <thead><tr>
-          <th data-rsort="started_at">When</th><th data-rsort="client">Source</th><th>Type</th><th data-rsort="fetched">Fetched</th><th data-rsort="fresh">New</th><th data-rsort="matched">Matched</th><th>Took</th><th>Result</th>
+        <th scope="col"ead><tr>
+          <th scope="col" data-rsort="started_at">When</th><th scope="col" data-rsort="client">Source</th><th scope="col">Type</th><th scope="col" data-rsort="fetched">Fetched</th><th scope="col" data-rsort="fresh">New</th><th scope="col" data-rsort="matched">Matched</th><th scope="col">Took</th><th scope="col">Result</th>
         </tr></thead>
         <tbody id="runsRows"><tr><td colspan="8" class="skel">Loading…</td></tr></tbody>
       </table>
@@ -586,7 +587,7 @@
           <option value="365">Last 12 months</option>
           <option value="730">Last 2 years</option>
         </select>
-        <input type="search" id="sigQ" placeholder="Search company, domain, or signal…" />
+        <input type="search" id="sigQ" aria-label="Search signals by company, domain or signal" placeholder="Search company, domain, or signal…" />
         <label class="sig-histtog" data-tip="When several sources report the SAME event (a raise found in an SEC filing, a UK filing and two articles), show it as one row with the strongest evidence first. Turn off to see every report separately. Webhooks always deliver each signal individually."><input type="checkbox" id="sigGroup" checked /> Group similar</label>
         <label class="sig-histtog" data-tip="Include signals you've dismissed — keeps the full historical record searchable"><input type="checkbox" id="sigHistory" /> All history</label>
         <span class="cb-actions"><button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button></span>
@@ -603,8 +604,8 @@
       <div class="sig-fallback-note" id="sigFallbackNote" style="display:none"></div>
       <div class="tbl-scroll">
         <table>
-          <thead id="sigHead"><tr>
-            <th style="width:90px" data-sigsort="when">When</th><th data-sigsort="company">Company</th><th style="width:150px" data-sigsort="signal">Signal</th><th data-sigsort="what">What happened</th><th style="width:60px" data-sigsort="monitor">Monitor</th><th style="width:56px"></th>
+          <th scope="col"ead id="sigHead"><tr>
+            <th scope="col" style="width:90px" data-sigsort="when">When</th><th scope="col" data-sigsort="company">Company</th><th scope="col" style="width:150px" data-sigsort="signal">Signal</th><th scope="col" data-sigsort="what">What happened</th><th scope="col" style="width:60px" data-sigsort="monitor">Monitor</th><th scope="col" style="width:56px"></th>
           </tr></thead>
           <tbody id="sigRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -630,7 +631,7 @@
           <button class="btn primary" id="sigQuickBtn" type="button">Check now</button>
         </div>
         <div class="ac-listbar">
-          <input type="search" id="scSearch" placeholder="Search saved signal checks by name…" />
+          <input type="search" id="scSearch" aria-label="Search saved signal checks by name" placeholder="Search saved signal checks by name…" />
           <button class="btn primary" id="scNewBtn" type="button">+ New signal check</button>
         </div>
         <div id="scSavedList" class="ac-saved"></div>
@@ -638,14 +639,14 @@
 
       <!-- SCREEN: new check -->
       <div id="scScreenNew" style="display:none">
-        <a class="ac-back" id="scNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
+        <button type="button" class="ac-back" id="scNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
         <input type="text" id="scName" class="inline-title" placeholder="Name this signal check…" aria-label="Check name" />
 
-        <div class="sec">Company domains <span class="tip" data-tip="One bare domain per row (e.g. stripe.com). Scheme, www and paths are auto-cleaned; duplicates collapse.">i</span></div>
+        <div class="sec">Company domains <button type="button" class="tip" aria-label="More information" data-tip="One bare domain per row (e.g. stripe.com). Scheme, www and paths are auto-cleaned; duplicates collapse.">i</button></div>
         <div class="field">
           <div class="ac-drop" id="scDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
-          <input type="file" id="scFile" accept=".csv,text/csv,text/plain" style="display:none" />
-          <textarea id="scDomains" rows="5" placeholder="stripe.com&#10;notion.so&#10;acme.io" style="margin-top:8px"></textarea>
+          <input type="file" id="scFile" aria-label="Upload a CSV of company domains" accept=".csv,text/csv,text/plain" style="display:none" />
+          <textarea id="scDomains" rows="5" aria-label="Company domains, one per line" placeholder="stripe.com&#10;notion.so&#10;acme.io" style="margin-top:8px"></textarea>
           <div class="hint" id="scCount" style="margin-top:6px">No domains yet</div>
         </div>
 
@@ -656,7 +657,7 @@
         <div class="field sc-adregion" id="scAdRegion" style="display:none"></div>
 
         <div class="sec">Deliver <span class="hint">optional — POST every signal found to a webhook (Slack/Zapier/CRM)</span></div>
-        <div class="field"><input type="url" id="scWebhook" placeholder="https://hooks.example.com/… (blank = dashboard + CSV only)" style="width:100%" /></div>
+        <div class="field"><input type="url" id="scWebhook" aria-label="Webhook URL for this signal check" placeholder="https://hooks.example.com/… (blank = dashboard + CSV only)" style="width:100%" /></div>
 
         <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
           <button class="btn primary" id="scRun" type="button">Run check</button>
@@ -666,7 +667,7 @@
 
       <!-- SCREEN: detail (params + live-building results grid) -->
       <div id="scScreenDetail" style="display:none">
-        <a class="ac-back" id="scDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</a>
+        <button type="button" class="ac-back" id="scDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
         <div class="ac-detail-head">
           <div><h3 id="scDName"></h3><span id="scDStatus"></span></div>
           <div class="ac-detail-actions">
@@ -685,7 +686,7 @@
         </div>
         <div class="sec">Results <span class="hint" id="scSummary"></span></div>
         <div class="ac-results" id="scResults">
-          <table class="ac"><thead id="scHead"></thead><tbody id="scBody"></tbody></table>
+          <table class="ac"><th scope="col"ead id="scHead"></thead><tbody id="scBody"></tbody></table>
         </div>
         <div class="pager">
           <span class="info" id="scPageInfo"></span>
@@ -707,12 +708,12 @@
       </div>
       <div class="tbl-scroll">
         <table>
-          <thead><tr id="sigcoHead">
-            <th data-sort="company">Company</th>
-            <th>Why now</th>
-            <th data-sort="score" style="width:84px">Hot score</th>
-            <th data-sort="openRoles" style="width:92px">Open roles</th>
-            <th data-sort="lastSeen" style="width:92px">Last seen</th>
+          <th scope="col"ead><tr id="sigcoHead">
+            <th scope="col" data-sort="company">Company</th>
+            <th scope="col">Why now</th>
+            <th scope="col" data-sort="score" style="width:84px">Hot score</th>
+            <th scope="col" data-sort="openRoles" style="width:92px">Open roles</th>
+            <th scope="col" data-sort="lastSeen" style="width:92px">Last seen</th>
           </tr></thead>
           <tbody id="sigcoRows"><tr><td colspan="5" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -745,12 +746,12 @@
         </div>
       </div>
       <div class="tech-search-wrap">
-        <input type="search" id="techViewSearch" placeholder="Search technologies — e.g. React, Kubernetes, Salesforce…" autocomplete="off" />
+        <input type="search" id="techViewSearch" aria-label="Search technologies" placeholder="Search technologies — e.g. React, Kubernetes, Salesforce…" autocomplete="off" />
         <div class="guide" id="techViewGuide" style="margin:8px 0 0">The most widely-adopted technologies are listed below. Click any row to see every job in your database that mentions it.</div>
       </div>
       <div class="tbl-scroll tech-tbl-scroll">
         <table class="tech-tbl">
-          <thead id="techHead"><tr><th data-techsort="name">Technology</th><th data-techsort="category">Category</th></tr></thead>
+          <th scope="col"ead id="techHead"><tr><th scope="col" data-techsort="name">Technology</th><th scope="col" data-techsort="category">Category</th></tr></thead>
           <tbody id="techViewRows"></tbody>
         </table>
       </div>
@@ -791,7 +792,7 @@
 </div>
 
 <div class="drawer-bg" id="settingsBg"></div>
-<aside class="drawer" id="settingsDrawer" aria-hidden="true">
+<aside class="drawer" id="settingsDrawer" aria-hidden="true" inert>
   <header>
     <h2>Settings</h2>
     <button class="x" id="settingsCloseX" data-tip="Close" aria-label="Close">&times;</button>
@@ -799,7 +800,7 @@
   <div class="body">
     <div class="sec">Fetch speed</div>
     <div class="field">
-      <label>How fast to pull jobs <span class="tip" data-tip="Scales how many pages HyperSignal fetches at once from your own IP. It always adapts down automatically if the source pushes back — 'Aggressive' just aims higher. No proxies, no cost, ever.">i</span></label>
+      <label>How fast to pull jobs <button type="button" class="tip" aria-label="More information" data-tip="Scales how many pages HyperSignal fetches at once from your own IP. It always adapts down automatically if the source pushes back — 'Aggressive' just aims higher. No proxies, no cost, ever.">i</button></label>
       <div class="seg2" id="setSpeed">
         <button type="button" data-v="gentle">Gentle</button>
         <button type="button" data-v="normal" class="active">Normal</button>
@@ -810,25 +811,25 @@
 
     <div class="sec">Notifications</div>
     <div class="field">
-      <label class="check"><input type="checkbox" id="setNotify" /> Desktop notification when a fetch finds new matches <span class="tip" data-tip="A free browser notification pops up when a background fetch lands new matches and you're on another tab or app. Nothing is sent anywhere.">i</span></label>
+      <label class="check"><input type="checkbox" id="setNotify" /> Desktop notification when a fetch finds new matches <button type="button" class="tip" aria-label="More information" data-tip="A free browser notification pops up when a background fetch lands new matches and you're on another tab or app. Nothing is sent anywhere.">i</button></label>
       <div class="guide" id="notifyGuide"></div>
     </div>
 
     <div class="sec">When I close the window</div>
     <div class="field">
-      <label class="check"><input type="checkbox" id="setAutoQuit" /> Quit the app when I close this window <span class="tip" data-tip="On: closing the last dashboard tab shuts the app down a few seconds later (a reload or a second open tab won't stop it). Off: the app keeps running in the background and keeps collecting signals until you use Stop Signal Engine.">i</span></label>
+      <label class="check"><input type="checkbox" id="setAutoQuit" /> Quit the app when I close this window <button type="button" class="tip" aria-label="More information" data-tip="On: closing the last dashboard tab shuts the app down a few seconds later (a reload or a second open tab won't stop it). Off: the app keeps running in the background and keeps collecting signals until you use Stop Signal Engine.">i</button></label>
       <div class="guide" id="autoQuitGuide"></div>
     </div>
 
     <div class="sec">Company websites</div>
     <div class="field">
-      <label class="check"><input type="checkbox" id="setAutoResolve" /> Auto-find missing websites after each fetch <span class="tip" data-tip="After every fetch, quietly looks up websites for a small batch of companies that don't have one yet (guessed from the name, verified against the site). Companies it can't find are retried a week later. Turn off if you'd rather resolve manually with the 'Resolve domains' button.">i</span></label>
+      <label class="check"><input type="checkbox" id="setAutoResolve" /> Auto-find missing websites after each fetch <button type="button" class="tip" aria-label="More information" data-tip="After every fetch, quietly looks up websites for a small batch of companies that don't have one yet (guessed from the name, verified against the site). Companies it can't find are retried a week later. Turn off if you'd rather resolve manually with the 'Resolve domains' button.">i</button></label>
       <div class="guide">Websites unlock signal checks and the "why now" chips. You can also run <b>Resolve domains</b> on Home at any time — it works through every company missing one.</div>
     </div>
 
     <div class="sec">Meta ads region</div>
     <div class="field">
-      <label>Where to look for ads <span class="tip" data-tip="Which region of the Meta Ad Library the 'Running Meta ads' signal searches. Worldwide finds ads no matter which country they run in — a German or Indian advertiser looks like an advertiser. Pick a single country only if you specifically care about ads in that market; a company with no ads there will then be reported as 'not checked elsewhere' rather than 'no ads', because we can't see the rest of the world.">i</span></label>
+      <label>Where to look for ads <button type="button" class="tip" aria-label="More information" data-tip="Which region of the Meta Ad Library the 'Running Meta ads' signal searches. Worldwide finds ads no matter which country they run in — a German or Indian advertiser looks like an advertiser. Pick a single country only if you specifically care about ads in that market; a company with no ads there will then be reported as 'not checked elsewhere' rather than 'no ads', because we can't see the rest of the world.">i</button></label>
       <!-- Options are filled from /api/signals/ad-regions so this and the per-check picker on the
            Signal Checks screen always offer exactly the same list. -->
       <select id="setAdCountry"></select>
@@ -837,7 +838,7 @@
 
     <div class="sec">UK filings (Companies House)</div>
     <div class="field">
-      <label>API key <span class="tip" data-tip="Powers the 'Raised (UK filing)' signal — new share-issue filings at UK Companies House, the UK equivalent of SEC filings. Get a free key at developer.company-information.service.gov.uk: create an application in the LIVE environment (not Sandbox) of type REST API (not Stream), then copy its key. Leave empty and this signal simply stays off — nothing breaks.">i</span></label>
+      <label>API key <button type="button" class="tip" aria-label="More information" data-tip="Powers the 'Raised (UK filing)' signal — new share-issue filings at UK Companies House, the UK equivalent of SEC filings. Get a free key at developer.company-information.service.gov.uk: create an application in the LIVE environment (not Sandbox) of type REST API (not Stream), then copy its key. Leave empty and this signal simply stays off — nothing breaks.">i</button></label>
       <!-- NOT type=password: Chrome ignores autocomplete=off on password fields and silently
            autofills the saved email/username — which is exactly how an email address ended up
            saved here as the "API key". A plain text field with autofill disabled can't be hijacked. -->
@@ -852,7 +853,7 @@
 
     <div class="sec">Old jobs</div>
     <div class="field">
-      <label>When a job gets old… <span class="tip" data-tip="Applies to every search. 'Old' is measured from the posted date, or when we first saw it if the source gave no date.">i</span></label>
+      <label>When a job gets old… <button type="button" class="tip" aria-label="More information" data-tip="Applies to every search. 'Old' is measured from the posted date, or when we first saw it if the source gave no date.">i</button></label>
       <div class="seg2" id="setRetMode">
         <button type="button" data-v="off" class="active">Keep all</button>
         <button type="button" data-v="hide">Hide it</button>
@@ -869,9 +870,9 @@
 
     <div class="sec">Technologies</div>
     <div class="field">
-      <label>Detection dictionary <span class="tip" data-tip="HyperSignal scans every job's title and description for these technologies and tags the ones it finds — powering the 'Technology (detected)' filter, the drawer chips, and the Top technologies leaderboard. All local, no cost.">i</span></label>
+      <label>Detection dictionary <button type="button" class="tip" aria-label="More information" data-tip="HyperSignal scans every job's title and description for these technologies and tags the ones it finds — powering the 'Technology (detected)' filter, the drawer chips, and the Top technologies leaderboard. All local, no cost.">i</button></label>
       <div class="guide" id="techCount">—</div>
-      <textarea id="techImport" rows="5" placeholder="One technology per line, e.g. React — or  name, category, alias1|alias2  to add a category and alternate spellings — or paste a CSV whose header row is  Technology,Category" style="width:100%;resize:vertical;font-size:12.5px"></textarea>
+      <textarea id="techImport" rows="5" aria-label="Technologies to import" placeholder="One technology per line, e.g. React — or  name, category, alias1|alias2  to add a category and alternate spellings — or paste a CSV whose header row is  Technology,Category" style="width:100%;resize:vertical;font-size:12.5px"></textarea>
       <div class="inline" style="gap:10px;margin-top:8px;align-items:center">
         <label class="radio"><input type="radio" name="techMode" value="merge" checked/> Merge (add &amp; update)</label>
         <label class="radio"><input type="radio" name="techMode" value="replace"/> Replace all</label>
@@ -882,7 +883,7 @@
 
     <div class="sec">Webhook delivery</div>
     <div class="field">
-      <label>Max jobs per webhook POST <span class="tip" data-tip="When new matches are sent to a search's webhook, they're split into requests of at most this many jobs.">i</span></label>
+      <label>Max jobs per webhook POST <button type="button" class="tip" aria-label="More information" data-tip="When new matches are sent to a search's webhook, they're split into requests of at most this many jobs.">i</button></label>
       <input type="number" id="setBatch" min="0" max="10000" style="max-width:120px"/>
       <div class="guide">New matches POST to a search's webhook in batches of this size, so a big backlog never lands as one giant request. <b>0 = no limit</b> (everything in one POST). Each request carries <code>X-HyperSignal-Event</code>, <code>-Client</code>, <code>-Batch</code> (e.g. 2/5) and <code>-Count</code> headers, plus a per-job <code>first_seen_at</code> timestamp (reliable even when <code>posted_at</code> is missing). A failed batch stops delivery and retries next cycle — so no duplicates.</div>
     </div>
@@ -896,7 +897,7 @@
 
 <!-- Job detail drawer: full description + facts + links (opens on a matched-row click) -->
 <div class="drawer-bg" id="jdBg"></div>
-<aside class="drawer" id="jobDrawer" aria-hidden="true">
+<aside class="drawer" id="jobDrawer" aria-hidden="true" inert>
   <header>
     <h2 id="jdTitle">Job</h2>
     <button class="x" id="jdCloseX" data-tip="Close" aria-label="Close">&times;</button>
@@ -906,7 +907,7 @@
 
 <!-- Signal detail drawer: full facts + source link + attribution (opens on a signal-row click) -->
 <div class="drawer-bg" id="sigBg"></div>
-<aside class="drawer" id="sigDrawer" aria-hidden="true">
+<aside class="drawer" id="sigDrawer" aria-hidden="true" inert>
   <header>
     <h2 id="sigDTitle">Signal</h2>
     <button class="x" id="sigDCloseX" data-tip="Close" aria-label="Close">&times;</button>
@@ -920,7 +921,7 @@
 
 <!-- Account Monitoring: watchlist editor (domains + role filter + cadence + webhook) -->
 <div class="drawer-bg" id="wlBg"></div>
-<aside class="drawer" id="wlDrawer" aria-hidden="true">
+<aside class="drawer" id="wlDrawer" aria-hidden="true" inert>
   <header>
     <h2 id="wlTitle">New watchlist</h2>
     <button class="x" id="wlCloseX" data-tip="Close" aria-label="Close">&times;</button>
@@ -930,11 +931,11 @@
 
     <input type="text" id="wlName" class="inline-title" placeholder="Name this watchlist…" aria-label="Watchlist name" />
 
-    <div class="sec">Domains to watch <span class="tip" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/jobs) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</span></div>
+    <div class="sec">Domains to watch <button type="button" class="tip" aria-label="More information" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/jobs) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</button></div>
     <div class="field">
       <div class="ac-drop" id="wlDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
-      <input type="file" id="wlFile" accept=".csv,text/csv,text/plain" style="display:none" />
-      <textarea id="wlDomains" rows="5" placeholder="stripe.com&#10;notion.so&#10;fpc-global.com" style="margin-top:8px"></textarea>
+      <input type="file" id="wlFile" aria-label="Upload a CSV of domains to watch" accept=".csv,text/csv,text/plain" style="display:none" />
+      <textarea id="wlDomains" rows="5" aria-label="Domains to watch, one per line" placeholder="stripe.com&#10;notion.so&#10;fpc-global.com" style="margin-top:8px"></textarea>
       <div class="hint" id="wlCount" style="margin-top:6px">No domains yet</div>
     </div>
 
@@ -968,7 +969,7 @@
       <div class="tech-pick" id="wlTechPicker"></div>
     </div>
 
-    <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <span class="tip" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</span></div>
+    <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <button type="button" class="tip" aria-label="More information" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</button></div>
     <div class="field"><div class="chkrow" id="wlSignals"><span class="hint">Loading signal types…</span></div></div>
 
     <div class="sec">Notify</div>
@@ -990,7 +991,7 @@
 
 <!-- Admin: edit a single job record -->
 <div class="drawer-bg" id="admBg"></div>
-<aside class="drawer" id="adminDrawer" aria-hidden="true">
+<aside class="drawer" id="adminDrawer" aria-hidden="true" inert>
   <header>
     <h2>Edit job</h2>
     <button class="x" id="admClose" data-tip="Close" aria-label="Close">&times;</button>
@@ -1023,7 +1024,7 @@
 
 <!-- Advanced filter builder (shared by Client/Account Monitoring, Account Checking, Jobs database) -->
 <div class="drawer-bg" id="qbBg"></div>
-<aside class="drawer" id="qbDrawer" aria-hidden="true">
+<aside class="drawer" id="qbDrawer" aria-hidden="true" inert>
   <header>
     <h2 id="qbTitle">Advanced filter</h2>
     <button class="x" id="qbCloseX" data-tip="Close" aria-label="Close">&times;</button>
