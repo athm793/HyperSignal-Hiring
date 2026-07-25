@@ -880,11 +880,21 @@ export function dbTechCount(): number {
   return (db.prepare("SELECT COUNT(*) c FROM technologies").get() as { c: number }).c;
 }
 /** Browse the dictionary — most-adopted first (for the Technologies view's default listing, no query). */
-export function dbTechList(limit = 100, offset = 0): { total: number; items: Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> } {
+/** Sortable columns for the Technologies list. Server-side, so a sort covers all 29k rows rather
+ *  than reordering the page you happen to be on. Text folds case-insensitively via jslower. */
+const TECH_SORTS: Record<string, string> = {
+  name: "jslower(name)", category: "jslower(COALESCE(category,''))",
+  companies: "companies_count", jobs: "jobs_count",
+};
+export function dbTechList(limit = 100, offset = 0, sort?: string, dir?: string): { total: number; items: Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> } {
   const total = dbTechCount();
+  const col = (sort && TECH_SORTS[sort]) || null;
+  const d = dir === "asc" ? "ASC" : "DESC";
+  // id is the unique tiebreaker so paging can't repeat or skip a row (see queryMatches).
+  const order = col ? `${col} ${d}, id ASC` : "companies_count DESC, jobs_count DESC, jslower(name) ASC, id ASC";
   const items = db.prepare(
     `SELECT id, name, category, companies_count AS companies, jobs_count AS jobs
-     FROM technologies ORDER BY companies_count DESC, jobs_count DESC, name ASC LIMIT ? OFFSET ?`,
+     FROM technologies ORDER BY ${order} LIMIT ? OFFSET ?`,
   ).all(Math.min(limit, 500), Math.max(offset, 0)) as Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }>;
   return { total, items };
 }
@@ -940,8 +950,16 @@ export interface SignalFilter {
   since?: string; until?: string; // event-date range (ISO/date strings), inclusive
   history?: boolean;        // include dismissed signals — a dismissed signal must stay in the record
   collapse?: boolean;       // merge the same real-world event reported by several sources into one row
+  sort?: string; dir?: string; // column sort (validated against SIGNAL_SORTS) — server-side, whole set
   limit?: number; offset?: number;
 }
+/** Sortable columns for the Signals feed. Applied server-side so a sort covers every signal in
+ *  scope, not just the rows currently on screen. `signal` sorts by the human label's lifecycle-ish
+ *  grouping (category, then type) rather than the raw key, which is meaningless to read. */
+const SIGNAL_SORTS: Record<string, string> = {
+  when: SIGNAL_EVENT_DATE, company: "jslower(COALESCE(company, domain, ''))",
+  signal: "category || '|' || type", what: "jslower(title)", monitor: "jslower(COALESCE(client,''))",
+};
 /** Paginated signal list. Scope by watchlist client(s)/check, filter by type/text/domain, and — for
  * historical reference ("was this company funded in the past year?") — by an event-date range and
  * whether to include dismissed rows. Ordered by event date when a range is set, else newest-recorded. */
@@ -964,7 +982,7 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   const clause = w.length ? `WHERE ${w.join(" AND ")}` : "";
   const lim = Math.min(f.limit ?? 15, 200), off = Math.max(f.offset ?? 0, 0);
   if (f.collapse) return collapsedSignals(clause, p, f, lim, off);
-  const order = (f.since || f.until) ? `${SIGNAL_EVENT_DATE} DESC, id DESC` : "created_at DESC, id DESC";
+  const order = signalOrder(f, "");
   const total = (db.prepare(`SELECT COUNT(*) c FROM signals ${clause}`).get(...p) as { c: number }).c;
   const items = db.prepare(
     `SELECT id, domain, company, type, category, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
@@ -972,6 +990,16 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   ).all(...p, lim, off) as Array<Record<string, unknown>>;
   for (const it of items) { it.groupCount = 1; it.sources = []; } // same shape as the collapsed path
   return { total, items };
+}
+/** ORDER BY for both signal paths. An explicit column sort wins; otherwise event date when a date
+ *  range is set, else newest-recorded. `prefix` is the collapsed path's column qualifier, which
+ *  reads the group's newest event so a group led by an older filing doesn't sink. id always last. */
+function signalOrder(f: SignalFilter, prefix: "" | "collapsed"): string {
+  const d = f.dir === "asc" ? "ASC" : "DESC";
+  const col = f.sort && SIGNAL_SORTS[f.sort];
+  if (col) return `${col} ${d}, id DESC`;
+  if (prefix === "collapsed") return (f.since || f.until) ? "group_jd DESC, id DESC" : "group_created DESC, id DESC";
+  return (f.since || f.until) ? `${SIGNAL_EVENT_DATE} DESC, id DESC` : "created_at DESC, id DESC";
 }
 /** One row per real-world EVENT instead of per report: a raise found in an SEC filing, a UK filing
  *  and two articles is ONE thing to a salesperson. Gaps-and-islands — a new cluster starts whenever
@@ -1007,7 +1035,7 @@ function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilte
                      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))`;
   // Order by the GROUP's newest event, not the primary's — otherwise a group led by an older filing
   // sinks below newer, weaker rows.
-  const order = (f.since || f.until) ? "group_jd DESC, id DESC" : "group_created DESC, id DESC";
+  const order = signalOrder(f, "collapsed");
   // ONE evaluation of the CTE, not two. The total comes from COUNT(*) OVER () on the same pass:
   // LIMIT cannot be pushed under LAG/SUM/ROW_NUMBER/json_group_array, so every page costs a full
   // walk of the filtered set regardless of limit or offset — and running it a second time just for

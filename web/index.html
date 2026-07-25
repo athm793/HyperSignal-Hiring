@@ -514,7 +514,7 @@
         <div class="pager">
           <span class="info" id="admPageInfo"></span>
           <div class="ctrls">
-            <select id="admPageSize"><option value="50">50 / page</option><option value="100">100 / page</option><option value="200">200 / page</option></select>
+            <select id="admPageSize"><option value="15">15 / page</option><option value="25">25 / page</option><option value="50">50 / page</option><option value="100">100 / page</option></select>
             <button id="admPrev">‹ Prev</button><span class="page" id="admPageNum"></span><button id="admNext">Next ›</button>
           </div>
         </div>
@@ -603,8 +603,8 @@
       <div class="sig-fallback-note" id="sigFallbackNote" style="display:none"></div>
       <div class="tbl-scroll">
         <table>
-          <thead><tr>
-            <th style="width:90px">When</th><th>Company</th><th style="width:150px">Signal</th><th>What happened</th><th style="width:60px">Monitor</th><th style="width:56px"></th>
+          <thead id="sigHead"><tr>
+            <th style="width:90px" data-sigsort="when">When</th><th data-sigsort="company">Company</th><th style="width:150px" data-sigsort="signal">Signal</th><th data-sigsort="what">What happened</th><th style="width:60px" data-sigsort="monitor">Monitor</th><th style="width:56px"></th>
           </tr></thead>
           <tbody id="sigRows"><tr><td colspan="6" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -750,13 +750,13 @@
       </div>
       <div class="tbl-scroll tech-tbl-scroll">
         <table class="tech-tbl">
-          <thead><tr><th>Technology</th><th>Category</th></tr></thead>
+          <thead id="techHead"><tr><th data-techsort="name">Technology</th><th data-techsort="category">Category</th></tr></thead>
           <tbody id="techViewRows"></tbody>
         </table>
       </div>
       <div class="pager tech-pager" id="techPager" style="display:none">
         <span class="info" id="techPageInfo"></span>
-        <div class="ctrls"><button id="techPrev">‹ Prev</button><span class="page" id="techPageNum"></span><button id="techNext">Next ›</button></div>
+        <div class="ctrls"><select id="techPageSize"><option value="15">15 / page</option><option value="25">25 / page</option><option value="50">50 / page</option><option value="100">100 / page</option></select><button id="techPrev">‹ Prev</button><span class="page" id="techPageNum"></span><button id="techNext">Next ›</button></div>
       </div>
     </div>
     <div class="panel" id="techLbPanel">

@@ -233,6 +233,31 @@ function applyKindChrome() {
   $("companiesTitle").textContent = wl ? "Top accounts hiring" : "Top hiring companies";
   $("tablePanel").classList.toggle("hide-client", state.client !== "");
 }
+// ── URL state ────────────────────────────────────────────────────────────────────────────────────
+// The whole app lived at "/" with no history entries at all: pressing Back left the app entirely,
+// refresh dropped you on the default view, and no screen could be bookmarked or sent to a colleague.
+// A hash carries the view and the Signals sub-tab; popstate restores them. hashApplying guards the
+// write-read loop, since assigning location.hash fires hashchange.
+let hashApplying = false;
+function syncHash() {
+  if (hashApplying) return;
+  const want = "#/" + state.view + (state.view === "signals" && sigTab !== "feed" ? "/" + sigTab : "");
+  if (location.hash === want) return;
+  history.pushState(null, "", want);
+}
+function applyHash() {
+  const [, view, sub] = (location.hash || "").replace(/^#\/?/, "/").split("/");
+  if (!view) return;
+  hashApplying = true;
+  try {
+    if (view !== state.view) showView(view);
+    // No sub-segment means the DEFAULT sub-tab, not "leave whatever is showing" — otherwise going
+    // Feed → Checks and pressing Back restored the URL but left Checks on screen.
+    if (view === "signals") { const want = sub || "feed"; if (want !== sigTab) sigShowTab(want); }
+  } finally { hashApplying = false; }
+}
+window.addEventListener("popstate", applyHash);
+
 function showView(view) {
   const changing = state.view !== view;
   // Leaving Signals/Checking must tear down any open detail SSE stream — otherwise a running
@@ -240,6 +265,7 @@ function showView(view) {
   if (changing) { scCloseStream(); acCloseStream(); if (typeof bulkExit === "function") bulkExit(); }
   state.view = view;
   localStorage.setItem("se_view", view); // persist the active tab across reload/restart
+  syncHash();                            // and put it in the URL so Back/refresh/bookmark all work
   document.querySelectorAll(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   $("viewMonitor").hidden = (view !== "clients" && view !== "accounts");
   $("viewChecking").hidden = (view !== "checking");
@@ -337,10 +363,15 @@ function wireSortHeaders(theadSel, attr, getSort, getDir, onSort) {
     const key = th.getAttribute(attr);
     th.classList.toggle("sorted", key === getSort());
     th.setAttribute("aria-sort", key === getSort() ? (getDir() === "asc" ? "ascending" : "descending") : "none");
-    th.onclick = () => {
+    const flip = () => {
       if (getSort() === key) onSort(key, getDir() === "asc" ? "desc" : "asc");
-      else onSort(key, key === "company" || key === "title" || key === "location" ? "asc" : "desc");
+      else onSort(key, key === "company" || key === "title" || key === "location" || key === "name" || key === "category" ? "asc" : "desc");
     };
+    th.onclick = flip;
+    // A bare <th> is not focusable and has no default activation, so every sortable column in the
+    // app was mouse-only — on a large result set that removes the only way to reorder the data.
+    th.tabIndex = 0;
+    th.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } };
   });
 }
 
@@ -396,6 +427,29 @@ window.addEventListener("unhandledrejection", (e) => {
   console.error("[unhandled]", e.reason);
   toast("Something didn't reach the server. Check that the engine is running, then try again.", true);
 });
+
+// ── .ms-panel open/close ─────────────────────────────────────────────────────────────────────────
+// Gives the multiselect popovers the SAME edge-flip and enter/exit motion as their .od-panel
+// neighbours on the same toolbar. They were display:none → display:block with no transition and no
+// flip: they popped in and out beside a sibling that fades and slides, and the 12-option Category
+// list opened downward off the bottom of a short window with no way to reach its last entries.
+function msClose(panel) {
+  if (!panel || !panel.classList.contains("open")) return;
+  panel.classList.remove("in");
+  setTimeout(() => panel.classList.remove("open", "flip"), 150); // let the exit play, like od's close()
+}
+function msCloseAll(except) {
+  document.querySelectorAll(".ms-panel").forEach((p) => { if (p !== except) msClose(p); });
+}
+function msToggle(panel, btn) {
+  if (panel.classList.contains("open")) { msClose(panel); return; }
+  msCloseAll(panel);
+  panel.classList.add("open");                       // display:block first so scrollHeight is real
+  const r = btn.getBoundingClientRect(), below = window.innerHeight - r.bottom;
+  const need = Math.min(320, panel.scrollHeight || 320);
+  panel.classList.toggle("flip", below < need && r.top > below);
+  requestAnimationFrame(() => panel.classList.add("in"));
+}
 
 const _loadSeq = Object.create(null);
 const loadToken = (key) => (_loadSeq[key] = (_loadSeq[key] || 0) + 1);
@@ -562,7 +616,7 @@ async function loadTechViewLeaderboard() {
   box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
 }
 let techViewSearchWired = false, techViewWired = false, techViewT;
-let techState = { offset: 0, limit: 60, total: 0, mode: "browse" };
+let techState = { offset: 0, limit: 15, total: 0, mode: "browse", sort: null, dir: "desc" }; // 15 = the shared default, and 60 was not even on the app's own {15,25,50,100} ladder
 // One row renderer + click-wire, shared by the default browse list and the search results.
 // A plain readable 2-column table (Technology · Category) — click a row to drill into its jobs.
 function techViewRender(items, emptyMsg) {
@@ -592,9 +646,13 @@ async function techViewBrowse() {
   techState.mode = "browse";
   showTableSkeleton("techViewRows", 2, 12);
   let items = [], total = 0;
-  try { const d = await fjson(`/api/technologies?limit=${techState.limit}&offset=${techState.offset}`); items = d.items || []; total = d.total || d.count || items.length; }
+  const sp = techState.sort ? `&sort=${techState.sort}&dir=${techState.dir}` : "";
+  try { const d = await fjson(`/api/technologies?limit=${techState.limit}&offset=${techState.offset}${sp}`); items = d.items || []; total = d.total || d.count || items.length; }
   catch { $("techViewRows").innerHTML = `<tr><td colspan="2" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("techBrowse", techViewBrowse); return; }
   techState.total = total;
+  // Sortable columns over all 29k technologies, server-side (the list had none at all).
+  wireSortHeaders("#techHead", "data-techsort", () => techState.sort, () => techState.dir,
+    (k, dir) => { techState.sort = k; techState.dir = dir; techState.offset = 0; techViewBrowse(); });
   const cnt = $("techViewCount"); if (cnt) cnt.textContent = total ? `${fmtNum(total)} technologies` : "";
   const guide = $("techViewGuide");
   if (guide) guide.textContent = total
@@ -663,7 +721,7 @@ const SIGNAL_GLOSSARY = {
   "8-K": "8-K = a filing for a major corporate event (acquisition, exec change, etc.).",
   "S-1": "S-1 = the registration a company files to go public (IPO).",
 };
-const sigState = { client: "", typeSel: [], catSel: [], q: "", since: "", history: false, group: true, offset: 0, limit: 15, total: 0 };
+const sigState = { client: "", typeSel: [], catSel: [], q: "", since: "", history: false, group: true, offset: 0, limit: 15, total: 0, sort: null, dir: "desc" };
 // Signal meaning comes from ONE server-side source of truth (src/signals/taxonomy.ts) via
 // /api/signals/taxonomy — the same map the feed, the Guide, the pill colours and webhook routing use,
 // so they can never drift. Lazily fetched once, mirroring the SIG_PRODUCERS pattern.
@@ -818,6 +876,7 @@ async function loadSignals(opts) {
   if (sigState.since) p.set("since", sigState.since);        // event-date range (from the "When" filter)
   if (sigState.history) p.set("history", "1");               // include dismissed = full record
   if (!sigState.group) p.set("collapse", "0");               // "Group similar" off = one row per report
+  if (sigState.sort) { p.set("sort", sigState.sort); p.set("dir", sigState.dir); }
   p.set("limit", sigState.limit); p.set("offset", sigState.offset);
   let d;
   try { d = await fjson("/api/signals?" + p); }
@@ -859,7 +918,17 @@ async function loadSignals(opts) {
   $("sigRows").querySelectorAll("[data-more]").forEach((b) => b.onclick = (e) => {
     e.stopPropagation();
     const tr = b.closest("tr"), open = tr.nextElementSibling?.classList.contains("sig-srcrow");
-    if (open) { tr.nextElementSibling.remove(); return; }
+    if (open) {
+      // Play the exit instead of vanishing: the row animates IN via the shared `tbody tr` rowIn
+      // keyframe, so an instant .remove() made expand and collapse feel like different components.
+      const row = tr.nextElementSibling;
+      row.classList.add("sig-srcrow-out");
+      row.addEventListener("animationend", () => row.remove(), { once: true });
+      setTimeout(() => row.remove(), 400); // belt-and-braces if the animation is disabled
+      b.setAttribute("aria-expanded", "false");
+      b.textContent = b.dataset.moreLabel || b.textContent;
+      return;
+    }
     const s = sigRowsById[b.dataset.more] || {};
     const others = (s.sources || []).filter((x) => String(x.id) !== String(s.id))
       .sort((a, c) => (c.rank - a.rank) || String(c.observedAt || "").localeCompare(String(a.observedAt || "")));
@@ -870,15 +939,27 @@ async function loadSignals(opts) {
       return `<div class="sig-src"><span class="sb-dot sig-cat-${esc(sigCategory(o.type))}"></span>
         <span class="meta">${esc(sigLabel(o.type))}</span>
         ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(o.title)}</a>` : esc(o.title)}
-        <span class="sig-src-when">${esc(fmtAgo(o.observedAt) || "")}</span></div>`;
+        <span class="sig-src-when">${fmtAgo(o.observedAt) || ""}</span></div>`;
+        // NOT esc(): fmtAgo returns its own <span> markup, so escaping it printed the literal tag
+        // text on screen — "<span style=...>2d ago</span>" — on the flagship grouped-signal row.
+        // This was the ONE call site of ~40 that wrapped it; every other one interpolates raw.
     }).join("") || '<span class="meta">No other sources.</span>'}</td>`;
     tr.after(row);
+    // Expanded state must be visible AND announced — the chip kept the same "+N more sources" label
+    // whether open or closed, and carried no aria-expanded at all.
+    if (!b.dataset.moreLabel) b.dataset.moreLabel = b.textContent;
+    b.setAttribute("aria-expanded", "true");
+    b.textContent = "Hide sources";
   });
   $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     try { await fetch(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
     loadSignals({ background: true });
   });
+  // Sortable columns, like every other table in the app. Server-side, so a sort orders the whole
+  // signal set rather than reshuffling the 15 rows that happen to be on screen.
+  wireSortHeaders("#sigHead", "data-sigsort", () => sigState.sort, () => sigState.dir,
+    (k, dir) => { sigState.sort = k; sigState.dir = dir; sigState.offset = 0; loadSignals(); });
   const start = d.total ? sigState.offset + 1 : 0, end = Math.min(sigState.offset + sigState.limit, d.total);
   $("sigPageInfo").textContent = d.total ? `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(d.total)}` : "";
   $("sigPageNum").textContent = `Page ${Math.floor(sigState.offset / sigState.limit) + 1} of ${Math.max(1, Math.ceil(d.total / sigState.limit))}`;
@@ -1075,6 +1156,7 @@ function sigShowTab(tab) {
   scCloseStream();
   if (tab === "checks") { scShow("list"); scLoadList(); }
   if (tab === "sigco") { sigcoState.offset = 0; loadSigCompanies(); }
+  syncHash();
 }
 $("sigTabSel").onchange = () => sigShowTab($("sigTabSel").value);
 function scShow(screen) {
@@ -2082,9 +2164,9 @@ function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
     panel.querySelectorAll('input').forEach((c) => c.checked = a.dataset.act === "all");
     sync();
   });
-  btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
+  btn.onclick = (e) => { e.stopPropagation(); msToggle(panel, btn); };
 }
-document.addEventListener('click', () => document.querySelectorAll('.ms-panel').forEach((p) => p.classList.remove('open')));
+document.addEventListener('click', () => msCloseAll());
 buildMultiselect("msRemotePanel", "msRemoteBtn", REMOTE_OPTS, state.remoteSel, "Remote", () => { $("msRemoteBtn").innerHTML = `Remote: ${state.remoteSel.length === 1 ? (state.remoteSel[0] === "remote" ? "remote" : "on-site") : "any"} <span class="caret">${icon('chevron')}</span>`; resetAndLoad(); });
 
 // ── On-design single-select ────────────────────────────────────────────────────────────────────────
@@ -2244,7 +2326,7 @@ function buildTechFilter(panelId, btnId, sel, onChange) {
   panel.onclick = (e) => e.stopPropagation();
   btn.onclick = (e) => {
     e.stopPropagation();
-    document.querySelectorAll('.ms-panel').forEach(p => p !== panel && p.classList.remove('open'));
+    msCloseAll(panel);
     const open = panel.classList.toggle('open');
     panel.style.transform = ""; // reset any prior flip
     if (open) {
@@ -3699,7 +3781,7 @@ $("acRun").onclick = async () => {
 };
 
 // ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
-const adm = { offset: 0, limit: 50, total: 0, sel: new Set(), editing: null, seniSel: [], techSel: [], signalSel: [], sort: null, dir: "desc" };
+const adm = { offset: 0, limit: 15, total: 0, sel: new Set(), editing: null, seniSel: [], techSel: [], signalSel: [], sort: null, dir: "desc" };
 // Producers that expose a current-state flag → filterable as a "Company signal" (must match src/signals keys).
 const FILTERABLE_SIGNALS = [
   ["velocity", "Heavily hiring"], ["ads", "Running Meta ads"], ["edgar", "Recently raised (SEC)"],
@@ -3779,6 +3861,7 @@ for (const id of ["admSource", "admStatus", "admMatches", "admSince"]) $(id).onc
 let admT; $("admQ").oninput = () => { clearTimeout(admT); admT = setTimeout(admReset, 250); };
 $("admFuzzy").onchange = () => { if ($("admQ").value) admReset(); };
 $("admPageSize").onchange = () => { adm.limit = Number($("admPageSize").value); adm.offset = 0; loadAdmin(); };
+$("techPageSize").onchange = () => { techState.limit = Number($("techPageSize").value); techState.offset = 0; techViewBrowse(); };
 $("admPrev").onclick = () => { adm.offset = Math.max(0, adm.offset - adm.limit); loadAdmin(); $("admScroll")?.scrollTo({ top: 0 }); };
 $("admNext").onclick = () => { adm.offset += adm.limit; loadAdmin(); $("admScroll")?.scrollTo({ top: 0 }); };
 $("admSelAll").onchange = () => {
@@ -4052,7 +4135,7 @@ function qbEnumValue(cond, fd) {
   const panel = document.createElement("div"); panel.className = "ms-panel"; panel.onclick = (e) => e.stopPropagation();
   if (!opts.length) panel.innerHTML = '<div class="ms-opt" style="color:var(--faint)">no options</div>';
   for (const o of opts) { const lab = document.createElement("label"); lab.className = "ms-opt"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = cond.value.includes(o); cb.onchange = () => { if (cb.checked) { if (!cond.value.includes(o)) cond.value.push(o); } else cond.value = cond.value.filter((x) => x !== o); paint(); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(" " + (fd.optLabel ? fd.optLabel(o) : o))); panel.appendChild(lab); }
-  btn.onclick = (e) => { e.stopPropagation(); document.querySelectorAll('.ms-panel').forEach((p) => p !== panel && p.classList.remove('open')); panel.classList.toggle('open'); };
+  btn.onclick = (e) => { e.stopPropagation(); msToggle(panel, btn); };
   wrap.appendChild(btn); wrap.appendChild(panel); return wrap;
 }
 // Technology value input: a text box with a live typeahead over the detected-technology dictionary
@@ -4182,7 +4265,10 @@ function evalCond(c, hit, cs) {
   if (!ok) return;                         // shutting down — leave the overlay up
   const boot = $("bootScreen");
   if (boot) { boot.classList.add("hidden"); setTimeout(() => { boot.style.display = "none"; }, 400); }
-  showView(localStorage.getItem("se_view") || "home"); // default to the Accounts home; returning users keep their last tab
+  // A URL hash wins over the remembered tab, so a refresh or a shared link lands where it says.
+  const hashView = (location.hash || "").replace(/^#\/?/, "").split("/")[0];
+  showView(hashView || localStorage.getItem("se_view") || "home"); // else the Accounts home; returning users keep their last tab
+  applyHash(); // restores a Signals sub-tab from the hash
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   refreshUnseenBadges(); // sidebar NEW badges from the last-seen watermarks
   // Config refreshes on EVERY view (the Matched-by dropdown + builder monitor options stay current);

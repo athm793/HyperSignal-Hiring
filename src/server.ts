@@ -118,13 +118,15 @@ export function startServer(port: number): void {
       if (!ok) { res.status(403).json({ error: "Cross-site requests are not allowed." }); return; }
     }
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("X-Frame-Options", "DENY");
+    // SAMEORIGIN, not DENY: cross-origin framing is the clickjacking threat and is still blocked,
+    // while the app being able to frame itself keeps same-origin responsive testing possible.
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader("Referrer-Policy", "no-referrer");
     // No inline scripts anywhere (the few inline onclick= handlers were moved into app.js so this
     // can stay strict); inline style attributes are still generated, hence unsafe-inline on styles.
     res.setHeader("Content-Security-Policy",
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-      "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+      "connect-src 'self'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'");
     next();
   });
 
@@ -216,7 +218,7 @@ export function startServer(port: number): void {
     // No query → browse the dictionary, most-adopted first (the Technologies view's default listing).
     const limit = Math.min(Number(req.query.limit) || 100, 500);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
-    const { total, items } = dbTechList(limit, offset);
+    const { total, items } = dbTechList(limit, offset, req.query.sort ? String(req.query.sort) : undefined, req.query.dir ? String(req.query.dir) : undefined);
     res.json({ count: total, total, items });
   });
   app.get("/api/jobs/:id/technologies", (req, res) => {
@@ -270,6 +272,8 @@ export function startServer(port: number): void {
       domain: q.domain ? String(q.domain) : undefined,
       since: q.since ? String(q.since) : undefined,   // event-date range for historical lookups
       until: q.until ? String(q.until) : undefined,
+      sort: q.sort ? String(q.sort) : undefined,   // validated against SIGNAL_SORTS in db.ts
+      dir: q.dir ? String(q.dir) : undefined,
       history: q.history === "1" || q.history === "true", // include dismissed = full record
       collapse,
       limit: Math.min(Number(q.limit) || 15, 200),

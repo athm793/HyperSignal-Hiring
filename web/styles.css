@@ -9,6 +9,8 @@
     --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px;
     --r-sm: 7px; --r-md: 9px; --r-lg: 11px; --r-xl: 13px;
     --control-h: 31px;
+    --control-h-lg: 38px;  /* field/drawer controls — was an ad-hoc 38.8px with a 37.3px outlier */
+    --cb-size: 16px;       /* every checkbox; was set five separate times at 16/15/15/14/15px */
     /* elevation — resting surfaces are FLAT (hairline border); shadow only for floating layers */
     --elev-1: 0 1px 2px rgba(16,24,40,.05);
     --elev-2: 0 2px 4px rgba(16,24,40,.06), 0 4px 12px rgba(16,24,40,.08);
@@ -23,7 +25,7 @@
     font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1;
     -webkit-font-smoothing: antialiased; }
   /* Keyboard focus ring on every interactive surface (was inputs-only) */
-  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], .tlb-row, .tech-res-row, .co-row, .job-row):focus-visible {
+  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], .tlb-row, .tech-res-row, .co-row, .job-row):focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
   /* App shell: viewport-locked so the page chrome (tabs, stats, filters) stays put and
      only the results region scrolls. Falls back to normal page scroll on narrow screens. */
@@ -63,8 +65,19 @@
   .setup .wh .d { width: 7px; height: 7px; border-radius: 50%; }
   .setup .wh.on .d { background: var(--good); } .setup .wh.off .d { background: var(--faint); }
 
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; }
-  @media (max-width: 720px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+  /* Content-sized, not four forced equal columns. On a wide screen repeat(4, 1fr) handed each card
+     562px to hold "9  Signals" — measured 88-92% empty, which is the wide-box-around-a-small-number
+     tell. Cards now shrink to their content and wrap; the min-width keeps them from looking ragged. */
+  .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .stats > .stat { flex: 0 1 auto; min-width: 150px; }
+  @media (max-width: 720px) { .stats > .stat { flex: 1 1 calc(50% - 5px); } }
+  /* Label LEFT, value RIGHT so the content spans the card instead of stacking a short number above a
+     short word in a 278px box — measured 65-86% empty across all 12 KPI cards, which is the "wide box
+     around a small label+number" tell the density rules call out by name. Baseline-aligned so the big
+     number and the small label sit on one optical line. */
+  .stat { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .stat .l { order: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stat .n { order: 2; flex: none; }
   .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 9px 13px;
     transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast); }
   .stat .n { font-size: 21px; font-weight: 720; letter-spacing: -.02em; line-height: 1.15; }
@@ -216,7 +229,7 @@
   .inline-title:focus { border-color: var(--line2); box-shadow: none; border-bottom-color: var(--accent); }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-  .check input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .check input { width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); }
   .inline { display: flex; gap: 8px; align-items: center; }
   .inline input { flex: 1; }
   .btn { border: 1px solid var(--line); background: #fff; border-radius: var(--r-md); padding: 0 15px; min-height: var(--control-h); display: inline-flex; align-items: center; gap: 7px; justify-content: center; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--ink); transition: background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast); }
@@ -415,7 +428,10 @@
   #sigWhen { min-width: 120px; max-width: 150px; }
   .sig-histtog { display: inline-flex; align-items: center; gap: 6px; height: var(--control-h); padding: 0 6px;
     font-size: 12.5px; color: var(--muted); white-space: nowrap; cursor: pointer; user-select: none; }
-  .sig-histtog input { margin: 0; cursor: pointer; }
+  /* accent-color + size, like every other checkbox in the app. Without them these two — including
+     "Group similar", which is ticked by default on the flagship surface — rendered in Chrome's
+     default blue at 13px while the rest of the product is teal at 16px. */
+  .sig-histtog input { margin: 0; cursor: pointer; width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); }
   /* Per-company "Check signals" button (Companies view) */
   .co-sig-check { font-size: 10.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft);
     border: 1px solid var(--accent-line); border-radius: 999px; padding: 1px 8px; cursor: pointer; margin-left: 6px;
@@ -466,7 +482,7 @@
   .home-co-cell { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
   .home-co-txt { min-width: 0; }
   .bulk-cb { display: inline-flex; align-items: center; flex: none; margin-top: 1px; }
-  .bulk-cb input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+  .bulk-cb input { width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); cursor: pointer; }
   .bulk-cb-off { color: var(--faint); font-size: 13px; width: 15px; justify-content: center; user-select: none; }
   /* companies-table checkbox (single-cell company column) sits inline before the name */
   td.company > .bulk-cb { margin-right: 8px; vertical-align: middle; }
@@ -538,7 +554,15 @@
   .sig-srcrow td { background: var(--bg); padding: 8px 12px 10px; }
   .sig-src { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 3px 0; }
   .sig-src .sb-dot { flex: none; }
-  .sig-src-when { color: var(--faint); white-space: nowrap; margin-left: auto; font-variant-numeric: tabular-nums; }
+  /* The timestamp sits AFTER the title, not pinned to the far right. margin-left:auto pushed it to
+     the row edge and left a measured 629px of nothing between the two — the far-pinned-lone-control
+     void the density rules name. The title takes the slack and truncates instead. */
+  .sig-src a, .sig-src > span:not(.sb-dot):not(.meta):not(.sig-src-when) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sig-src-when { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* Exit for the expanded sources row — it animates in via the shared `tbody tr` rowIn keyframe, so
+     without this it vanished instantly on collapse. Neutralized by the global reduced-motion rule. */
+  @keyframes rowOut { to { opacity: 0; transform: translateY(-2px); } }
+  .sig-srcrow-out { animation: rowOut .18s ease both; }
   /* Per-signal-type breakdown — divider-trick grid (1px gap over a hairline), each cell on --card.
      Label left, count right-pinned (no dead space); a family-colored dot signals the type. */
   /* Flexbox, not grid: a partial last row of cells grows to fill the full width instead of
@@ -683,12 +707,20 @@
   .ms-btn { display: inline-flex; align-items: center; gap: 8px; }
   .ms-btn .caret { color: var(--faint); font-size: 10px; }
   .ms-btn .badge { background: var(--accent-soft); color: var(--accent); border-radius: 999px; font-size: 11px; font-weight: 700; padding: 0 6px; }
-  .ms-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; background: var(--card); border: 1px solid var(--line);
-    border-radius: 11px; box-shadow: var(--shadow-lg, 0 8px 24px rgba(16,24,40,.12)); padding: 6px; min-width: 190px; display: none; max-height: 320px; overflow-y: auto; }
+  /* Same tokens, same motion and same edge-flip as .od-panel below. These two popovers sit inches
+     apart on the Signals toolbar and used to differ in radius, padding, z-index, option size AND
+     behaviour: only the od one flipped near a viewport edge, so opening the 12-option Category list
+     low in a short window ran it past the bottom with no way to reach the last entries. */
+  .ms-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--r-md); box-shadow: var(--shadow-lg, 0 8px 24px rgba(16,24,40,.12)); padding: 5px; min-width: 190px; max-height: 320px; overflow-y: auto;
+    display: none; opacity: 0; transform: translateY(-4px); transition: opacity var(--dur-fast), transform var(--dur-fast); }
   .ms-panel.open { display: block; }
-  .ms-opt { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 8px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .ms-panel.in { opacity: 1; transform: translateY(0); }
+  .ms-panel.flip { top: auto; bottom: calc(100% + 6px); transform: translateY(4px); }
+  .ms-panel.flip.in { transform: translateY(0); }
+  .ms-opt { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
   .ms-opt:hover { background: #f6f7fb; }
-  .ms-opt input { width: 15px; height: 15px; accent-color: var(--accent); }
+  .ms-opt input { width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); }
   .ms-foot { display: flex; justify-content: space-between; padding: 6px 9px 2px; border-top: 1px solid var(--line2); margin-top: 4px; }
   .ms-foot a { font-size: 12px; cursor: pointer; }
 
@@ -803,7 +835,7 @@
   .src-fields textarea { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; min-height: 44px; resize: vertical; }
   .chkrow { display: flex; flex-wrap: wrap; gap: 8px 14px; }
   .chkrow label { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; font-size: 12.5px; color: var(--ink); margin: 0; }
-  .chkrow input { width: 14px; height: 14px; accent-color: var(--accent); }
+  .chkrow input { width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); }
   /* Per-run ad-region row under the signal checkboxes: label + control on ONE line, and the control
      shrinks to its content instead of stretching the full field width and leaving a dead gap. */
   .sc-adregion { display: flex; align-items: center; gap: 10px; margin-top: -2px; }
@@ -821,7 +853,7 @@
   .seg2 button.active { background: #fff; color: var(--accent); box-shadow: var(--shadow); }
   .roster { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 14px; }
   .roster label { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; cursor: pointer; font-weight: 500; }
-  .roster label input { margin-top: 2px; width: 15px; height: 15px; accent-color: var(--accent); flex: none; }
+  .roster label input { margin-top: 2px; width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); flex: none; }
   .roster .rnote { display: block; color: var(--faint); font-size: 11px; font-weight: 400; }
   @media (max-width: 520px) { .roster { grid-template-columns: 1fr; } }
 
@@ -877,7 +909,10 @@
   .help-banner .x:hover { background: rgba(0,0,0,.05); color: var(--ink); }
 
   /* settings guide blocks */
-  .guide { background: #f7f8fb; border: 1px solid var(--line2); border-radius: 9px; padding: 10px 12px; font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; }
+  /* width:max-content so a one-word state ("Off.") gets a chip-sized box instead of a full-width
+     bordered panel that measured 412px around 19px of text — 94% empty. Long guide text still fills
+     the row, because max-content is capped at 100%. */
+  .guide { background: #f7f8fb; border: 1px solid var(--line2); border-radius: 9px; padding: 10px 12px; font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; width: max-content; max-width: 100%; }
   .guide b { color: var(--ink); } .guide code { background: #eef0f4; border-radius: 4px; padding: 0 4px; font-size: 11px; }
 
   /* account-check drawer (wider, has a results table) */
@@ -1048,8 +1083,15 @@
     .side-foot { margin: 0 0 0 auto; flex-direction: row; gap: 4px; border: none; padding-top: 0; align-items: center; }
     .side-foot .si-label { display: none; }
     .side-mini { width: auto; padding: 8px; }
-    .side-nav { flex: 1 1 100%; order: 2; flex-direction: row; flex-wrap: nowrap; justify-content: center; gap: 8px; }
-    .side-nav .side-item { flex: 1 1 0; flex-direction: column; gap: 4px; justify-content: center; text-align: center; white-space: normal; font-size: 11.5px; padding: 9px 4px; }
+    /* WRAP, don't clip. With nowrap the nine items needed 542px inside a 375px viewport, so Jobs
+       database, Technologies, System and Guide sat past the right edge — and the parent is
+       overflow:hidden with no hamburger, so there was no way to reach a quarter of the product on a
+       phone. Wrapping reflows them into rows of the same tiles; the basis keeps 3-up at 375px. */
+    .side-nav { flex: 1 1 100%; order: 2; flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 8px; }
+    /* A third of the row each (minus the 8px gap's share) so nine items land as three tidy rows.
+       An `auto` basis let each tile grow to its content and only one fit per row — nine stacked
+       rows, a 709px-tall nav bar pushing the actual page off the bottom of the phone. */
+    .side-nav .side-item { flex: 1 1 calc(33.333% - 6px); min-width: 0; flex-direction: column; gap: 4px; justify-content: center; text-align: center; white-space: normal; font-size: 11.5px; padding: 9px 4px; }
     .side-group-label { display: none; } /* horizontal mobile rail — no divider label */
     .side-item.active::before { display: none; }
     .sidebar.collapsed .sb-name, .sidebar.collapsed .si-label { opacity: 1; pointer-events: auto; }
