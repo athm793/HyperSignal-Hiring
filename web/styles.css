@@ -118,7 +118,14 @@
   .pill.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
 
   /* ── One-line control bar: picker + quick filters + actions ── */
+  /* width: max-content — a bordered box must never be wider than what is inside it. On the Signals
+     Checks and Companies sub-tabs this bar holds ONE 172px control, so at full width it rendered a
+     1,142px card that was 85% and 84% empty: the exact "wide box around a short control" the density
+     rule names as the first thing to fix. The Feed sub-tab fills its bar with six controls and is
+     unaffected — max-content grows to hold them. max-width keeps it from exceeding the column, and
+     #q below still flexes, so a full toolbar behaves exactly as before. */
   .ctrlbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px;
+    width: max-content; max-width: 100%;
     background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 8px 10px; }
   .ctrlbar > .cb-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .ctrlbar #q { flex: 1 1 180px; min-width: 150px; }
@@ -821,7 +828,16 @@
   .sched input[type=number], .sched input[type=time], .sched input[type=datetime-local] {
     background: #fff; border: 1px solid var(--line); border-radius: var(--r-md); padding: 6px 10px; font: inherit; font-size: 12.5px; color: var(--ink); outline: none; transition: border-color .12s, box-shadow .12s; }
   .sched input[type=number]:focus, .sched input[type=time]:focus, .sched input[type=datetime-local]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .sched-num { width: 66px; text-align: center; }
+  .sched-num { width: 66px; text-align: center; min-height: var(--control-h); }
+  /* "Run every [1] [hour(s)]" was splitting across rows with a ~340px void beside a seven-character
+     value, and the controls measured 32 / 39px against a 31px token.
+     The width comes from the .od WRAPPER, not the button: buildSelect adds .od-full (width:100%)
+     whenever the replaced control was flex-grow'd, and inside this flex panel that made the wrapper
+     421px and pushed it onto its own row. Sizing only the inner .od-btn made it worse — a 104px
+     button floating in a 421px wrapper. Unset od-full here so the whole control hugs its value. */
+  .sched-panel .od.od-full { flex: 0 0 auto; width: max-content; min-width: 104px; }
+  .sched-panel .od-btn { width: 100%; min-height: var(--control-h); }
+  .sched-panel .seg button { min-height: var(--control-h); }
   .sched-times { display: flex; flex-direction: column; gap: 6px; width: 100%; }
   .sched-timerow { display: inline-flex; align-items: center; gap: 6px; }
   .sched-x { border: 1px solid var(--line); background: #fff; border-radius: 7px; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--faint); cursor: pointer; }

@@ -1517,6 +1517,8 @@ function scRenderGrid(s) {
   // Whole row toggles expanded/collapsed (links inside stay clickable).
   $("scBody").querySelectorAll("tr[data-x]").forEach((tr) => rowActivate(tr, () => tr.classList.toggle("collapsed")));
 }
+$("acPagePrev") && ($("acPagePrev").onclick = () => { acOffset = Math.max(0, acOffset - AC_PAGE); acRenderResults(); acScrollTop(); });
+$("acPageNext") && ($("acPageNext").onclick = () => { acOffset += AC_PAGE; acRenderResults(); acScrollTop(); });
 $("scPagePrev").onclick = () => { if (scGridPage > 0) { scGridPage--; if (scSnapshot) scRenderGrid(scSnapshot); } };
 $("scPageNext").onclick = () => { scGridPage++; if (scSnapshot) scRenderGrid(scSnapshot); };
 async function scOpenDetail(id) {
@@ -3877,20 +3879,45 @@ function acHitRow(h) {
     <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td>${safeUrl(h.url) ? `<a href="${safeUrl(h.url)}" target="_blank" rel="noopener">view ${icon('external')}</a>` : "—"}</td></tr>`;
 }
+// This table was the one list in the app with no pager: it rendered EVERY matched opening into one
+// DOM table, re-running the whole map on each Advanced-filter change, against a 10,000-domain cap.
+// Paged at the project-standard 15 like every other table. The page is sliced from the FILTERED array
+// rather than fetched, so the Advanced filter still applies to the whole result set and the CSV export
+// is unaffected — moving the slice server-side would silently reduce the filter to the current page.
+let acOffset = 0;
+const AC_PAGE = 15;
+// Its OWN container. scrollResultsTop() targets #coScroll / #tblScroll — the Companies and Jobs
+// tables — so reusing it here would scroll a different screen. Instant, not smooth: the one
+// smooth-scroll in the app is already flagged as ignoring prefers-reduced-motion.
+const acScrollTop = () => $("acResults")?.scrollTo({ top: 0 });
+function acVisibleHits() {
+  const tree = state.adv.checking;
+  return advHasConds(tree) ? acDetail.hits.filter(h => evalQueryTree(tree, h, !!tree.caseSensitive)) : acDetail.hits;
+}
 function acRenderResults() {
   const body = $("acResultsBody");
   const tree = state.adv.checking;
-  const hits = advHasConds(tree) ? acDetail.hits.filter(h => evalQueryTree(tree, h, !!tree.caseSensitive)) : acDetail.hits;
-  body.innerHTML = hits.length
-    ? hits.map(acHitRow).join("")
+  const hits = acVisibleHits();
+  if (acOffset >= hits.length) acOffset = Math.max(0, (Math.ceil(hits.length / AC_PAGE) - 1) * AC_PAGE); // filter shrank the set
+  const page = hits.slice(acOffset, acOffset + AC_PAGE);
+  body.innerHTML = page.length
+    ? page.map(acHitRow).join("")
     : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : advHasConds(tree) ? "No openings match the advanced filter." : "No matching openings for these companies + filters."}</td></tr>`;
+  const pager = $("acPager");
+  if (pager) {
+    pager.hidden = hits.length <= AC_PAGE;
+    $("acPageInfo").textContent = hits.length ? `Showing ${acOffset + 1}–${Math.min(acOffset + AC_PAGE, hits.length)} of ${fmtNum(hits.length)}` : "";
+    $("acPageNum").textContent = hits.length ? `${Math.floor(acOffset / AC_PAGE) + 1} / ${Math.ceil(hits.length / AC_PAGE)}` : "";
+    $("acPagePrev").disabled = acOffset <= 0;
+    $("acPageNext").disabled = acOffset + AC_PAGE >= hits.length;
+  }
 }
 function acAppendHits(newHits) {
   if (!newHits || !newHits.length) return;
-  const body = $("acResultsBody");
-  if (!acDetail.hits.length) body.innerHTML = ""; // clear the placeholder row
   acDetail.hits.push(...newHits);
-  body.insertAdjacentHTML("beforeend", newHits.map(acHitRow).join(""));
+  // A live run streams hits in. Re-render rather than appending blindly: with a pager, new rows only
+  // belong on screen if they fall inside the current page, and the counts always need refreshing.
+  acRenderResults();
 }
 function acParamsHtml(p, total) {
   const s = (p && p.search) || {};
@@ -3941,7 +3968,7 @@ async function acOpenDetail(id) {
   } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Couldn't load this check.</td></tr>`; return; }
   acDetail.status = s.status;
   acDetail.mode = (s.params && s.params.mode) || "name";
-  acDetail.hits = s.hits || [];
+  acDetail.hits = s.hits || []; acOffset = 0;
   acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
   $("acDName").textContent = s.name;
   $("acDStatus").innerHTML = acStatusChip(s.status);
@@ -3954,7 +3981,7 @@ function acStreamDetail(id) {
   acDetail.es = es;
   es.addEventListener("snapshot", (e) => {
     const s = JSON.parse(e.data);
-    acDetail.status = s.status; acDetail.hits = s.hits || [];
+    acDetail.status = s.status; acDetail.hits = s.hits || []; acOffset = 0;
     acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
     acRenderResults(); acRenderCounters(acDetail.counters); acSetButtons();
   });
@@ -4439,7 +4466,7 @@ $("qbApply").onclick = () => {
   qbTree.caseSensitive = $("qbCase").checked;
   if (countConds(qbTree)) state.adv[qbScope] = qbTree; else delete state.adv[qbScope];
   saveAdv(); refreshAdvBadges(); closeBuilder();
-  if (qbScope === "admin") admReset(); else if (qbScope === "checking") acRenderResults(); else resetAndLoad();
+  if (qbScope === "admin") admReset(); else if (qbScope === "checking") { acOffset = 0; acRenderResults(); } else resetAndLoad();
 };
 $("qbClear").onclick = () => { qbTree = newGroup(); $("qbCase").checked = false; renderBuilder(); };
 $("qbCloseX").onclick = closeBuilder; $("qbBg").onclick = closeBuilder;

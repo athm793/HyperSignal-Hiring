@@ -321,6 +321,16 @@ db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now
     db.exec("ALTER TABLE raw_jobs ADD COLUMN description TEXT");
     setMeta("backfill:description", "1");
   }
+  // Salary ceiling, lifted out of the raw JSON blob into a real column. The Companies view took
+  // MAX(json_extract(j.raw,'$.comp_max')) over every matched row, which meant parsing a 3.7 KB blob
+  // per row to read one number: measured 60% of that page's cost (LIMIT 15 fell from 220ms to 85ms
+  // when the expression was replaced with NULL). A generated column cannot help here — SQLite only
+  // allows ALTER TABLE to add a VIRTUAL one, which still parses on read — so this is a stored column,
+  // written on insert and backfilled once.
+  if (!has("comp_max")) {
+    db.exec("ALTER TABLE raw_jobs ADD COLUMN comp_max REAL");
+    setMeta("backfill:comp_max", "1");
+  }
   // Triage: star a job (a per-job flag, so it's starred in every view). Additive.
   if (!has("starred")) db.exec("ALTER TABLE raw_jobs ADD COLUMN starred INTEGER DEFAULT 0");
   // `country`: ISO alpha-2 when the location says so confidently, NULL when unknown (never a guess).
@@ -436,6 +446,23 @@ export async function dbMigrate(): Promise<void> {
     setMeta("backfill:country", "");
     if (cleared) console.log(`[jobs] country backfill cleared ${cleared} wrongly-derived US state(s) on non-US locations`);
   }
+
+  // 2a. Lift comp_max out of the raw blob. Chunked and yielding like the others: the expression is
+  //     evaluated inside SQLite so nothing is materialized in JS, but a single UPDATE over every row
+  //     would still hold the loop for the whole parse.
+  if (getMeta("backfill:comp_max")) {
+    const ids = db.prepare("SELECT id FROM raw_jobs WHERE comp_max IS NULL AND raw IS NOT NULL AND raw <> 'null'").all() as { id: string }[];
+    const upd = db.prepare("UPDATE raw_jobs SET comp_max = json_extract(raw,'$.comp_max') WHERE id = ?");
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      db.exec("BEGIN");
+      try { for (const r of ids.slice(i, i + CHUNK)) upd.run(r.id); db.exec("COMMIT"); }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
+      await yieldToLoop();
+    }
+    setMeta("backfill:comp_max", "");
+    if (ids.length) console.log(`[jobs] comp_max backfilled on ${ids.length} row(s)`);
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_compmax ON raw_jobs(comp_max) WHERE comp_max IS NOT NULL");
 
   // 2b. Move account-check results out of the per-run JSON blob and into account_search_hits, one row
   //     per opening. Runs once, gated on its own marker. The blob column is left in place (an older
@@ -916,8 +943,8 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
 
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO raw_jobs
-    (id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
+    (id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description, comp_max)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, json_extract(?, '$.comp_max'))
 `);
 // Is the same posting already stored under a DIFFERENT row (another source/board with the same
 // canonical key)? If so we refresh that row instead of inserting a duplicate.
@@ -1465,7 +1492,9 @@ export function dbSetStar(id: string, starred: boolean): boolean | null {
 // Re-sight description upgrade: a stored row with NO description learns one from a later sighting
 // that carries richer raw (e.g. first seen via keyword search, later re-seen by an /org/ scan or
 // account check whose payload includes the scraped JD). Never overwrites an existing description.
-const upgradeDesc = db.prepare("UPDATE raw_jobs SET raw = ?, description = ? WHERE id = ? AND (description IS NULL OR description = '')");
+// comp_max reads the PARAMETER, not the `raw` column: in an UPDATE, the right-hand side of SET sees
+// the OLD row, so `json_extract(raw, …)` here would recompute from the blob being replaced.
+const upgradeDesc = db.prepare("UPDATE raw_jobs SET raw = ?, description = ?, comp_max = json_extract(?, '$.comp_max') WHERE id = ? AND (description IS NULL OR description = '')");
 
 /** Insert a job if new (and stamp last_seen_at); if it already exists, refresh last_seen_at.
  *  Returns true when it was newly inserted (not a dupe). App-wide dedup: a posting already stored
@@ -1478,16 +1507,16 @@ export function upsertJob(j: RawJob): boolean {
   const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
   if (canon) { // dupe of an existing posting → touch it, and let it learn a description it lacked
     (j.status === "closed" ? touchClosed : touchJob).run(canon.id);
-    if (desc) { upgradeDesc.run(rawStr, desc, canon.id); ftsSyncFromRow(canon.id); }
+    if (desc) { upgradeDesc.run(rawStr, desc, rawStr, canon.id); ftsSyncFromRow(canon.id); }
     return false;
   }
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc,
+    j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc, rawStr,
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
-    if (desc) upgradeDesc.run(rawStr, desc, j.id);
+    if (desc) upgradeDesc.run(rawStr, desc, rawStr, j.id);
     ftsSyncFromRow(j.id);
   } else {
     ftsSync(j.id, j.title, j.company ?? null, desc); // newly inserted → index it
@@ -2040,6 +2069,15 @@ const COMPANY_PAGE_MAX = 200;
 export function dbCompanies(f: CompanyFilter): Array<Record<string, unknown>> {
   return companyRows(f, Math.min(f.limit ?? 15, COMPANY_PAGE_MAX), Math.max(f.offset ?? 0, 0));
 }
+/** One page PLUS its group total, from a single aggregation.
+ *  A window function is evaluated before LIMIT, so `COUNT(*) OVER ()` on a grouped query yields the
+ *  number of groups in scope, not the number returned. Zero rows genuinely means zero groups. */
+export function dbCompaniesPage(f: CompanyFilter): { total: number; items: Array<Record<string, unknown>> } {
+  const items = dbCompanies(f);
+  const total = items.length ? Number(items[0]?._total ?? 0) : 0;
+  for (const r of items) delete r._total;   // internal plumbing, never part of the API shape
+  return { total, items };
+}
 /** limit < 0 emits no LIMIT clause (SQLite reads a negative limit as "no limit"). */
 function companyRows(f: CompanyFilter, limit: number, offset: number): Array<Record<string, unknown>> {
   const { clause, params } = companyBase(f);
@@ -2055,7 +2093,11 @@ function companyRows(f: CompanyFilter, limit: number, offset: number): Array<Rec
            COUNT(DISTINCT j.id) AS roles,
            SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) AS openRoles,
            SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) AS recentRoles,
-           MAX(json_extract(j.raw,'$.comp_max')) AS maxSalary,
+           MAX(j.comp_max) AS maxSalary,
+           -- The group total, from the SAME pass. /api/companies used to call dbCompaniesCount as a
+           -- second, independent full aggregation over the identical join (52-88ms on production) to
+           -- learn a number this pass already knows. collapsedSignals uses exactly this trick.
+           COUNT(*) OVER () AS _total,
            MAX(j.posted_at) AS lastSeen, MIN(j.seen_at) AS firstSeen,
            (SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) * 3
             + SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) * 2
@@ -2072,7 +2114,9 @@ function companyRows(f: CompanyFilter, limit: number, offset: number): Array<Rec
  *  This used to call dbCompanies({ limit: 100000 }) — which the 200 page-ceiling silently clamped,
  *  so "export every company" returned 200 of 2,334 and the UI reported success either way. */
 export function dbCompaniesForExport(f: CompanyFilter): Array<Record<string, unknown>> {
-  return companyRows(f, -1, 0);
+  const rows = companyRows(f, -1, 0);
+  for (const r of rows) delete r._total;   // the page-total window column must never reach the CSV
+  return rows;
 }
 
 // ───────────────────────── Admin: direct raw_jobs management ─────────────────────────

@@ -6,7 +6,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesCount, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
+  dbCheckpoint, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
@@ -425,7 +425,9 @@ export function startServer(port: number): void {
     const f = companyFilterOf(req.query as Record<string, unknown>);
     const limit = numParam(req.query.limit, 15, 1, 200);
     const offset = numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-    res.json({ total: dbCompaniesCount(f), limit, offset, items: dbCompanies({ ...f, limit, offset }) });
+    // One aggregation, not two: the page and its total come from the same pass now.
+    const page = dbCompaniesPage({ ...f, limit, offset });
+    res.json({ total: page.total, limit, offset, items: page.items });
   });
   // GTM export: every company in scope as CSV (company,domain,open_roles,roles,score,monitors,max_salary).
   app.get("/api/companies/export", (req, res) => {
@@ -520,38 +522,59 @@ export function startServer(port: number): void {
     const mWhere = `WHERE m.dismissed = 0 ${scope}`;
     // "Jobs found" — distinct jobs matched within the active scope (a client, or the tab's kind), NOT the
     // global raw_jobs count. So Account Monitoring's "All" tab shows what account monitoring found, etc.
-    const totalFound = (db.prepare(`SELECT COUNT(DISTINCT m.job_id) c FROM matches m ${mWhere}`).get(...cp) as any).c;
-    const totalMatches = (db.prepare(`SELECT COUNT(*) c FROM matches m ${mWhere}`).get(...cp) as any).c;
-    const bySource = db.prepare(
-      `SELECT substr(j.source,1,instr(j.source||':',':')-1) src, COUNT(*) c
-       FROM matches m JOIN raw_jobs j ON j.id=m.job_id ${mWhere} GROUP BY src ORDER BY c DESC`).all(...cp);
+    // Both totals in one statement — they scan the identical set and differ only in DISTINCT.
+    const totals = db.prepare(`SELECT COUNT(DISTINCT m.job_id) f, COUNT(*) t FROM matches m ${mWhere}`).get(...cp) as any;
+    const totalFound = totals.f, totalMatches = totals.t;
+    // ONE indexed pass over the join, tallied in JS, instead of three separate GROUP BY queries that
+    // each re-walked the same rows. Measured on production: 140ms for the three, 72ms for this — and
+    // because node:sqlite is synchronous, that 68ms was frozen server, not just a slow stat strip.
+    // idx_jobs_facets (id, source, state, country, company, title) covers this read from the index.
     // (byClient was dropped: the dashboard never read it, and it was the one stat not scoped to the tab.)
-    // Every state present in scope (drives the State filter dropdown) — NOT a top-N, or states past
-    // the cap would be unselectable. State cardinality is tiny (~50), so an unbounded GROUP BY is fine.
-    const byState = db.prepare(
-      `SELECT j.state, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
-       WHERE j.state IS NOT NULL AND m.dismissed = 0 ${scope} GROUP BY j.state ORDER BY c DESC`).all(...cp);
-    // Same, for country. Country cardinality is ~200 at the absolute most, so also unbounded — and a
-    // NULL country means "we couldn't tell", never "US", so those rows are simply absent from the facet.
-    const byCountry = db.prepare(
-      `SELECT j.country, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
-       WHERE j.country IS NOT NULL AND j.country <> '' AND m.dismissed = 0 ${scope} GROUP BY j.country ORDER BY c DESC`).all(...cp);
+    // These are NOT top-N — every state and country in scope drives its filter dropdown, so a cap would
+    // make the ones past it unselectable. Cardinality is ~50 and ~200, so unbounded is fine. A NULL
+    // country means "we couldn't tell", never "US", so those rows are simply absent from the facet.
+    const facetRows = db.prepare(
+      `SELECT j.source, j.state, j.country FROM matches m JOIN raw_jobs j ON j.id=m.job_id ${mWhere}`).all(...cp) as
+      Array<{ source: string | null; state: string | null; country: string | null }>;
+    const srcT = new Map<string, number>(), stT = new Map<string, number>(), coT = new Map<string, number>();
+    const bump = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
+    for (const r of facetRows) {
+      const s = String(r.source ?? "");
+      bump(srcT, s.includes(":") ? s.slice(0, s.indexOf(":")) : s);   // same as substr(...instr(':')-1)
+      if (r.state !== null) bump(stT, r.state);
+      if (r.country) bump(coT, r.country);
+    }
+    // Count desc, then name asc. The old SQL ordered by count alone, so equal-count states and
+    // countries came back in whatever order SQLite happened to produce and the filter dropdowns could
+    // reshuffle between requests. Ties now break deterministically.
+    const desc = (m: Map<string, number>, key: string) =>
+      [...m].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).map(([k, c]) => ({ [key]: k, c }));
+    const bySource = desc(srcT, "src"), byState = desc(stT, "state"), byCountry = desc(coT, "country");
     // Top hiring companies — computed live from matches so the combined ("All") view DEDUPES a
     // company that several searches/watchlists track (grouping per-client would list the same
     // employer once per client and inflate the count).
-    const topCompanies = db.prepare(
+    // Top companies AND the true company count from ONE aggregation. These were two full passes over
+    // the same join (48ms + 44ms). The HAVING moved into JS to make that possible: a window function
+    // runs AFTER HAVING, so keeping it would have made COUNT(*) OVER () count only the companies with
+    // 2+ roles rather than every company hiring. Rows are already ordered by open_roles DESC, so the
+    // ones with >= 2 are all at the front and slicing the first 25 of them is the same set as before.
+    const topRaw = db.prepare(
       `SELECT j.company AS company,
               COUNT(DISTINCT j.title) AS open_roles,
               (COUNT(DISTINCT j.id) > COUNT(DISTINCT j.title)) AS has_repeat,
-              GROUP_CONCAT(DISTINCT m.client) AS clients
+              GROUP_CONCAT(DISTINCT m.client) AS clients,
+              COUNT(*) OVER () AS _companies
        FROM matches m JOIN raw_jobs j ON j.id = m.job_id
        ${mWhere} AND j.company IS NOT NULL AND j.company <> ''
        GROUP BY jslower(j.company)
-       HAVING open_roles >= 2 ORDER BY open_roles DESC LIMIT 25`).all(...cp);
+       -- name tiebreak is not cosmetic: with LIMIT 25 and ties on open_roles, an arbitrary order
+       -- means WHICH companies make the cut can change between identical requests.
+       ORDER BY open_roles DESC, jslower(j.company) ASC LIMIT 25`).all(...cp) as Array<Record<string, unknown>>;
     // True count of distinct companies with ≥1 visible matched role in scope (not capped, not doubled).
-    const companiesHiring = (db.prepare(
-      `SELECT COUNT(DISTINCT jslower(j.company)) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-       ${mWhere} AND j.company IS NOT NULL AND j.company <> ''`).get(...cp) as any).c;
+    const companiesHiring = topRaw.length ? Number(topRaw[0]?._companies ?? 0) : 0;
+    const topCompanies = topRaw
+      .filter((r) => Number(r.open_roles) >= 2)
+      .map(({ _companies, ...rest }) => rest);   // window column is plumbing, not part of the response
     const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
     res.json({ client, totalFound, totalMatches, bySource, byState, byCountry, topCompanies, companiesHiring, statusCounts });
   });
