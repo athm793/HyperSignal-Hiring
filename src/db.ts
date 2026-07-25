@@ -522,7 +522,12 @@ export async function dbMigrate(): Promise<void> {
   // 6. Taxonomy reconcile — only when the map changed. It issues one UPDATE per signal type and its
   //    own comment says it matters "whenever the taxonomy map changes", but it ran unconditionally on
   //    every boot: 28 statements, 215ms at 30k signals, changing nothing.
-  const taxonomyStamp = JSON.stringify(Object.entries(SIGNAL_TYPE_META).map(([k, m]) => [k, categoryOf(k), rankOf(k), m.label]));
+  // Key by m.type, NOT by Object.entries(). SIGNAL_TYPE_META is an ARRAY, so entries() yields the
+  // indices "0","1","2"… — categoryOf("0") falls through to "other"/rank 10 for all 27 entries, and
+  // the stamp came out byte-identical whenever a type's category or evidence_rank changed. Those are
+  // precisely the two columns dbReconcileSignalTaxonomy exists to propagate, so the gate could only
+  // ever notice a label edit or a change in the number of types.
+  const taxonomyStamp = JSON.stringify(SIGNAL_TYPE_META.map((m) => [m.type, categoryOf(m.type), rankOf(m.type), m.label]));
   if (getMeta("taxonomy:stamp") !== taxonomyStamp) {
     const n = dbReconcileSignalTaxonomy();
     setMeta("taxonomy:stamp", taxonomyStamp);

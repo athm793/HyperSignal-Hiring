@@ -989,8 +989,15 @@ async function loadSignals(opts) {
   if (loadStale("signals", tok)) return;
   sigState.total = d.total;
   // No change-events yet → never leave the tab blank: show CURRENT signals (present state) instead.
-  // Only when the plain feed is empty (not in history mode, no filter that would explain it).
-  if (d.total === 0 && !sigState.history && !sigState.typeSel.length && !sigState.catSel.length) return renderCurrentSignalsFallback();
+  // Only when the plain feed is empty AND the user has not scoped it — an empty result under a filter
+  // is an ANSWER, not a blank tab to paper over.
+  // `client` and `since` were missing from this list, so choosing a monitor with no signals, or a
+  // narrow time window, silently discarded that filter and showed other companies' current state
+  // under a note that never mentioned it. `q` deliberately stays out of the list: the fallback DOES
+  // forward the search term, so a search remains correctly scoped and is still worth falling back to.
+  const scoped = sigState.history || sigState.typeSel.length || sigState.catSel.length
+    || sigState.client || sigState.since;
+  if (d.total === 0 && !scoped) return renderCurrentSignalsFallback();
   $("sigFallbackNote").style.display = "none";
   sigRowsById = {};
   for (const r of d.items) sigRowsById[r.id] = r;
@@ -1729,7 +1736,7 @@ async function loadHome(opts) {
         + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change.">auto</button>` : "")
         + ` <button class="co-sig-check" data-domain="${esc(domain)}" data-tip="Check this company's sales signals now">Check signals</button>`
       : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks">+ Add domain</button>`;
-    return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
+    return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-monitors="${esc(monitors.join(","))}" style="--i:${i}">
       <td class="company"><div class="home-co-cell">${bulkCbHtml("home", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
       <td class="home-why">${homeWhyNow(c)}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
@@ -1738,7 +1745,7 @@ async function loadHome(opts) {
       <td style="white-space:nowrap">${fmtAgoHtml(c.lastSeen)}</td>
     </tr>`;
   }).join("");
-  $("homeRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => homeOpenCompany(tr.dataset.company)));
+  $("homeRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => homeOpenCompany(tr.dataset.company, tr.dataset.monitors)));
   $("homeRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
   $("homeRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadHome); });
   $("homeHead").querySelectorAll("[data-sort]").forEach(th => {
@@ -1769,8 +1776,18 @@ function homePager() {
   $("homePageNum").textContent = `Page ${Math.floor(homeState.offset / homeState.limit) + 1} of ${Math.max(1, Math.ceil(homeState.total / homeState.limit))}`;
   $("homePrev").disabled = homeState.offset === 0; $("homeNext").disabled = end >= homeState.total;
 }
-function homeOpenCompany(company) { // jump to that company's roles in Client Monitoring
-  showView("clients");
+// Jump to that company's roles — in whichever view actually holds them.
+//
+// This always went to Client Monitoring, whose KIND_OF_VIEW is "search". /api/matches then resolves
+// its client list from that kind alone, so a company tracked only by an Account Monitoring watchlist
+// matched nothing: the top row of the default landing screen (Stripe, 362 open roles) answered
+// "No matches for these filters." while the same query at kind=watchlist returned 363. Route by the
+// company's own monitors instead, falling back to Client Monitoring when we cannot tell.
+function homeOpenCompany(company, monitors = "") {
+  const names = String(monitors).split(",").map((s) => s.trim()).filter(Boolean);
+  const isWatchlist = names.some((n) => (CONFIGS.find((c) => c.name === n) || {}).kind === "watchlist");
+  const view = isWatchlist ? "accounts" : "clients";
+  showView(view);
   setTimeout(() => { state.postTab = "postings"; postTabHtml("postings"); $("q").value = company; resetAndLoad(); }, 60);
 }
 $("homePrev").onclick = () => { homeState.offset = Math.max(0, homeState.offset - homeState.limit); loadHome(); };
@@ -1828,7 +1845,7 @@ async function loadSigCompanies(opts) {
       ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener">${esc(domain)}</a>`
         + (isAuto ? ` <button class="dom-auto" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-tip="Auto-resolved from the company name — a verified best guess. Click to confirm or change.">auto</button>` : "")
       : `<button class="co-addom" data-company="${esc(c.company)}" data-tip="Add this company's website to enable signal checks">+ Add domain</button>`;
-    return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" style="--i:${i}">
+    return `<tr class="co-row home-row" data-company="${esc(c.company)}" data-domain="${esc(domain)}" data-monitors="${esc(String(c.monitors || ""))}" style="--i:${i}">
       <td class="company"><div class="home-co-cell">${bulkCbHtml("sigco", c.company, domain)}<div class="home-co-txt"><div class="home-co-name">${esc(c.company)}</div><div class="home-co-dom">${domCell}</div></div></div></td>
       <td class="home-why">${homeWhyNow(c)}</td>
       <td><span class="heat heat-${heat}">${c.score}</span></td>
@@ -1836,7 +1853,7 @@ async function loadSigCompanies(opts) {
       <td style="white-space:nowrap">${fmtAgoHtml(c.lastSeen)}</td>
     </tr>`;
   }).join("");
-  $("sigcoRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company); }));
+  $("sigcoRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company, tr.dataset.monitors); }));
   $("sigcoRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadSigCompanies); });
   $("sigcoHead").querySelectorAll("[data-sort]").forEach(th => {
     th.classList.toggle("sorted", th.dataset.sort === sigcoState.sort);
