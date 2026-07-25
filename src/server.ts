@@ -1025,7 +1025,7 @@ export function startServer(port: number): void {
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
     (async () => {
       try {
-        await runAccountCheck(domains, search, {
+        const results = await runAccountCheck(domains, search, {
           maxPages, scrapeDescriptions,
           originTag: "ac:" + id, // stamp newly-inserted jobs → "Matched by" attribution in the Jobs database
           control: run.control,
@@ -1041,8 +1041,16 @@ export function startServer(port: number): void {
           },
         });
         const status = run.control.paused ? "paused" : run.control.stopped ? "stopped" : "done";
-        dbFinishAccountSearch(id, status);
-        broadcast("done", { status });
+        // A run where some lookups FAILED is not the same as one where those companies are not hiring,
+        // and it used to finish byte-identically: status done, error null, found 0. Record what broke,
+        // while still keeping the status "done" — the rest of the results are real.
+        const failed = results.filter((r) => (r.errors?.length ?? 0) > 0);
+        const first = failed[0];
+        const note = first
+          ? `${failed.length} of ${results.length} companies could not be checked (e.g. ${first.input}: ${first.errors?.[0] ?? "lookup failed"}) — they are NOT reported as "not hiring".`
+          : null;
+        dbFinishAccountSearch(id, status, note);
+        broadcast("done", { status, unchecked: failed.length });
         fetchDone(acKey, acTotals());
         dbFinishRun(runId, { fetched: acTotals().fetched, fresh: acTotals().fresh, matched: acTotals().matched });
       } catch (e) {

@@ -38,6 +38,18 @@ const scopeParam = () => state.client ? "?client=" + encodeURIComponent(state.cl
 
 const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
 
+// The create endpoints already return {submitted, capped, cap} when a list was truncated at
+// ACCOUNT_MAX — and nothing in the whole of web/ ever read those three fields, so a run that silently
+// dropped 1,001 of 10,001 domains toasted the truncated count as if it were the whole list and the
+// detail chip then read "10,000 domains submitted" forever. Account Check warned pre-run using its own
+// hardcoded copy of the number (which diverges the moment ACCOUNT_MAX is set); Signal Check and the
+// bulk path said nothing at all. One helper, driven by what the server actually reports.
+function capNote(d) {
+  if (!d || !d.capped) return "";
+  const dropped = Number(d.submitted || 0) - Number(d.count || 0);
+  return `Only the first ${fmtNum(d.cap)} of ${fmtNum(d.submitted)} were queued — ${fmtNum(dropped)} were not checked.`;
+}
+
 // Several source fields arrive as a JSON ARRAY STRING rather than a value — industry is one on ~97%
 // of jobs ('["Accounting","Management Consulting"]'). Render them the way the app renders every other
 // multi-value field, with the " · " separator it already uses. Anything that is not a JSON array is
@@ -1420,7 +1432,7 @@ $("scRun").onclick = async () => {
         adCountry: signals.includes("ads") ? ($("scAdCountry")?.value || "") : "" }) });
     const d = await res.json();
     if (!res.ok) return msg(d.error || "Couldn't start", true);
-    toast(`Checking ${fmtNum(d.count)} domain${d.count === 1 ? "" : "s"} for ${signals.length} signal type${signals.length === 1 ? "" : "s"}…`);
+    toast(capNote(d) || `Checking ${fmtNum(d.count)} domain${d.count === 1 ? "" : "s"} for ${signals.length} signal type${signals.length === 1 ? "" : "s"}…`, !!d.capped);
     scOpenDetail(d.id);
   } catch (e) { msg("Couldn't start: " + e.message, true); }
   finally { setBtnLoading("scRun", false); }
@@ -2000,7 +2012,7 @@ async function bulkRun() {
       body: JSON.stringify({ name: `Bulk check — ${n} compan${n === 1 ? "y" : "ies"}`, domains, signals }) });
     const d = await res.json();
     if (!res.ok) { toast(d.error || "Couldn't start the check", true); return; }
-    toast(`Checking ${fmtNum(d.count)} compan${d.count === 1 ? "y" : "ies"} across every signal…`);
+    toast(capNote(d) || `Checking ${fmtNum(d.count)} compan${d.count === 1 ? "y" : "ies"} across every signal…`, !!d.capped);
     bulkExit();                 // clears surf so showView's exit is a no-op
     showView("signals");
     sigShowTab("checks");
@@ -4013,6 +4025,9 @@ $("acRun").onclick = async () => {
       throw new Error(r.status === 404 ? "This feature isn't on the running server — restart the app to update it." : `Server error (HTTP ${r.status}).`);
     }
     const d = await r.json(); id = d.id;
+    // The pre-run warning above uses a hardcoded CAP, which is only a hint — the server owns the real
+    // number (ACCOUNT_MAX) and reports it. Say what was ACTUALLY dropped, from the response.
+    if (d.capped) toast(capNote(d), true);
   } catch (e) { acMsg(e.message || "Failed to start", true); $("acRun").disabled = false; return; }
   acMsg("", false); $("acRun").disabled = false;
   $("acName").value = ""; // clear so the next new check starts fresh

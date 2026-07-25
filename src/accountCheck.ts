@@ -29,14 +29,27 @@ const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12
 /** Fetch ALL of one company's jobs: hiring.cafe /org/<domain> PLUS any direct ATS boards
  *  (Greenhouse/Lever/Ashby) the domain publishes (full descriptions, free). Deterministic — no name
  *  matching. The two sources are merged; dedup by URL happens in record(). */
-async function fetchOrgJobs(domain: string, maxPages: number, shouldStop?: () => boolean): Promise<RawJob[]> {
+/** Returns the jobs AND whether the lookup actually succeeded.
+ *
+ *  Every failure used to collapse to `[]` and never rethrow, and no result type carried an error, so
+ *  "we checked and nobody is hiring" and "we could not check" were byte-identical: status done,
+ *  error null, found 0. A hiring.cafe outage or a sustained IP block would report every domain in a
+ *  10,000-row check as not-hiring, with the run finishing green. The sibling module already models
+ *  this properly — SignalCheckDomainResult.errors renders a per-domain warning in the grid. */
+async function fetchOrgJobs(
+  domain: string, maxPages: number, shouldStop?: () => boolean,
+): Promise<{ jobs: RawJob[]; errors: string[] }> {
+  const errors: string[] = [];
   const hc = (async () => {
     for (let attempt = 0; ; attempt++) {
       if (shouldStop?.()) return [] as RawJob[];
       try { return await scrapeHiringCafeOrg(domain, maxPages, { shouldStop }); }
       catch (e) {
-        const blocked = String((e as Error)?.message ?? e).includes("blocked");
+        const msg = String((e as Error)?.message ?? e);
+        const blocked = msg.includes("blocked");
         if (blocked && attempt < MAX_RETRIES) { await hcCooldownWait(); continue; }
+        console.warn(`[account] ${domain} hiring.cafe lookup failed: ${msg}`);
+        errors.push(`hiring.cafe: ${msg.slice(0, 120)}`);
         return [] as RawJob[];
       }
     }
@@ -47,10 +60,15 @@ async function fetchOrgJobs(domain: string, maxPages: number, shouldStop?: () =>
       const boards = await discoverAndCacheAts(domain);
       const lists = await Promise.all(boards.map((b) => atsAdapter({ type: "ats", interval: "", vendor: b.vendor, slug: b.slug, domain, maxPages })));
       return lists.flat();
-    } catch { return [] as RawJob[]; }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      console.warn(`[account] ${domain} ATS lookup failed: ${msg}`);
+      errors.push(`ATS: ${msg.slice(0, 120)}`);
+      return [] as RawJob[];
+    }
   })();
   const [a, b] = await Promise.all([hc, ats]);
-  return [...a, ...b];
+  return { jobs: [...a, ...b], errors };
 }
 
 export interface AccountHit {
@@ -61,7 +79,10 @@ export interface AccountHit {
   description?: string | null;       // full job description (only when scrapeDescriptions is on)
   hc_url?: string | null;            // hiring.cafe detail URL (for description scraping)
 }
-export interface CompanyResult { input: string; matched: number; companyNames: string[]; hits: AccountHit[] }
+export interface CompanyResult { input: string; matched: number; companyNames: string[]; hits: AccountHit[];
+  /** Non-empty when the lookup FAILED rather than found nothing — the UI must not read matched:0 as
+   *  "not hiring" when this is set. Mirrors SignalCheckDomainResult.errors. */
+  errors?: string[] }
 
 /** Build an AccountHit from a matched RawJob. `input` is the user's row (a normalized domain). */
 function toHit(input: string, j: RawJob, reason: string): AccountHit {
@@ -127,7 +148,7 @@ export async function runAccountCheck(
   let descBudget = scrapeDesc ? DESC_MAX : 0; // per-run ceiling on detail-page fetches
 
   // Turn a domain's jobs into its result (matcher applies role/seniority/date/geo/keyword filters).
-  const record = (it: AcItem, jobs: RawJob[]): AccountHit[] => {
+  const record = (it: AcItem, jobs: RawJob[], errors: string[] = []): AccountHit[] => {
     // Persist every checked company's openings into the main jobs DB (Admin). Jobs this run NEWLY
     // inserts get stamped with the check's origin tag, so the Jobs database's "Matched by" filter can
     // isolate (and bulk-clean) exactly what this check brought in. Pre-existing rows keep their
@@ -150,7 +171,7 @@ export async function runAccountCheck(
       if (j.company) names.add(j.company);
       hits.push(toHit(it.name, j, m.matchReason));
     }
-    results.set(it.key, { input: it.name, matched: hits.length, companyNames: [...names], hits });
+    results.set(it.key, { input: it.name, matched: hits.length, companyNames: [...names], hits, ...(errors.length ? { errors } : {}) });
     if (hits.length) { found++; totalHits += hits.length; }
     return hits;
   };
@@ -196,12 +217,15 @@ export async function runAccountCheck(
   const sem = new Semaphore(CONCURRENCY);
   await Promise.all(toFetch.map((it) => sem.run(async () => {
     if (control?.stopped) return;
-    const jobs = await fetchOrgJobs(it.norm, maxPages, () => !!control?.stopped);
-    if (jobs.length > 0) {
+    const { jobs, errors } = await fetchOrgJobs(it.norm, maxPages, () => !!control?.stopped);
+    // Never cache a lookup that errored. Its job list is not "what this company has", it is "what we
+    // managed to get before something broke" — writing that to the 12h cache would serve a short
+    // answer as a complete one on every re-run inside the window.
+    if (jobs.length > 0 && !errors.length) {
       await enrichDescriptions(jobs);   // optional full descriptions on matched jobs
       dbSetAccountCache(it.key, jobs);  // persist (incl. any scraped descriptions) so re-runs are free
     }
-    const hits = record(it, jobs);
+    const hits = record(it, jobs, errors);
     done++;
     onProgress?.({ checked: done, total, found, totalHits, newHits: hits });
   })));
