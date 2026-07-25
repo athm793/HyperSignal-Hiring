@@ -21,6 +21,10 @@ sends you:
   presence, news, GDELT, Meta ads. These record a baseline on the first scan and emit **nothing**,
   so a new watchlist never floods your webhook with history. From the second scan on, only changes
   fire.
+  **One exception:** app presence also emits `app-stale` on the very first scan. Staleness (an app
+  with no update in 18 months) is computed from the app's own current state, not from a diff, so it
+  fires with no baseline — see the "fires regardless of baseline" comment at `appPresence.ts:127`.
+  A brand-new watchlist can therefore receive an `app-stale` signal immediately.
 - **Event producers (3 of 13)** — hiring velocity, WARN notices and Product Hunt. These have no
   baseline (`grep domain_state src/signals/{velocity,warn,launches}.ts` → 0 hits) because each of
   their findings *is* a dated event, kept unique by its own dedup key. They **do** emit on the very
@@ -30,7 +34,10 @@ sends you:
 **One-off Signal Checks** report what they find on that single run and, if the check has a webhook
 URL, deliver it (`src/server.ts` — "One-off checks can POST too"). Note the 10 state-diff producers
 have no prior baseline in a check and therefore contribute **no signals** to it — a check surfaces
-current-state *facts* in the grid, and only the 3 event producers can add signals. A check also runs
+current-state *facts* in the grid. **Five** producers can add signals to a check, not three: the 3
+event producers (velocity, WARN, Product Hunt), plus **news and GDELT**, which emit their current
+matched items as signals when `ctx.snapshot` is set — and `signalCheck.ts` sets it on every check
+(`news.ts:177`, `gdelt.ts:125`, `signalCheck.ts:70`). A check also runs
 `readonly`, so it never advances the shared monitoring baseline and a watchlist on the same domain
 does not miss its next diff.
 
@@ -534,7 +541,7 @@ number into a CRM and nobody catches it. Treat a null currency as "amount known,
 
 **`source` values.** The payload carries a **coarsened** source, not the raw database value:
 `delivery.ts` keeps only the part before the first colon and folds `hcorg` into `hiringcafe`. So the
-complete set a webhook consumer can ever receive is these seven, and **plain equality is correct** —
+complete set a webhook consumer can ever receive is these six, and **plain equality is correct** —
 you will never see a city or an ATS vendor here:
 
 | Value in the payload | Covers |
@@ -545,7 +552,6 @@ you will never see a city or an ATS vendor here:
 | `simplyhired` | SimplyHired |
 | `remoteok` | the free RemoteOK feed |
 | `weworkremotely` | the free WeWorkRemotely feed |
-| `manual` | added by hand |
 
 The finer-grained originals (`hcorg`, `craigslist:<city>`, `ats:<vendor>:<slug>` — vendors
 `greenhouse`, `lever`, `ashby`, `workable`, `recruitee`, `smartrecruiters`, `personio`) exist in

@@ -1,4 +1,7 @@
 // One-shot CLI for verification: `npm run cycle` runs a full ingest cycle once and exits.
+import "./env.ts";   // MUST be first: only src/index.ts imported this, so `npm run cycle` — documented
+                     // twelve lines below the "copy .env.example to .env" instruction — silently
+                     // ignored every override in that file.
 import { loadClients, seedFromYaml } from "./config.ts";
 import { runAllOnce, backfillMatches } from "./ingest.ts";
 

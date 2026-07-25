@@ -13,6 +13,18 @@ export function isRealtime(client: ClientConfig): boolean {
  *  seniority, company firmographics, status, domain) so downstream gets a real hiring signal, not
  *  just a title+url. Enrichment fields are null for non-hiring.cafe (Craigslist/SimplyHired) jobs.
  *  `first_seen_at` is always present (reliable) since `posted_at` can be null for some sources. */
+/** SQLite's datetime('now') yields "2026-07-25 12:34:35" — UTC, but with no `T` and no `Z`. Both
+ *  webhook payloads documented that field as an ISO-8601 instant, and shipped this instead, so a
+ *  consumer doing `new Date(payload.first_seen_at)` parsed it as LOCAL time: measured 5.5 hours off
+ *  in this timezone. The stored value IS UTC, so this is a lossless formatting fix, not a
+ *  reinterpretation — and it makes the payload match the contract the README always advertised. */
+function asIso(v: unknown): string | null {
+  if (v == null || v === "") return null;
+  const s = String(v);
+  if (s.includes("T")) return s;                                  // already an instant
+  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s) ? s.replace(" ", "T") + ".000Z" : s;
+}
+
 function toSignal(r: Record<string, unknown>) {
   let raw: Record<string, unknown> = {};
   try { const p = r.raw ? JSON.parse(String(r.raw)) : null; if (p && typeof p === "object") raw = p as Record<string, unknown>; } catch { /* non-JSON / "null" → keep {} */ }
@@ -33,7 +45,7 @@ function toSignal(r: Record<string, unknown>) {
     // match_reason ("corporate · org") is what flags an org-sourced signal.
     source: (() => { const s = String(r.source ?? "").split(":")[0]; return s === "hcorg" ? "hiringcafe" : s; })(),
     posted_at: r.posted_at ?? null,                 // when the employer posted it (may be null)
-    first_seen_at: r.seen_at ?? null,               // when we first ingested it (always set)
+    first_seen_at: asIso(r.seen_at),                // when we first ingested it (always set), as an ISO instant
     match_reason: r.matchReason,
     // Full scraped JD — present for org/watchlist + account-check matches (the /org/ path captures the
     // detail URL). Keyword searches can't be JD-scraped (virtualized list), so they fall back to the
@@ -164,7 +176,7 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
         // removing a field here requires schema_version: 2.
         signal_type: r.type, signal_category: r.category ?? "other", evidence_rank: r.evidence_rank ?? 0,
         title: r.title, company: r.company ?? null, company_domain: r.domain || null,
-        url: r.url ?? null, detail, observed_at: r.observed_at ?? null, first_seen_at: r.created_at,
+        url: r.url ?? null, detail, observed_at: r.observed_at ?? null, first_seen_at: asIso(r.created_at),
       };
     });
     try {

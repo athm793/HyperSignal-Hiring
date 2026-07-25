@@ -6,7 +6,7 @@
 // cooperative stop. Producers are individually fail-soft — one failing never sinks the run.
 import { Semaphore } from "./sources/browser.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { dbInsertSignal, dbSetDomainFlag } from "./db.ts";
+import { dbInsertSignal, dbSetDomainFlag, dbSignalsForCheckDomain } from "./db.ts";
 import { producerByKey } from "./signals/index.ts";
 import { resolveCompanyName } from "./signals/company.ts";
 import type { SignalProducer } from "./signals/types.ts";
@@ -73,17 +73,26 @@ export async function runSignalCheck(
         if (flag) dbSetDomainFlag(domain, producer.key, flag.hit, flag.summary); // populate the current-state filter flag
 
         for (const s of signals) {
-          if (dbInsertSignal({
+          // Insert is idempotent by design (dedup_key is UNIQUE). Do NOT derive the counts from its
+          // return value — see dbSignalsForCheckDomain: on a resume every re-found signal collides,
+          // returns false, and the domain reports zero.
+          dbInsertSignal({
             dedupKey: `${opts.checkId}:${s.dedupKey}`, // scoped per check: each check re-reports its own findings
             domain, company: s.company ?? null, type: s.type, title: s.title,
             detail: s.detail, url: s.url ?? null, checkId: opts.checkId, observedAt: s.observedAt ?? null,
-          })) { r.signals++; totalHits++; if (!r.types.includes(s.type)) r.types.push(s.type); }
+          });
         }
       } catch (e) {
         (r.errors ??= []).push(`${producer.key}: ${(e as Error).message}`);
       }
       await new Promise((res) => setImmediate(res)); // producers can be sync-heavy (SQL) — let the dashboard breathe
     }
+    // Counts come from the table, not from what this pass happened to insert — so a resumed run
+    // re-reports the domains it already scanned instead of zeroing them.
+    const stored = dbSignalsForCheckDomain(opts.checkId, domain);
+    r.signals = stored.count;
+    r.types = stored.types;
+    totalHits += r.signals;
     if (r.signals > 0) found++;
     results.push(r);
     checked++;

@@ -692,6 +692,19 @@ export function dbAccountProgress(
 /** Every hit for a search, oldest first. Kept unpaginated deliberately: the detail view and the CSV
  *  export both expect the whole set, and capping here would trade a slow response for a silently
  *  short one. Paginating it is a UI change, not a storage change. */
+/** What this check has actually recorded for one domain, read back from the signals table.
+ *
+ *  The runner used to count only rows dbInsertSignal newly INSERTED. dedup_key is UNIQUE and the key
+ *  is `${checkId}:${producerKey}`, so on a resume every re-found signal collided, returned false, and
+ *  was not counted — a resumed check reported 0 for every domain it had already scanned, and then
+ *  wrote those zeros over the correct stored numbers. Counting what is in the table is right for a
+ *  resume AND for a producer that emits the same dedup key twice inside a single run. */
+export function dbSignalsForCheckDomain(checkId: string, domain: string): { count: number; types: string[] } {
+  const rows = db.prepare("SELECT DISTINCT type FROM signals WHERE check_id = ? AND domain = ?").all(checkId, domain) as { type: string }[];
+  const n = db.prepare("SELECT COUNT(*) c FROM signals WHERE check_id = ? AND domain = ?").get(checkId, domain) as { c: number };
+  return { count: n?.c ?? 0, types: rows.map((r) => r.type) };
+}
+
 export function dbAccountSearchHits(id: string): unknown[] {
   const rows = db.prepare(`SELECT hit FROM account_search_hits WHERE search_id = ? ORDER BY rowid`).all(id) as { hit: string }[];
   const out: unknown[] = [];
