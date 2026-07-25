@@ -1940,25 +1940,53 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   const orderBy = (sortCol
     ? `ORDER BY j.starred DESC, ${sortCol} ${dir} NULLS LAST`
     : `ORDER BY j.starred DESC, ${opts.grouped ? "MAX(m.created_at)" : "m.created_at"} DESC`) + ", j.id DESC";
-  const sql = opts.grouped
+  // TWO STEPS, because a 15-row page used to cost the same as the whole table.
+  //
+  // Measured on production (16,275 jobs / 11,185 live matches), best-of-4: LIMIT 1 = 281ms,
+  // LIMIT 15 = 277ms, LIMIT 200 = 279ms — page size was irrelevant, because the single query hauled
+  // j.description (avg 2.6 KB) and eight json_extract(j.raw,…) facet columns (avg raw 3.7 KB) for
+  // EVERY matched row before the LIMIT threw all but 15 away. Isolating the cost: ids-only 40ms,
+  // +description 111-121ms, +the facet columns 159-200ms. And because node:sqlite is synchronous,
+  // the whole server was unresponsive for that window — a concurrent /api/health went from a 2ms
+  // median to 543ms.
+  //
+  // Step 1 pages the identifiers with the SAME FROM / WHERE / GROUP BY / ORDER BY, so filtering,
+  // sorting, grouping and the j.id tiebreak are byte-identical to before — but with nothing heavy in
+  // the SELECT list. Step 2 then reads the wide columns for just those rows.
+  const keyCol = opts.grouped ? "j.id" : "m.rowid";
+  const idSql = `
+    SELECT ${keyCol} AS k
+    FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+    ${clause}
+    ${opts.grouped ? "GROUP BY j.id" : ""}
+    ${orderBy}
+    LIMIT ${limit} OFFSET ${offset}`;
+  const keys = (db.prepare(idSql).all(...params) as Array<{ k: string | number }>).map((r) => r.k);
+  if (!keys.length) return [];
+
+  const ph = keys.map(() => "?").join(",");
+  const rowSql = opts.grouped
     ? `
     SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
            j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-    ${clause}
-    GROUP BY j.id
-    ${orderBy}
-    LIMIT ${limit} OFFSET ${offset}`
+    ${clause} AND j.id IN (${ph})
+    GROUP BY j.id`
     : `
-    SELECT m.client, m.match_reason as matchReason, m.created_at as matchedAt,
+    SELECT m.rowid AS _k, m.client, m.match_reason as matchReason, m.created_at as matchedAt,
            j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
            j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-    ${clause}
-    ${orderBy}
-    LIMIT ${limit} OFFSET ${offset}`;
-  return db.prepare(sql).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
+    ${clause} AND m.rowid IN (${ph})`;
+  const rows = db.prepare(rowSql).all(...params, ...keys) as Array<Record<string, unknown>>;
+
+  // Step 2 has no ORDER BY — re-imposing it would mean duplicating the sort expression and risking
+  // drift from step 1. Restore step 1's exact order here instead, which is also stable for the
+  // ungrouped path where one job can appear under several matches.
+  const byKey = new Map<string | number, Record<string, unknown>>();
+  for (const r of rows) { byKey.set(opts.grouped ? (r.id as string) : (r._k as number), r); if (!opts.grouped) delete r._k; }
+  return keys.map((k) => byKey.get(k)).filter(Boolean) as Array<Record<string, unknown>>;
 }
 
 // ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
