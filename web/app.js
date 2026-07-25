@@ -680,7 +680,11 @@ async function fjson(url) {
     catch (e) { if (attempt >= 1) throw e; await new Promise((r) => setTimeout(r, 800)); }
   }
 }
-const BUSY_MSG = "Still working — a background fetch may be hogging the engine. Retrying in a moment…";
+// One string served every load failure on every surface, and it asserted a specific cause the app
+// has no way to know — a stopped engine, a SQL error and a genuinely busy fetch all read as "a
+// background fetch may be hogging the engine". Say what is observable (the request did not come
+// back, we are retrying) and point at the one place that can tell them why.
+const BUSY_MSG = "Couldn't load this — retrying. If it keeps happening, check System for the engine's status.";
 // One pending auto-retry per loader (keyed), so failures self-heal without stacking timers.
 const retryTimers = {};
 function retrySoon(key, fn, ms = 8000) { clearTimeout(retryTimers[key]); retryTimers[key] = setTimeout(fn, ms); }
@@ -734,7 +738,7 @@ async function loadMatches(opts) {
 const runs = { offset: 0, limit: 15, total: 0, sort: "started_at", dir: "desc" };
 const fmtBytes = (n) => { n = Number(n) || 0; if (n < 1024) return n + " B"; if (n < 1048576) return (n / 1024).toFixed(0) + " KB"; if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB"; return (n / 1073741824).toFixed(2) + " GB"; };
 const fmtDur = (s) => { s = Number(s) || 0; return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s"; };
-async function loadSystem() {
+async function loadSystem(opts) {
   try {
     const h = await (await fetch("/api/health")).json();
     const g = h.gate || {};
@@ -755,11 +759,11 @@ async function loadSystem() {
       }
     $("sysHealth").innerHTML = cards.map(([l, v, s]) => `<div class="sys-card"><div class="sys-l">${esc(l)}</div><div class="sys-v">${esc(String(v))}</div><div class="sys-s">${esc(s)}</div></div>`).join("");
   } catch { $("sysHealth").innerHTML = '<div class="sys-card"><div class="sys-s">Couldn\'t load health — restart the app to update it.</div></div>'; }
-  loadRuns();
+  loadRuns(opts);          // a background System refresh must not blank the run history either
   loadTechLeaderboard();
 }
-async function loadRuns() {
-  showTableSkeleton("runsRows", 8, runs.limit);
+async function loadRuns(opts) {
+  maybeSkeleton(opts, "runsRows", 8, runs.limit);
   const p = new URLSearchParams({ limit: runs.limit, offset: runs.offset, sort: runs.sort, dir: runs.dir });
   const tok = loadToken("runs");
   let d; try { d = await fjson("/api/runs?" + p); } catch { $("runsRows").innerHTML = `<tr><td colspan="8" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("runs", loadRuns); return; }
@@ -1039,7 +1043,7 @@ async function renderGuide() {
       ["CIK", "Central Index Key — the SEC's unique ID number for a filer."],
       ["WARN notice", "A state government filing large employers must submit in advance before layoffs or a plant closure."],
       ["crt.sh", "A public log of SSL certificates — new subdomains show up here first (app., shop., docs.)."],
-      ["Baseline", "The first scan of a company. It records current state but emits no feed events, so you never get flooded with old news."],
+      ["Baseline", "The first scan of a company. The 10 diff-based signals record current state and emit nothing, so you don't get flooded with old news. Hiring velocity, WARN notices, Product Hunt launches and \"app gone stale\" DO fire on the first scan — each is a dated event, not a change, so there is nothing to diff against."],
       ["Webhook", "A URL HyperSignal POSTs new matches/signals to, so they flow into your own tools automatically."],
     ];
     gl.innerHTML = terms.map(([t, d]) => `<div class="g-term"><span class="g-term-k">${esc(t)}</span><span class="g-term-d">${esc(d)}</span></div>`).join("");
@@ -1376,7 +1380,7 @@ async function openDomainCheck(domain) {
     <div class="jd-co">${d.company ? esc(d.company) + " · " : ""}<a href="https://${esc(d.domain)}" target="_blank" rel="noopener">${esc(d.domain)}</a></div></div>
     <div class="sig-explain">Live check across every signal producer. Results are saved and now power the "Company signal" filters.</div>
     <div class="sig-check-list">${rows}</div>`;
-  if (sigTab === "feed" && state.view === "signals") loadSignals(); // surface any newly-found signals
+  if (sigTab === "feed" && state.view === "signals") loadSignals({ background: true }); // surface new signals without blanking the feed
 }
 
 function sigRenderScanBtn() {
@@ -2062,13 +2066,28 @@ async function homeEnrichSignals(items, rowsElId = "homeRows") {
   const domains = [...new Set(items.map(c => String(c.domains || "").split(",").filter(Boolean)[0]).filter(Boolean))];
   if (!domains.length) return;
   let data; try { data = await fjson("/api/domain-flags?domains=" + encodeURIComponent(domains.join(","))); } catch { return; }
-  const flags = data.flags || {};
+  const flags = data.flags || {}, checked = data.checked || {};
   $(rowsElId).querySelectorAll(".home-row").forEach(tr => {
-    const hits = tr.dataset.domain && flags[tr.dataset.domain];
-    if (!hits || !hits.length) return;
-    const cell = tr.querySelector(".home-why"); if (!cell) return;
+    const dom = tr.dataset.domain;
+    const cell = tr.querySelector(".home-why"); if (!cell || !dom) return;
+    const hits = flags[dom];
+    if (!hits || !hits.length) {
+      // "We looked and found nothing" and "we have never looked" are different answers, and the
+      // column showed them as the same blank cell — so a company nobody had scanned looked like a
+      // company with no signals. Say which.
+      const when = checked[dom];
+      const scanned = dom in checked;
+      cell.insertAdjacentHTML("beforeend", scanned
+        ? `<span class="why-chip why-none" data-tip="Every signal we run came back negative${when ? " when we last checked, " + esc(fmtAgo(when)) : ""}. This is a measurement, not a gap.">no signals${when ? " · " + esc(fmtAgo(when)) : ""}</span>`
+        : `<span class="why-chip why-unknown" data-tip="Nobody has run a signal check on this company yet — this is not the same as having no signals. Use Check signals to look.">not checked</span>`);
+      return;
+    }
     cell.querySelector(".why-empty")?.remove();
-    cell.insertAdjacentHTML("beforeend", hits.slice(0, 3).map(h => `<span class="why-chip why-sig" data-tip="${esc(h.producer)}">${esc(h.summary || h.producer)}</span>`).join(""));
+    // Date the chips. A "raised" chip with no date is indistinguishable from one found 18 months ago.
+    cell.insertAdjacentHTML("beforeend", hits.slice(0, 3).map(h => {
+      const ago = h.checkedAt ? fmtAgo(h.checkedAt) : "";
+      return `<span class="why-chip why-sig" data-tip="${esc(h.producer)}${ago ? " · last checked " + esc(ago) : ""}">${esc(h.summary || h.producer)}${ago ? ` <span class="why-when">${esc(ago)}</span>` : ""}</span>`;
+    }).join(""));
   });
 }
 function homePager() {
@@ -2507,13 +2526,13 @@ $("hideOldBtn").onclick = async () => {
   const note = state.client ? `Other ${kindNoun(2)} keep these jobs.` : `This affects every ${kindNoun(1)} in this tab.`;
   if (!await uiConfirm(`Hide ${oldSummary.oldCount.toLocaleString()} job(s) older than ${oldSummary.days} days from ${scopeLabel()}?\n\nThey stay in the database — you can Restore them anytime. ${note}`, { title: "Hide old jobs", confirmLabel: "Hide" })) return;
   if (!await mutate("/api/jobs/hide-old" + scopeParam(), { method: "POST" }, "Could not hide old postings")) return;
-  loadConfig(); loadStats(); loadMatches();
+  loadConfig(); loadStats(); loadMatches({ background: true });   // post-mutation: keep the rows on screen
 };
 $("restoreBtn").onclick = async () => {
   if (!oldSummary.hiddenCount) return;
   if (!await uiConfirm(`Restore ${oldSummary.hiddenCount.toLocaleString()} hidden job(s) to ${scopeLabel()}?`, { title: "Restore hidden jobs", confirmLabel: "Restore" })) return;
   if (!await mutate("/api/jobs/restore" + scopeParam(), { method: "POST" }, "Could not restore postings")) return;
-  loadConfig(); loadStats(); loadMatches();
+  loadConfig(); loadStats(); loadMatches({ background: true });
 };
 $("verifyBtn").onclick = async () => {
   const scope = state.client ? `"${state.client}"` : `ALL ${kindNoun(2)}`;
@@ -2576,7 +2595,12 @@ function resetAndLoad() { if (onCompaniesTab()) { coState.offset = 0; loadCompan
 for (const id of ["state", "since", "status"]) $(id).onchange = resetAndLoad;
 const onCompaniesTab = () => state.postTab === "companies";
 $("pageSize").onchange = () => { if (onCompaniesTab()) { coState.limit = Number($("pageSize").value); coState.offset = 0; loadCompanies(); } else { state.limit = Number($("pageSize").value); resetAndLoad(); } };
-const scrollResultsTop = () => (onCompaniesTab() ? $("coScroll") : $("tblScroll"))?.scrollTo({ top: 0, behavior: "smooth" });
+// A CSS `transition: none` override cannot neutralize a scroll animation requested in JS, so this
+// is the one place that has to read the preference itself. Everything else in the app animates
+// through CSS and is already covered by the @media guard.
+const reduceMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+const scrollResultsTop = () => (onCompaniesTab() ? $("coScroll") : $("tblScroll"))
+  ?.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" });
 $("prev").onclick = () => { if (onCompaniesTab()) { coState.offset = Math.max(0, coState.offset - coState.limit); loadCompanies(); } else { state.offset = Math.max(0, state.offset - state.limit); loadMatches(); } scrollResultsTop(); };
 $("next").onclick = () => { if (onCompaniesTab()) { coState.offset += coState.limit; loadCompanies(); } else { state.offset += state.limit; loadMatches(); } scrollResultsTop(); };
 let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(resetAndLoad, 250); };
@@ -2587,7 +2611,11 @@ const REMOTE_OPTS = [["remote", "Remote"], ["onsite", "On-site"]];
 
 function buildMultiselect(panelId, btnId, opts, sel, label, onChange) {
   const panel = $(panelId), btn = $(btnId);
-  panel.innerHTML = opts.map(([v, l]) => `<label class="ms-opt"><input type="checkbox" value="${v}" ${sel.includes(v) ? "checked" : ""}/> ${l}</label>`).join("")
+  // esc() both: neither the value nor the label is guaranteed to be a literal from this file — the
+  // technology filter feeds it names straight from the dictionary, and the signal filters feed it
+  // taxonomy labels. No current caller supplies attacker-controlled text, which makes this latent
+  // rather than live; it is one `esc` either way.
+  panel.innerHTML = opts.map(([v, l]) => `<label class="ms-opt"><input type="checkbox" value="${esc(v)}" ${sel.includes(v) ? "checked" : ""}/> ${esc(l)}</label>`).join("")
     + `<div class="ms-foot"><button type="button" class="linklike" data-act="all">Select all</button><button type="button" class="linklike" data-act="none">Clear</button></div>`;
   const sync = () => {
     sel.length = 0;
@@ -2905,12 +2933,12 @@ function renderHcFilters(p, opts = {}) {
       ${ms("workplaceTypes")}${ms("commitmentTypes")}${ms("seniorityLevels")}${ms("roleTypes")}${ms("departments")}
       <div class="field"><label class="hc-lab">Posted within</label><select id="${p}_date"><option value="0">Any time</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div>
     </div>
-    <div class="hc-grid">
+    <div class="hc-grid narrow">
       <div class="field"><label class="hc-lab">Min years experience</label><input type="number" id="${p}_yoeMin" min="0" max="20" placeholder="any" /></div>
       <div class="field"><label class="hc-lab">Max years experience</label><input type="number" id="${p}_yoeMax" min="0" max="20" placeholder="any" /></div>
     </div>
     <div class="hc-sec">Compensation</div>
-    <div class="hc-grid">
+    <div class="hc-grid narrow">
       <div class="field"><label class="hc-lab">Min salary</label><input type="number" id="${p}_salMin" min="0" placeholder="any" /></div>
       <div class="field"><label class="hc-lab">Max salary</label><input type="number" id="${p}_salMax" min="0" placeholder="any" /></div>
       <div class="field"><label class="hc-lab">Currency</label><select id="${p}_cur">${HCO.currencies.map((c) => `<option>${c}</option>`).join("")}</select></div>
@@ -2920,6 +2948,8 @@ function renderHcFilters(p, opts = {}) {
     <div class="hc-sec">Company</div>
     <div class="hc-grid">
       ${ms("companySizeRanges")}${ms("organizationTypes")}${ms("fundingStages")}${ms("securityClearances")}
+    </div>
+    <div class="hc-grid narrow">
       <div class="field"><label class="hc-lab">Founded after</label><input type="number" id="${p}_yrMin" min="1800" max="2030" placeholder="any" /></div>
       <div class="field"><label class="hc-lab">Founded before</label><input type="number" id="${p}_yrMax" min="1800" max="2030" placeholder="any" /></div>
     </div>
@@ -3285,14 +3315,18 @@ function connectActivity() {
       // arrived since I last looked" affordance reported 0 with unseen matches sitting there. The
       // kind check matters too: scope "All" is per-tab, so a watchlist fetch must not clear the
       // Client Monitoring badge. (Two lines below already guard on state.view; this one did not.)
-      const viewingMatches = state.view === "clients" || state.view === "accounts";
+      // …and only from the POSTINGS sub-tab. loadMatches ends in markSeen(), which advances the
+      // "last looked at" watermark — but on the Companies sub-tab the postings table is not even
+      // rendered, so the badge was cleared for matches the user never saw. state.postTab is the
+      // missing half of "is the user actually looking at this".
+      const viewingMatches = (state.view === "clients" || state.view === "accounts") && state.postTab !== "companies";
       const sameKind = (a.kind === "watchlist") === (state.kind === "watchlist");
       if (viewingMatches && sameKind && (state.client === "" || a.client === state.client)) loadMatches({ background: true });
       if (a.client === state.client) refreshFetchStatus();
     }
     refreshUnseenBadges(); // a completed fetch may have added unseen matches → update the sidebar NEW badges
     if (a.phase !== "error") maybeNotify(a); // desktop notification when new matches land in the background
-    if (state.view === "system") loadSystem(); // refresh the run history if it's open
+    if (state.view === "system") loadSystem({ background: true }); // refresh the run history if it's open
   });
 }
 // Dock open/close (app.js runs at end of body, so the elements exist)
@@ -3553,7 +3587,10 @@ async function saveClient() {
     showMsg("Saved ✓", false);
     await loadConfig();
     if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
-    toast(editing ? `Updated "${cfg.name}"` : `Created "${cfg.name}" — matching jobs…`);
+    // "matching jobs…" was true only in the narrow sense that it re-matches jobs ALREADY stored.
+    // Creating a monitor triggers no source fetch at all, so on a fresh install the user watched a
+    // reassuring toast, got an empty table blaming filters, and had no idea Fetch was still needed.
+    toast(editing ? `Updated "${cfg.name}"` : `Created "${cfg.name}" — press Fetch to pull postings`);
     setTimeout(closeEditor, 400);
   } catch (e) { showMsg("Save failed: " + e.message, true); }
   finally { setBtnLoading("saveBtn", false); }
@@ -3566,7 +3603,7 @@ async function deleteClient() {
   if (state.client === editingName) { state.client = ""; localStorage.setItem("se_client", ""); }
   closeEditor(); await loadConfig();
   $("tablePanel").classList.toggle("hide-client", state.client !== "");
-  loadStats(); loadMatches();
+  loadStats(); loadMatches({ background: true });
 }
 
 async function testWebhook() {
@@ -3751,7 +3788,7 @@ async function saveWatchlist() {
     wlMsg("Saved ✓", false);
     await loadConfig();
     if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
-    toast(editing ? `Updated "${cfg.name}"` : `Created "${cfg.name}" — matching jobs…`);
+    toast(editing ? `Updated "${cfg.name}"` : `Created "${cfg.name}" — press Fetch to pull postings`);
     setTimeout(closeWatchlist, 400);
   } catch (e) { wlMsg("Save failed: " + e.message, true); }
   finally { setBtnLoading("wlSave", false); }
@@ -3763,7 +3800,7 @@ async function deleteWatchlist() {
   // and the UI then acted as though the watchlist were gone.
   if (!await mutate("/api/clients/" + encodeURIComponent(wlEditing), { method: "DELETE" }, "Could not delete that watchlist")) return;
   if (state.client === wlEditing) { state.client = ""; localStorage.setItem("se_client", ""); }
-  closeWatchlist(); await loadConfig(); loadStats(); loadMatches();
+  closeWatchlist(); await loadConfig(); loadStats(); loadMatches({ background: true });
 }
 $("wlCloseX").onclick = closeWatchlist; $("wlCancel").onclick = closeWatchlist; $("wlBg").onclick = closeWatchlist;
 $("wlSave").onclick = saveWatchlist; $("wlDelete").onclick = deleteWatchlist;
@@ -4117,8 +4154,10 @@ $("acDetailBack").onclick = () => { acCloseStream(); acShow("list"); acLoadList(
 const acStatusChip = (s) => {
   const m = { running: ["running", "#b45309", "#fff7ed", "ac-chip run"], done: ["done", "#0f9d6b", "#e7f6ef", "ac-chip"],
     stopped: ["stopped", "#6b7280", "#f3f4f6", "ac-chip"], error: ["error", "#b91c1c", "#fef2f2", "ac-chip"] };
-  const [t, c, bg, cls] = m[s] || [s, "#6b7280", "#f3f4f6", "ac-chip"];
-  return `<span class="${cls}" style="color:${c};background:${bg}">${t}</span>`;
+  // The fallback arm puts the RAW status straight into the markup — every other arm is a literal
+  // from the map above, but this one is whatever the server sent. esc() it.
+  const [t, c, bg, cls] = m[s] || [s, "#5b616e", "#f3f4f6", "ac-chip"];
+  return `<span class="${cls}" style="color:${c};background:${bg}">${esc(t)}</span>`;
 };
 function acAgo(iso) {
   if (!iso) return "";
@@ -4143,6 +4182,16 @@ function acRowHtml(r) {
     </div>
     <button class="ac-row-del" data-del="${esc(r.id)}" data-tip="Delete" aria-label="Delete">${icon('x')}</button>
   </div>`;
+}
+/** True while the user is interacting with the saved-check list, so a poll can stand down.
+ *  Focus inside it, a live text selection over it, or an open dropdown anywhere. */
+function acListBusy() {
+  const box = $("acSavedList");
+  if (!box) return false;
+  if (box.contains(document.activeElement) || $("acSearch") === document.activeElement) return true;
+  if (document.querySelector(".ms-panel.open, .od.open")) return true;
+  const sel = window.getSelection?.();
+  return !!(sel && !sel.isCollapsed && sel.anchorNode && box.contains(sel.anchorNode));
 }
 async function acLoadList() {
   const q = $("acSearch").value.trim();
@@ -4171,7 +4220,12 @@ $("acSavedList").onclick = async (e) => {
 };
 // Light auto-refresh so running checks tick forward while the list is on screen.
 setInterval(() => {
-  if (state.view === "checking" && $("acScreenList").style.display !== "none") acLoadList();
+  if (state.view !== "checking" || $("acScreenList").style.display === "none") return;
+  // Never rebuild while the user is IN the list. acLoadList replaces the container's innerHTML,
+  // which drops focus, clears a text selection and closes any open dropdown — every 5 seconds,
+  // mid-interaction. Skipping a tick costs nothing: the next one is 5s away.
+  if (acListBusy()) return;
+  acLoadList();
 }, 5000);
 
 // ---- detail view (params + live-building results) ----

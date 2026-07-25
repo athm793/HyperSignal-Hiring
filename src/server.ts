@@ -453,14 +453,23 @@ export function startServer(port: number): void {
   });
   // Batch of current HIT flags for many domains at once — powers the Accounts home "why now" chips
   // (one call for a page of companies instead of one per row). Only positive flags, with their summary.
+  // `flags` carries only the hits, so a domain absent from it is ambiguous: never scanned, or
+  // scanned and clean? The "Why now" column rendered those two identically. `checked` answers it —
+  // a domain appears there once ANY producer has recorded a flag for it, hit or miss — along with
+  // when we last looked, so the UI can date what it shows.
   app.get("/api/domain-flags", (req, res) => {
     const domains = String(req.query.domains ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 100);
-    const flags: Record<string, Array<{ producer: string; summary: string | null }>> = {};
+    const flags: Record<string, Array<{ producer: string; summary: string | null; checkedAt: string | null }>> = {};
+    const checked: Record<string, string | null> = {};
     for (const d of new Set(domains)) {
-      const hits = dbGetDomainFlags(d).filter((f) => f.hit).map((f) => ({ producer: f.producer, summary: f.summary }));
+      const all = dbGetDomainFlags(d);
+      if (!all.length) continue;                       // genuinely never scanned
+      const stamps = all.map((f) => f.checkedAt).filter(Boolean) as string[];
+      checked[d] = stamps.length ? stamps.sort().at(-1)! : null;
+      const hits = all.filter((f) => f.hit).map((f) => ({ producer: f.producer, summary: f.summary, checkedAt: f.checkedAt ?? null }));
       if (hits.length) flags[d] = hits;
     }
-    res.json({ flags });
+    res.json({ flags, checked });
   });
   // On-demand check of ONE domain across all (or the chosen) producers — runs now, returns per-producer
   // facts + flags, and persists flags + new signals (so the job-view filters pick it up immediately).

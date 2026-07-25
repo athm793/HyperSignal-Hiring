@@ -1,5 +1,9 @@
   :root {
-    --bg: #f6f7f9; --card: #ffffff; --ink: #111827; --muted: #6b7280; --faint: #667085;
+    /* --muted was #6b7280, which clears AA on white (4.83) but NOT on the greys this app actually
+       puts it on: 3.98 on the #e7e9ee info-button fill, 4.32 on the #f1f2f5 segmented control.
+       #5b616e is the nearest value that passes on every surface in use (5.11 / 5.55 / 6.21) while
+       staying clearly secondary to --ink. */
+    --bg: #f6f7f9; --card: #ffffff; --ink: #111827; --muted: #5b616e; --faint: #667085;
     /* --faint was #8a94a3: 3.07:1 on white, 2.86:1 on --bg, under the 4.5:1 AA floor on every one
        of the ~50 hint/sub-label nodes that use it. #667085 clears it on both. */
     --muted-on-tint: #5b6472; /* --muted is 4.84:1 on white but only 4.24:1 on the tinted panels */
@@ -533,6 +537,11 @@
   .why-fresh { background: var(--good-soft); color: var(--good); }
   .why-sal { background: var(--bg); color: var(--muted); border-color: var(--line); }
   .why-sig { background: #fff7ed; color: var(--warn); border-color: #fed7aa; }
+  /* "we checked and found nothing" vs "nobody has checked" — different answers, different chips.
+     Both are quiet: neither is a result, they just stop the cell from lying by omission. */
+  .why-none { background: var(--bg); color: var(--muted); border-color: var(--line); }
+  .why-unknown { background: var(--bg); color: var(--faint); border-color: var(--line); font-style: italic; }
+  .why-when { opacity: .7; font-variant-numeric: tabular-nums; }
   .why-empty { color: var(--faint); }
   /* ── Bulk signal check: toggle button · row checkboxes · floating action bar ── */
   .bulk-toggle.pill.on, .cb-side-toggle.bulk-toggle.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
@@ -1065,6 +1074,11 @@
   .hc-sec { font-size: 11px; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin: 18px 0 10px; }
   .hc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .hc-grid .full { grid-column: 1 / -1; }
+  /* A row of short numeric/enum fields must NOT be forced into 1fr. "Min years experience" is a
+     65px input; in a 557px track that is a cell 88% empty, which is the stretch-to-fill dead space
+     the density rules name. Size the tracks to their content and let the row wrap. */
+  .hc-grid.narrow { grid-template-columns: repeat(auto-fit, minmax(0, max-content)); }
+  .hc-grid.narrow input[type=number] { width: 116px; }
   .hc-lab { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; color: var(--ink); }
   .hc-lab .hint { font-weight: 400; color: var(--faint); font-size: 11.5px; }
   .hc-row2 { display: flex; gap: 8px; align-items: center; }

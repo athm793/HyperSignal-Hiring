@@ -26,8 +26,10 @@ sends you:
   fires with no baseline — see the "fires regardless of baseline" comment at `appPresence.ts:127`.
   A brand-new watchlist can therefore receive an `app-stale` signal immediately.
 - **Event producers (3 of 13)** — hiring velocity, WARN notices and Product Hunt. These have no
-  baseline (`grep domain_state src/signals/{velocity,warn,launches}.ts` → 0 hits) because each of
-  their findings *is* a dated event, kept unique by its own dedup key. They **do** emit on the very
+  baseline — they never call `dbGetDomainState`/`dbReplaceDomainState` (the state helpers; grepping
+  for the literal `domain_state` proves nothing, since no producer names the table directly) —
+  because each of their findings *is* a dated event, kept unique by its own dedup key. They **do**
+  emit on the very
   first scan: WARN reports any notice from the last **200 days** (`RECENT_DAYS`, warn.ts:18). So the
   first delivery for a new domain can legitimately include a layoff notice from months ago.
 
@@ -290,7 +292,7 @@ qualify, so tightening a filter (removing a keyword, adding an exclude word) act
 matches instead of leaving them on the dashboard. Deleting a search removes it and its matches; a
 **self-healing purge on every reload** drops any matches whose search no longer exists, so a deleted
 search never lingers in the dashboard.
-`${ENV_VAR}` is interpolated in config strings (webhook secrets, scrape unblocker URL).
+`${ENV_VAR}` is interpolated in config strings (e.g. webhook secrets).
 
 ### Webhook delivery
 
@@ -307,6 +309,7 @@ fire; historical/backfilled jobs never do.
 
 ```
 X-HyperSignal-Event: matches.new
+X-HyperSignal-Schema: 2
 X-HyperSignal-Client: <search name>
 X-HyperSignal-Delivery: <uuid, shared across a delivery's batches>
 X-HyperSignal-Batch: 2/5
@@ -432,7 +435,7 @@ delete exactly those rows. Then:
   apply URL, and the scraped **description** (`PATCH /api/admin/jobs/:id`).
 - **Delete** one record (cascades its matches) or **bulk delete** by selection or the current filter.
 - **Bulk** set open/closed by selection or filter; **Export CSV** of the whole filtered set
-  (`GET /api/admin/jobs/export`, 14 columns incl. the full JD).
+  (`GET /api/admin/jobs/export`, 15 columns incl. the full JD).
 
 The bulk endpoints are **fail-closed**: a filter with an unknown key or a malformed advanced-filter
 tree is rejected with 400 (never silently widened), and a filter that matches *everything* requires an
@@ -580,7 +583,7 @@ producers emit, delivered per client/watchlist and batched the same way as `matc
       "company": "Globex", "company_domain": "globex.com",
       "url": "https://www.sec.gov/Archives/edgar/data/…",
       "detail": { "form": "D", "date": "2026-07-15", "accession": "0001234567-26-000123", "cik": "0001234567" },
-      "observed_at": "2026-07-15T00:00:00.000Z",
+      "observed_at": "2026-07-15",
       "first_seen_at": "2026-07-16T04:12:08.551Z"
     }
   ]
@@ -612,8 +615,22 @@ producers emit, delivered per client/watchlist and batched the same way as `matc
 - **`evidence_rank`** says how hard the evidence is: official filing `100` > our own direct
   observation `70` > curated feed `40` > press `20` > unknown `10`. Use it to decide whether to act
   or wait for confirmation.
+- **How the signal was attached to the company** is a separate question from how strong it is, and
+  the taxonomy answers it per type (`attribution`, served at `GET /api/signals/taxonomy`).
+  `direct` (14 types) means we observed the company's OWN domain — DNS, their site, their job
+  boards, their app or ad listings — so there is nothing to mis-attribute. `name` (13 types) means
+  we searched a third-party corpus for the company's NAME: news, GDELT, SEC EDGAR, UK Companies
+  House, state WARN lists, Product Hunt. The matchers are deliberately conservative (whole-word for
+  free text, prefix-anchored for registry names), but a name match can still be wrong, and the
+  dashboard labels those rows "name match" for that reason. Treat a `name` signal as a lead to
+  confirm, not a fact.
 - `detail` is producer-specific JSON (or `null`); `url`, `company`, `company_domain` and
-  `observed_at` can be null. `first_seen_at` is always present.
+  `observed_at` can be null. `first_seen_at` is always present, and always a full ISO instant.
+- **`observed_at` is passed through EXACTLY as the source supplied it — parse it defensively.** It
+  is the event's own date, not a timestamp we generate, so its shape follows the source: SEC EDGAR
+  and state WARN lists give a bare `YYYY-MM-DD` (no time, no zone), while news and GDELT items
+  carry a full instant. A consumer that assumes ISO-8601-with-zone will mis-parse the filing dates,
+  which are exactly the ones worth acting on. Sort and compare on the DATE.
 - **Additive-only under v1:** new fields may appear without a version bump. Renaming or removing one
   requires `schema_version: 2`. The feed's on-screen grouping of duplicate reports is a *display*
   feature only — webhooks always deliver every signal individually.
@@ -632,8 +649,9 @@ The **⚙ Settings** drawer (and `GET/PUT /api/settings`) holds app-wide options
 - **Consider a job old after** N days — with a live count of how many jobs that affects.
 - **Max jobs per webhook POST** — the batch size above.
 
-The dashboard also opens with a dismissible **How it works** guide, and key controls carry
-inline tooltips — so it's clear what every action does before you take it.
+A **How it works** panel is available from the sidebar (it starts collapsed — nothing shows it on
+load), and key controls carry inline tooltips — so it's clear what every action does before you
+take it.
 
 ## Known limits (v1)
 

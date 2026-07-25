@@ -10,7 +10,6 @@ clients/*
 !clients/_example.yaml
 
 *.log
-start-test.mjs
 data/theirstack-technologies.csv
 .buggie/
 run.log

@@ -11,7 +11,7 @@
 <!-- Startup loading screen — covers the page until the backend reports ready (/api/ready) -->
 <div class="app-overlay" id="bootScreen">
   <div class="ov-card">
-    <div class="ov-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
+    <div class="ov-logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
     <div class="ov-spin"></div>
     <h2>Starting HyperSignal…</h2>
     <p id="bootMsg">Loading your monitors, matches, and any paused tasks</p>
@@ -21,7 +21,7 @@
 <div class="app-overlay hidden" id="shutScreen" style="display:none">
   <div class="ov-card">
     <div class="ov-spin" id="shutSpin"></div>
-    <div class="ov-check" id="shutCheck" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+    <div class="ov-check" id="shutCheck" style="display:none"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
     <h2 id="shutTitle">Shutting down…</h2>
     <p id="shutMsg">Saving task progress and closing background processes</p>
   </div>
@@ -29,63 +29,63 @@
 <nav class="sidebar" id="sidebar">
   <div class="side-top">
     <div class="side-brand">
-      <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
+      <div class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
       <div class="sb-name"><h1>HyperSignal</h1><p>Hiring signal radar</p></div>
     </div>
     <button class="side-collapse" id="sideCollapse" data-tip="Collapse sidebar" aria-label="Toggle sidebar">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg>
     </button>
   </div>
   <div class="side-nav">
     <button class="side-item active" data-view="home" data-tip="Home — accounts to work">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg></span>
       <span class="si-label">Home</span>
     </button>
     <button class="side-item" data-view="signals" data-tip="Signals">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
       <span class="si-label">Signals</span>
     </button>
     <div class="side-group-label">Set up &amp; data</div>
     <button class="side-item" data-view="clients" data-tip="Client Monitoring">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
       <span class="si-label">Client Monitoring</span>
     </button>
     <button class="side-item" data-view="accounts" data-tip="Account Monitoring">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg></span>
       <span class="si-label">Account Monitoring</span>
     </button>
     <button class="side-item" data-view="checking" data-tip="Account Checking">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span>
       <span class="si-label">Account Checking</span>
     </button>
     <button class="side-item" data-view="admin" data-tip="Jobs database">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
       <span class="si-label">Jobs database</span>
     </button>
     <button class="side-item" data-view="technologies" data-tip="Technologies">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span>
       <span class="si-label">Technologies</span>
     </button>
     <button class="side-item" data-view="system" data-tip="System">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg></span>
       <span class="si-label">System</span>
     </button>
     <button class="side-item side-item-guide" data-view="guide" data-tip="Guide">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
       <span class="si-label">Guide</span>
     </button>
   </div>
   <div class="side-foot">
     <button class="side-mini" id="settingsBtn" data-tip="Settings">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></span>
       <span class="si-label">Settings</span>
     </button>
     <button class="side-mini" id="helpBtn" data-tip="How it works">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.7v.3"/><path d="M12 17h.01"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.7v.3"/><path d="M12 17h.01"/></svg></span>
       <span class="si-label">How it works</span>
     </button>
     <button class="side-mini quit" id="quitBtn" data-tip="Save progress &amp; shut down">
-      <span class="si-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg></span>
+      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg></span>
       <span class="si-label">Shut down</span>
     </button>
   </div>
@@ -93,13 +93,17 @@
 
 <main class="main" id="mainContent" tabindex="-1">
 <section class="view" id="viewHome" hidden>
-  <div class="view-head"><h2>Home</h2><p class="view-sub">Every company you're tracking, ranked by who's worth reaching out to right now.</p></div>
+  <!-- The old subtitle promised a ranking by "who's worth reaching out to", which the score does
+ not do: it is arithmetic over job POSTINGS only (open roles, roles posted in the last 14 days,
+ repeat listings) and ignores every sales signal — funding, layoffs, tool changes, all of it.
+ Say what it ranks by, and point at the column that carries the signals. -->
+  <div class="view-head"><h2>Home</h2><p class="view-sub">Every company you're tracking, ranked by hiring activity. Check <b>Why now</b> for the sales signals — those are not in the score.</p></div>
   <div class="wrap">
     <div class="home-bar">
       <input type="search" id="homeSearch" placeholder="Search companies…" aria-label="Search companies" />
       <div class="home-actions">
         <button class="pill bulk-toggle" data-bulk-toggle="home" type="button" data-tip="Pick several companies and check all their sales signals in one run">
-          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           Bulk check signals
         </button>
         <button class="linklike" id="homeResolve" data-tip="Auto-find websites for EVERY company missing one — across all pages, not just this one. Guessed from the name and verified against the site; found domains are marked 'auto'.">Resolve domains</button>
@@ -118,7 +122,7 @@
         <thead><tr id="homeHead">
           <th scope="col" data-sort="company">Company</th>
           <th scope="col">Why now</th>
-          <th scope="col" data-sort="score" style="width:84px">Hot score</th>
+          <th scope="col" data-sort="score" style="width:96px" data-tip="Hiring activity only: open roles x3, plus roles posted in the last 14 days x2, plus repeat listings x2. It does NOT include funding, layoffs, tool changes or any other sales signal — those are in the Why now column.">Hiring score</th>
           <th scope="col" data-sort="openRoles" style="width:92px">Open roles</th>
           <th scope="col" style="width:150px">Monitors</th>
           <th scope="col" data-sort="lastSeen" style="width:92px">Last seen</th>
@@ -140,11 +144,11 @@
        all on a single wrapping line. Replaces the old horizontal tab strip (which grew unbounded with clients). -->
   <div class="ctrlbar">
     <label class="client-sel" data-tip="Choose which search or watchlist to view">
-      <span class="cs-ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
+      <span class="cs-ic"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
       <select id="clientSelect" aria-label="Search or watchlist"></select>
     </label>
     <div class="ms" id="msRemote">
-      <button class="pill ms-btn" id="msRemoteBtn">Remote: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+      <button class="pill ms-btn" id="msRemoteBtn">Remote: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel" id="msRemotePanel"></div>
     </div>
     <select id="status" data-tip="Filter by whether the posting is still open">
@@ -162,20 +166,20 @@
       <option value="30">Posted: 30 days</option>
     </select>
     <div class="ms" id="msSeniority">
-      <button class="pill ms-btn" id="msSeniorityBtn">Seniority: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+      <button class="pill ms-btn" id="msSeniorityBtn">Seniority: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel" id="msSeniorityPanel"></div>
     </div>
     <div class="ms" id="msTech">
-      <button class="pill ms-btn" id="msTechBtn">Technology: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+      <button class="pill ms-btn" id="msTechBtn">Technology: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel ms-panel-tech" id="msTechPanel"></div>
     </div>
     <div class="ms" id="msSignal" data-tip="Filter to companies currently showing a sales signal (from monitoring or a signal check)">
-      <button class="pill ms-btn" id="msSignalBtn">Company signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+      <button class="pill ms-btn" id="msSignalBtn">Company signal: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <div class="ms-panel" id="msSignalPanel"></div>
     </div>
     <input type="search" id="q" aria-label="Search matched jobs by role or company" placeholder="Search role or company…" />
     <label class="check ftschk" data-tip="Fuzzy: matches word stems (manage→managing) and prefixes (salesf* → Salesforce); word-level so 'java' doesn't hit 'javascript'"><input type="checkbox" id="qFuzzy" /> Fuzzy</label>
-    <button class="pill" id="starFilter" data-tip="Show starred jobs only" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 18.9 6.1 21.5l1.2-6.5L2.5 9.4l6.6-.9z"/></svg> Starred</button>
+    <button class="pill" id="starFilter" data-tip="Show starred jobs only" aria-pressed="false"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 18.9 6.1 21.5l1.2-6.5L2.5 9.4l6.6-.9z"/></svg> Starred</button>
     <button class="pill adv-btn" id="advBtn" data-scope="matches" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="advBadge" hidden>0</span></button>
     <div class="cb-actions">
       <span class="nextfetch" id="nextFetch" style="display:none"></span>
@@ -187,7 +191,7 @@
   <div class="setup" id="setup"></div>
 
   <div class="help-banner hidden" id="helpBanner">
-    <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg></div>
+    <div class="ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg></div>
     <div>
       <h3>How HyperSignal works</h3>
       <p>Each tab above is a saved monitor — it finds matching roles and lists them below. Nothing leaves your machine unless you add a webhook.</p>
@@ -233,7 +237,7 @@
           <button class="linklike danger" id="hideOldBtn" style="display:none">Hide old…</button>
           <span class="meta" id="resultMeta"></span>
           <button class="pill cb-side-toggle" id="coSideToggle" type="button" aria-pressed="false" data-tip="Show or hide the Top hiring companies side panel">
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+            <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
             <span id="coSideToggleLbl">Companies panel</span>
           </button>
         </div>
@@ -250,7 +254,7 @@
       <div class="tbl-scroll" id="coScroll" role="tabpanel" aria-labelledby="postTabCompanies" style="display:none">
         <table>
           <thead><tr id="coHead">
-            <th scope="col" data-sort="company">Company</th><th scope="col">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score">Hot score</th><th scope="col">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
+            <th scope="col" data-sort="company">Company</th><th scope="col">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score" data-tip="Hiring activity only: open roles x3, plus roles posted in the last 14 days x2, plus repeat listings x2. Sales signals are not in it.">Hiring score</th><th scope="col">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
           </tr></thead>
           <tbody id="coRows"><tr><td colspan="7" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -351,13 +355,13 @@
 
     <!-- SCREEN: new check -->
     <div id="acScreenNew" style="display:none">
-      <button type="button" class="ac-back" id="acNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
+      <button type="button" class="ac-back" id="acNewBack"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
 
       <input type="text" id="acName" class="inline-title" placeholder="Name this check…" aria-label="Check name" />
 
       <div class="sec" id="acSecList">Company domains <button type="button" class="tip" aria-label="More information" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/careers) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</button></div>
       <div class="field">
-        <div class="ac-drop" id="acDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">one bare domain per row — e.g. stripe.com</span></div></div>
+        <div class="ac-drop" id="acDrop"><svg aria-hidden="true" class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">one bare domain per row — e.g. stripe.com</span></div></div>
         <input type="file" id="acFile" aria-label="Upload a CSV of company domains" accept=".csv,text/csv,text/plain" style="display:none" />
         <div id="acMapWrap" style="display:none; margin-top:10px">
           <div class="grid2">
@@ -395,12 +399,12 @@
 
     <!-- SCREEN: detail (params + live-building results) -->
     <div id="acScreenDetail" style="display:none">
-      <button type="button" class="ac-back" id="acDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
+      <button type="button" class="ac-back" id="acDetailBack"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
       <div class="ac-detail-head">
         <div><h3 id="acDName"></h3><span id="acDStatus"></span></div>
         <div class="ac-detail-actions">
-          <button class="btn danger" id="acStop" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
-          <button class="btn" id="acDownload" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
+          <button class="btn danger" id="acStop" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
+          <button class="btn" id="acDownload" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
           <button class="btn danger" id="acDelete" type="button">Delete</button>
         </div>
       </div>
@@ -440,16 +444,16 @@
 
     <div class="g-sec-title">The surfaces</div>
     <div class="g-cards">
-      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span><b>Client Monitoring</b></div><p>Keyword-first. You describe roles (e.g. "customer support") and HyperSignal finds <i>everyone</i> hiring for them, anywhere. Use it to discover new companies you didn't know about.</p></div>
-      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg></span><b>Account Monitoring</b></div><p>Domain-first. You give a list of companies you already care about and HyperSignal watches <i>them</i> continuously — their hiring plus any signals you enable. Use it for named target accounts.</p></div>
-      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span><b>Account Checking</b></div><p>A one-off snapshot. Upload a CSV of domains, pick the signals to run, and get an instant "who's hiring / what's their current state" grid. Nothing repeats — it runs once and is saved for reference.</p></div>
-      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="m8 22 4-11 4 11"/></svg></span><b>Signals</b></div><p>The sales-signal feed beyond hiring. <b>Feed</b> shows changes over time (a company just raised, switched tools, launched). <b>Checks</b> runs a chosen set of signals on an uploaded list on demand.</p></div>
-      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span><b>Jobs database</b></div><p>Every raw job record HyperSignal has stored, across all monitors and checks. Search, filter, edit, or bulk-delete directly — the source data behind everything else.</p></div>
-      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span><b>Technologies</b></div><p>Which tools each company's job posts mention (or their website runs). Browse the leaderboard, then drill into the companies using any given technology.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span><b>Client Monitoring</b></div><p>Keyword-first. You describe roles (e.g. "customer support") and HyperSignal finds <i>everyone</i> hiring for them, anywhere. Use it to discover new companies you didn't know about.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg></span><b>Account Monitoring</b></div><p>Domain-first. You give a list of companies you already care about and HyperSignal watches <i>them</i> continuously — their hiring plus any signals you enable. Use it for named target accounts.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span><b>Account Checking</b></div><p>A one-off snapshot. Upload a CSV of domains, pick the signals to run, and get an instant "who's hiring / what's their current state" grid. Nothing repeats — it runs once and is saved for reference.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="m8 22 4-11 4 11"/></svg></span><b>Signals</b></div><p>The sales-signal feed beyond hiring. <b>Feed</b> shows changes over time (a company just raised, switched tools, launched). <b>Checks</b> runs a chosen set of signals on an uploaded list on demand.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span><b>Jobs database</b></div><p>Every raw job record HyperSignal has stored, across all monitors and checks. Search, filter, edit, or bulk-delete directly — the source data behind everything else.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span><b>Technologies</b></div><p>Which tools each company's job posts mention (or their website runs). Browse the leaderboard, then drill into the companies using any given technology.</p></div>
     </div>
 
     <div class="g-sec-title">Signals explained</div>
-    <div class="g-note">A <b>signal</b> is a sign a company is in motion. Two ways they show up: as a <b>current-state flag</b> ("do they run ads right now?" — used to filter jobs & companies) and as a <b>feed event</b> ("they <i>just started</i> running ads" — a dated change vs the last scan). A company's first scan sets the baseline and emits no events, so you never get a flood of old news. Every signal below is 100% free and public.</div>
+    <div class="g-note">A <b>signal</b> is a sign a company is in motion. Two ways they show up: as a <b>current-state flag</b> ("do they run ads right now?" — used to filter jobs & companies) and as a <b>feed event</b> ("they <i>just started</i> running ads" — a dated change vs the last scan). On a company's first scan, the 10 diff-based signals record a baseline and emit nothing, so you don't get a flood of old news. Four do fire immediately, by design, because each of their findings is a dated event rather than a change: hiring velocity, WARN layoff notices (which reach back 200 days), Product Hunt launches, and "app gone stale" — that last one is measured from the app's own current state, not from a diff. Every signal below is 100% free and public.</div>
     <div class="g-search"><input type="search" id="guideSigSearch" placeholder="Filter signals — e.g. funding, ats, layoffs…" aria-label="Filter signals" /></div>
     <div id="guideSignals" class="g-signals"></div>
 
@@ -483,15 +487,15 @@
       <select id="admMonitor" data-tip="Show only jobs produced by a specific search or watchlist — to isolate a bad run"><option value="">Matched by: any monitor</option></select>
       <select id="admHasDesc" data-tip="Filter by whether the job has a description"><option value="">Description: any</option><option value="yes">Has description</option><option value="no">No description</option></select>
       <div class="ms" id="msAdmSeniority">
-        <button class="pill ms-btn" id="msAdmSeniorityBtn">Seniority: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+        <button class="pill ms-btn" id="msAdmSeniorityBtn">Seniority: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
         <div class="ms-panel" id="msAdmSeniorityPanel"></div>
       </div>
       <div class="ms" id="msAdmTech">
-        <button class="pill ms-btn" id="msAdmTechBtn">Technology: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+        <button class="pill ms-btn" id="msAdmTechBtn">Technology: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
         <div class="ms-panel ms-panel-tech" id="msAdmTechPanel"></div>
       </div>
       <div class="ms" id="msAdmSignal" data-tip="Filter to companies currently showing a sales signal">
-        <button class="pill ms-btn" id="msAdmSignalBtn">Company signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+        <button class="pill ms-btn" id="msAdmSignalBtn">Company signal: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
         <div class="ms-panel" id="msAdmSignalPanel"></div>
       </div>
       <button class="pill adv-btn" id="admAdvBtn" data-scope="admin" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="admAdvBadge" hidden>0</span></button>
@@ -572,18 +576,18 @@
     <!-- Single control line: view picker (Feed/Checks) + monitor + filters + search, like every other page -->
     <div class="ctrlbar">
       <label class="client-sel" data-tip="Feed or Checks">
-        <span class="cs-ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
+        <span class="cs-ic"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></span>
         <select id="sigTabSel" aria-label="Signals view"><option value="feed">Feed</option><option value="sigco">Companies</option><option value="checks">Checks</option></select>
       </label>
       <!-- feed-only filters (hidden on the Checks view) -->
       <span id="sigFeedControls" style="display:contents">
         <select id="sigClient" class="sig-monitor" aria-label="Monitor" data-tip="Scope to one monitor"></select>
         <div class="ms" id="msSigCat">
-          <button class="pill ms-btn" id="msSigCatBtn" data-tip="What the signal MEANS — e.g. Funding covers a US SEC filing, a UK Companies House filing and press reports, all in one place.">Category: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+          <button class="pill ms-btn" id="msSigCatBtn" data-tip="What the signal MEANS — e.g. Funding covers a US SEC filing, a UK Companies House filing and press reports, all in one place.">Category: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
           <div class="ms-panel" id="msSigCatPanel"></div>
         </div>
         <div class="ms" id="msSigType">
-          <button class="pill ms-btn" id="msSigTypeBtn" data-tip="The exact signal, i.e. which source found it. Narrower than Category.">Signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+          <button class="pill ms-btn" id="msSigTypeBtn" data-tip="The exact signal, i.e. which source found it. Narrower than Category.">Signal: any <span class="caret"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
           <div class="ms-panel" id="msSigTypePanel"></div>
         </div>
         <select id="sigWhen" class="sig-monitor" aria-label="When" data-tip="Filter by when the signal happened (the event date, e.g. the funding filing date)">
@@ -650,12 +654,12 @@
 
       <!-- SCREEN: new check -->
       <div id="scScreenNew" style="display:none">
-        <button type="button" class="ac-back" id="scNewBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
+        <button type="button" class="ac-back" id="scNewBack"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
         <input type="text" id="scName" class="inline-title" placeholder="Name this signal check…" aria-label="Check name" />
 
         <div class="sec">Company domains <button type="button" class="tip" aria-label="More information" data-tip="One bare domain per row (e.g. stripe.com). Scheme, www and paths are auto-cleaned; duplicates collapse.">i</button></div>
         <div class="field">
-          <div class="ac-drop" id="scDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
+          <div class="ac-drop" id="scDrop"><svg aria-hidden="true" class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
           <input type="file" id="scFile" aria-label="Upload a CSV of company domains" accept=".csv,text/csv,text/plain" style="display:none" />
           <textarea id="scDomains" rows="5" aria-label="Company domains, one per line" placeholder="stripe.com&#10;notion.so&#10;acme.io" style="margin-top:8px"></textarea>
           <div class="hint" id="scCount" style="margin-top:6px">No domains yet</div>
@@ -678,12 +682,12 @@
 
       <!-- SCREEN: detail (params + live-building results grid) -->
       <div id="scScreenDetail" style="display:none">
-        <button type="button" class="ac-back" id="scDetailBack"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
+        <button type="button" class="ac-back" id="scDetailBack"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> Back to saved checks</button>
         <div class="ac-detail-head">
           <div><h3 id="scDName"></h3><span id="scDStatus"></span></div>
           <div class="ac-detail-actions">
-            <button class="btn danger" id="scStop" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
-            <button class="btn" id="scDownload" type="button" style="display:none"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
+            <button class="btn danger" id="scStop" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
+            <button class="btn" id="scDownload" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
             <button class="btn danger" id="scDelete" type="button">Delete</button>
           </div>
         </div>
@@ -725,7 +729,7 @@
         <input type="search" id="sigcoSearch" placeholder="Search companies…" aria-label="Search companies" />
         <div class="home-actions">
           <button class="pill bulk-toggle" data-bulk-toggle="sigco" type="button" data-tip="Pick several companies and check all their sales signals in one run">
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
             Bulk check signals
           </button>
         </div>
@@ -735,7 +739,7 @@
           <thead><tr id="sigcoHead">
             <th scope="col" data-sort="company">Company</th>
             <th scope="col">Why now</th>
-            <th scope="col" data-sort="score" style="width:84px">Hot score</th>
+            <th scope="col" data-sort="score" style="width:96px" data-tip="Hiring activity only: open roles x3, plus roles posted in the last 14 days x2, plus repeat listings x2. Sales signals are not in it.">Hiring score</th>
             <th scope="col" data-sort="openRoles" style="width:92px">Open roles</th>
             <th scope="col" data-sort="lastSeen" style="width:92px">Last seen</th>
           </tr></thead>
@@ -764,7 +768,7 @@
         <div class="ph-actions">
           <span class="meta" id="techViewCount">—</span>
           <button class="pill cb-side-toggle" id="techLbToggle" type="button" aria-pressed="false" data-tip="Show or hide the Top-in-your-postings side panel">
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg>
+            <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l3-4 3 2 4-6"/></svg>
             <span id="techLbToggleLbl">Top technologies</span>
           </button>
         </div>
@@ -807,7 +811,7 @@
   <button class="fd-btn" id="fdBtn" type="button" data-tip="Fetches in progress">
     <span class="fd-spin"></span>
     <span class="fd-label" id="fdLabel">0 fetches running</span>
-    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+    <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
   </button>
   <div class="fd-panel" id="fdPanel" hidden>
     <div class="fd-head">Active fetches</div>
@@ -957,7 +961,7 @@
 
     <div class="sec">Domains to watch <button type="button" class="tip" aria-label="More information" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/jobs) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</button></div>
     <div class="field">
-      <div class="ac-drop" id="wlDrop"><svg class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
+      <div class="ac-drop" id="wlDrop"><svg aria-hidden="true" class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
       <input type="file" id="wlFile" aria-label="Upload a CSV of domains to watch" accept=".csv,text/csv,text/plain" style="display:none" />
       <textarea id="wlDomains" rows="5" aria-label="Domains to watch, one per line" placeholder="stripe.com&#10;notion.so&#10;fpc-global.com" style="margin-top:8px"></textarea>
       <div class="hint" id="wlCount" style="margin-top:6px">No domains yet</div>
