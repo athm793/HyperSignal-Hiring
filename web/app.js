@@ -565,66 +565,9 @@ function loadTechnologiesView() {
 }
 
 // ---- Signals view: the non-hiring sales-signal feed (velocity, tech changes, …) ----
-const SIGNAL_TYPES = [
-  ["velocity-spike", "Hiring accelerating"],
-  ["velocity-location", "New hiring location"],
-  ["velocity-repost", "Chronic repost"],
-  ["dns-mx-changed", "Email provider switched"],
-  ["dns-tool-added", "Sending tool added"],
-  ["dns-tool-removed", "Sending tool removed"],
-  ["ats-switched", "ATS switched"],
-  ["tech-added", "Tech added to site"],
-  ["tech-removed", "Tech removed from site"],
-  ["subdomain-new", "New subdomain"],
-  ["funding-form-d", "Raised (Form D)"],
-  ["filing-8k", "8-K filed"],
-  ["filing-s1", "IPO prep (S-1)"],
-  ["ch-share-allotment", "Raised (UK filing)"],
-  ["gdelt-funding", "Funding (global news)"],
-  ["app-published", "App published"],
-  ["app-stale", "App gone stale"],
-  ["news-leadership", "Leadership change"],
-  ["news-funding", "Funding (news)"],
-  ["news-layoffs", "Layoffs (news)"],
-  ["news-expansion", "Expansion"],
-  ["news-partnership", "Partnership"],
-  ["news-launch", "Product launch (news)"],
-  ["warn-layoff", "WARN layoff notice"],
-  ["ph-launch", "Product Hunt launch"],
-  ["ads-started", "Started Meta ads"],
-  ["ads-stopped", "Stopped Meta ads"],
-];
-// Plain-English explanation per signal type — shown in the detail drawer + as the feed pill's tooltip,
-// so nobody has to know what "Form D" or "8-K" means.
-const SIGNAL_EXPLAIN = {
-  "velocity-spike": "They posted far more roles in the last 30 days than the month before — a hiring surge (often growth or new funding). Only fires once we've tracked them 60+ days, against a real non-zero prior month.",
-  "velocity-location": "A job location we hadn't seen for this company appeared recently — a possible new office or market.",
-  "velocity-repost": "The same role has been posted several times — they're likely struggling to fill it (a staffing/recruiting opening).",
-  "dns-mx-changed": "Their email provider (from DNS MX records) changed — an IT/email migration.",
-  "dns-tool-added": "A new sending tool is now authorized to send email as them (from their SPF record) — e.g. they just started using Klaviyo or Outreach.",
-  "dns-tool-removed": "A sending tool they used to authorize is gone from their SPF record — possible churn away from that vendor.",
-  "ats-switched": "Their applicant-tracking system changed (e.g. Lever → Ashby) — they're re-tooling how they hire.",
-  "tech-added": "A technology now appears on their website that wasn't there last scan — a new tool rollout.",
-  "tech-removed": "A technology we detected before is gone from their site — a possible switch or churn.",
-  "subdomain-new": "A new subdomain appeared in public certificate logs (e.g. app./shop./docs.) — a new product or surface.",
-  "funding-form-d": "Form D is the SEC filing companies submit when they raise private capital (a funding round) — even when there's no press release.",
-  "filing-8k": "An 8-K is the SEC filing for a major corporate event (acquisition, executive change, big news) — worth a look.",
-  "filing-s1": "An S-1 is the SEC registration a company files to go public (IPO prep).",
-  "ch-share-allotment": "An SH01 filing at UK Companies House — the statement a UK company files after issuing new shares, which usually means they just raised money. The UK equivalent of a Form D.",
-  "gdelt-funding": "A funding-related headline from GDELT's worldwide news index — catches regional and non-English press that the Google News editions miss.",
-  "app-published": "They now ship a mobile app we didn't see before — a new channel/investment.",
-  "app-stale": "Their mobile app hasn't been updated in a long time — a possibly deprioritized product.",
-  "news-leadership": "A news headline suggests a leadership change (new exec, departure) — a new decision-maker.",
-  "news-funding": "A news headline suggests they raised money.",
-  "news-layoffs": "A news headline suggests layoffs or restructuring.",
-  "news-expansion": "A news headline suggests expansion (new office, market, facility).",
-  "news-partnership": "A news headline suggests a new partnership or integration.",
-  "news-launch": "A news headline suggests a product launch.",
-  "warn-layoff": "A state government WARN filing — the advance layoff notice large employers must file before cutting jobs.",
-  "ph-launch": "They launched a product on Product Hunt — growth/launch mode.",
-  "ads-started": "They now have active ads in Meta's public Ad Library — a fresh marketing push.",
-  "ads-stopped": "They no longer have active Meta ads — a paused/ended campaign.",
-};
+// Signal labels + explanations now live server-side in src/signals/taxonomy.ts (ONE source of
+// truth shared with the Guide, the pill colours and webhook routing) and arrive via ensureTaxonomy().
+let SIGNAL_TYPES = [], SIGNAL_CATEGORIES = [];
 // Short glossary for jargon that shows up inside EDGAR facts.
 const SIGNAL_GLOSSARY = {
   CIK: "CIK = Central Index Key, the SEC's unique ID number for a company.",
@@ -632,42 +575,44 @@ const SIGNAL_GLOSSARY = {
   "8-K": "8-K = a filing for a major corporate event (acquisition, exec change, etc.).",
   "S-1": "S-1 = the registration a company files to go public (IPO).",
 };
-const sigState = { client: "", typeSel: [], q: "", since: "", history: false, offset: 0, limit: 15, total: 0 };
-const sigFamily = (type) => String(type).split("-")[0];
-const sigLabel = (type) => (SIGNAL_TYPES.find(([v]) => v === type) || [null, type])[1];
-const sigExplain = (type) => SIGNAL_EXPLAIN[type] || "";
+const sigState = { client: "", typeSel: [], catSel: [], q: "", since: "", history: false, group: true, offset: 0, limit: 15, total: 0 };
+// Signal meaning comes from ONE server-side source of truth (src/signals/taxonomy.ts) via
+// /api/signals/taxonomy — the same map the feed, the Guide, the pill colours and webhook routing use,
+// so they can never drift. Lazily fetched once, mirroring the SIG_PRODUCERS pattern.
+let SIG_TAX = null, TYPE_META = {};
+async function ensureTaxonomy() {
+  if (SIG_TAX) return SIG_TAX;
+  try { SIG_TAX = await fjson("/api/signals/taxonomy"); }
+  catch { return (SIG_TAX = { categories: [], types: [] }); }
+  SIGNAL_TYPES = SIG_TAX.types.map((t) => [t.type, t.label]);
+  SIGNAL_CATEGORIES = SIG_TAX.categories;
+  TYPE_META = Object.fromEntries(SIG_TAX.types.map((t) => [t.type, t]));
+  return SIG_TAX;
+}
+const sigCategory = (type) => (TYPE_META[type] || {}).category || "other";
+const sigLabel = (type) => (TYPE_META[type] || {}).label || type;
+const sigExplain = (type) => (TYPE_META[type] || {}).explain || "";
+const catLabel = (key) => (SIGNAL_CATEGORIES.find((c) => c.key === key) || {}).label || key;
 let sigWired = false, sigRowsById = {};
 const sigParseDetail = (s) => { try { return s.detail ? (typeof s.detail === "string" ? JSON.parse(s.detail) : s.detail) : null; } catch { return null; } };
 
 // ── Guide page ──────────────────────────────────────────────────────────────────────────────────────
-// The signal glossary is rendered from the SAME SIGNAL_TYPES / SIGNAL_EXPLAIN maps the feed uses, so it
-// can never drift out of sync with the real signals. Feature prose lives in index.html.
-const GUIDE_FAMILIES = [
-  ["velocity", "Hiring velocity", "Derived from the jobs we already track — no extra fetching."],
-  ["dns", "Email & DNS", "From public DNS records (MX = mail provider, SPF = who may send email as them)."],
-  ["ats", "Hiring tools", "Which applicant-tracking system they run."],
-  ["tech", "Website technology", "Tools detected on their public homepage."],
-  ["subdomain", "Web presence", "New subdomains from public certificate logs (crt.sh)."],
-  ["funding", "Funding & SEC filings", "From the SEC's free EDGAR database. US companies."],
-  ["filing", "Funding & SEC filings", ""],
-  ["app", "Mobile apps", "From the public App Store & Google Play."],
-  ["news", "News mentions", "From Google News headlines, keyword-classified."],
-  ["warn", "Layoffs", "State-filed advance layoff notices (WARN)."],
-  ["ph", "Launches", "From Product Hunt's public feed."],
-  ["ads", "Advertising", "From Meta's public Ad Library."],
-];
-const guideFamilyLabel = (type) => (GUIDE_FAMILIES.find(([k]) => type.startsWith(k)) || [, "Other"])[1];
+// The glossary is grouped by the SAME categories the feed filters and colours by (from
+// /api/signals/taxonomy), so it can never drift — and a regional variant of an event (a UK share
+// allotment, a non-English funding headline) lands under the same heading as its US counterpart.
 let guideBuilt = false;
-function renderGuide() {
+async function renderGuide() {
   if (guideBuilt) return; guideBuilt = true;
+  await ensureTaxonomy();
   const host = $("guideSignals"); if (!host) return;
   host.innerHTML = "";
-  // Group signal types by family label, preserving SIGNAL_TYPES order (already family-clustered).
-  const order = [], byLabel = {};
-  for (const [t, lab] of SIGNAL_TYPES) {
-    const label = guideFamilyLabel(t);
-    if (!byLabel[label]) { byLabel[label] = { label, blurb: (GUIDE_FAMILIES.find(([, l]) => l === label) || [, , ""])[2] || "", rows: [] }; order.push(byLabel[label]); }
-    byLabel[label].rows.push([t, lab]);
+  // One section per category that actually has signal types, in the taxonomy's display order.
+  const order = [], byKey = {};
+  for (const c of SIGNAL_CATEGORIES) {
+    const rows = SIGNAL_TYPES.filter(([t]) => sigCategory(t) === c.key);
+    if (!rows.length) continue;                       // e.g. the "other" fallback with nothing in it
+    byKey[c.key] = { label: c.label, blurb: c.blurb || "", rows };
+    order.push(byKey[c.key]);
   }
   for (const grp of order) {
     const fam = document.createElement("div"); fam.className = "g-fam";
@@ -718,37 +663,41 @@ async function loadSignalStats() {
     ["Signals", fmtNum(s.total)],
     ["New (24h)", fmtNum(s.last24h)],
     ["Companies", fmtNum(s.companies)],
-    ["Top signal", s.topType ? `${sigLabel(s.topType.type)}` : "—", s.topType ? `${fmtNum(s.topType.c)} of ${fmtNum(s.total)}` : ""],
+    ["Top signal", s.topCategory ? catLabel(s.topCategory.category) : "—", s.topCategory ? `${fmtNum(s.topCategory.c)} of ${fmtNum(s.total)}` : ""],
   ];
   box.innerHTML = cards.map(([l, n, sub]) => `<div class="stat"><div class="n" style="${String(n).length > 10 ? "font-size:15px" : ""}">${esc(String(n))}</div><div class="l">${esc(l)}${sub ? ` · ${esc(sub)}` : ""}</div></div>`).join("");
-  renderSigBreakdown(s.byType || []);
+  renderSigBreakdown(s.byCategory || []);
 }
 
-// Per-signal-type breakdown grid under the KPI cards: one clickable cell per type found.
-// Cell = family-colored dot + label (truncated) + count (24h sub-line). Click filters the feed to that type.
-function renderSigBreakdown(byType) {
+// Breakdown grid under the KPI cards: one clickable cell per CATEGORY found — so a raise counts once
+// as "Funding" instead of splitting across four source-specific rows. Click filters the feed.
+function renderSigBreakdown(byCategory) {
   const box = $("sigBreakdown"); if (!box) return;
-  if (!byType.length) { box.style.display = "none"; box.innerHTML = ""; return; }
+  if (!byCategory.length) { box.style.display = "none"; box.innerHTML = ""; return; }
   box.style.display = "flex"; // matches the .sig-breakdown stylesheet (flex-wrap grows the last row)
-  box.innerHTML = byType.map((t) => {
-    const active = sigState.typeSel.length === 1 && sigState.typeSel[0] === t.type;
+  box.innerHTML = byCategory.map((t) => {
+    const active = sigState.catSel.length === 1 && sigState.catSel[0] === t.category;
     const fresh = t.last24h > 0 ? `<span class="sb-new">+${fmtNum(t.last24h)} today</span>` : "";
-    return `<button class="sb-cell${active ? " on" : ""}" data-type="${esc(t.type)}" data-tip="${esc(sigExplain(t.type) || sigLabel(t.type))}">
-      <span class="sb-dot sig-${sigFamily(t.type)}"></span>
-      <span class="sb-label">${esc(sigLabel(t.type))}</span>
+    const blurb = (SIGNAL_CATEGORIES.find((c) => c.key === t.category) || {}).blurb || "";
+    return `<button class="sb-cell${active ? " on" : ""}" data-cat="${esc(t.category)}" data-tip="${esc(blurb || catLabel(t.category))}">
+      <span class="sb-dot sig-cat-${esc(t.category)}"></span>
+      <span class="sb-label">${esc(catLabel(t.category))}</span>
       <span class="sb-meta">${fresh}<span class="sb-count">${fmtNum(t.c)}</span></span>
     </button>`;
   }).join("");
   box.querySelectorAll(".sb-cell").forEach((el) => {
     el.onclick = () => {
-      const type = el.getAttribute("data-type");
-      // Toggle: clicking the already-filtered type clears the filter. Mutate typeSel IN PLACE — the
-      // Signal multiselect closed over this exact array reference, so reassigning it would desync the
-      // dropdown from the applied filter (matches the app's openTechInJobs pattern).
-      const wasActive = sigState.typeSel.length === 1 && sigState.typeSel[0] === type;
-      sigState.typeSel.length = 0;
-      if (!wasActive) sigState.typeSel.push(type);
-      syncSigTypeBtn();
+      const cat = el.getAttribute("data-cat");
+      // Toggle: clicking the already-filtered category clears it. Mutate catSel IN PLACE — the
+      // Category multiselect closed over this exact array reference, so reassigning it would desync
+      // the dropdown from the applied filter (matches the app's openTechInJobs pattern).
+      const wasActive = sigState.catSel.length === 1 && sigState.catSel[0] === cat;
+      sigState.catSel.length = 0;
+      if (!wasActive) sigState.catSel.push(cat);
+      const btn = $("msSigCatBtn");
+      if (btn) btn.innerHTML = `Category: ${sigState.catSel.length ? sigState.catSel.length + " selected" : "any"} <span class="caret">${icon('chevron')}</span>`;
+      const panel = $("msSigCatPanel");
+      if (panel) panel.querySelectorAll("input[type=checkbox]").forEach((cb) => { cb.checked = sigState.catSel.includes(cb.value); });
       sigState.offset = 0; loadSignals();
     };
   });
@@ -763,21 +712,24 @@ function syncSigTypeBtn() {
 
 async function loadSignals() {
   showTableSkeleton("sigRows", 6, sigState.limit);
+  await ensureTaxonomy();
   loadSignalStats();
   const p = new URLSearchParams();
   if (sigState.client) p.set("client", sigState.client);
   if (sigState.typeSel.length) p.set("types", sigState.typeSel.join(","));
+  if (sigState.catSel.length) p.set("categories", sigState.catSel.join(","));
   if (sigState.q) p.set("q", sigState.q);
   if (sigState.since) p.set("since", sigState.since);        // event-date range (from the "When" filter)
   if (sigState.history) p.set("history", "1");               // include dismissed = full record
+  if (!sigState.group) p.set("collapse", "0");               // "Group similar" off = one row per report
   p.set("limit", sigState.limit); p.set("offset", sigState.offset);
   let d;
   try { d = await fjson("/api/signals?" + p); }
   catch { $("sigRows").innerHTML = `<tr><td colspan="6" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("signals", loadSignals); return; }
   sigState.total = d.total;
   // No change-events yet → never leave the tab blank: show CURRENT signals (present state) instead.
-  // Only when the plain feed is empty (not in history mode, no type filter that would explain it).
-  if (d.total === 0 && !sigState.history && !sigState.typeSel.length) return renderCurrentSignalsFallback();
+  // Only when the plain feed is empty (not in history mode, no filter that would explain it).
+  if (d.total === 0 && !sigState.history && !sigState.typeSel.length && !sigState.catSel.length) return renderCurrentSignalsFallback();
   $("sigFallbackNote").style.display = "none";
   sigRowsById = {};
   for (const r of d.items) sigRowsById[r.id] = r;
@@ -791,16 +743,37 @@ async function loadSignals() {
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgo(s.observedAt || s.createdAt)}</td>
       <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(s.domain)}</a>` : ""}</td>
-      <td><span class="sig-pill sig-${esc(sigFamily(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
+      <td><span class="sig-pill sig-cat-${esc(sigCategory(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${safeUrl
         ? `<a class="sig-src" href="${esc(safeUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" data-tip="Open the source where this signal was found">${esc(s.title)} ${icon("external")}</a>`
-        : esc(s.title)}</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
+        : esc(s.title)}${Number(s.groupCount) > 1
+        ? `<button class="sig-more" data-more="${s.id}" data-tip="The same event was reported by ${Number(s.groupCount)} sources — click to see them all">+${Number(s.groupCount) - 1} more source${Number(s.groupCount) === 2 ? "" : "s"}</button>` : ""
+        }</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
       <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : (s.checkId ? '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">check</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" data-tip="Dismiss this signal" aria-label="Dismiss signal">${icon('x')}</button></td>
     </tr>`;
   }).join("");
   // whole row → detail drawer; the dismiss button stops propagation
   $("sigRows").querySelectorAll(".sig-row").forEach((tr) => tr.onclick = () => openSignalDrawer(sigRowsById[tr.dataset.id]));
+  // "+N more sources" → expand a sibling row listing the OTHER reports of the same event.
+  $("sigRows").querySelectorAll("[data-more]").forEach((b) => b.onclick = (e) => {
+    e.stopPropagation();
+    const tr = b.closest("tr"), open = tr.nextElementSibling?.classList.contains("sig-srcrow");
+    if (open) { tr.nextElementSibling.remove(); return; }
+    const s = sigRowsById[b.dataset.more] || {};
+    const others = (s.sources || []).filter((x) => String(x.id) !== String(s.id))
+      .sort((a, c) => (c.rank - a.rank) || String(c.observedAt || "").localeCompare(String(a.observedAt || "")));
+    const row = document.createElement("tr");
+    row.className = "sig-srcrow";
+    row.innerHTML = `<td colspan="6">${others.map((o) => {
+      const u = o.url && /^https?:\/\//i.test(o.url) ? o.url : "";
+      return `<div class="sig-src"><span class="sb-dot sig-cat-${esc(sigCategory(o.type))}"></span>
+        <span class="meta">${esc(sigLabel(o.type))}</span>
+        ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(o.title)}</a>` : esc(o.title)}
+        <span class="sig-src-when">${esc(fmtAgo(o.observedAt) || "")}</span></div>`;
+    }).join("") || '<span class="meta">No other sources.</span>'}</td>`;
+    tr.after(row);
+  });
   $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     try { await fetch(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
@@ -869,7 +842,7 @@ function openSignalDrawer(s) {
   const glossary = Object.entries(SIGNAL_GLOSSARY).filter(([term]) => hay.includes(term.toLowerCase())).map(([, def]) => def);
   $("sigDBody").innerHTML = `
     <div class="jd-head">
-      <span class="sig-pill sig-${esc(sigFamily(s.type))}">${esc(sigLabel(s.type))}</span>
+      <span class="sig-pill sig-cat-${esc(sigCategory(s.type))}">${esc(sigLabel(s.type))}</span>
       <div class="sig-drawer-title">${esc(s.title)}</div>
       <div class="jd-co">${s.company ? esc(s.company) : ""}${s.domain ? ` · <a href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</div>
     </div>
@@ -936,6 +909,7 @@ function sigRenderScanBtn() {
   $("sigScanBtn").style.display = (c && c.signalsEnabled) ? "" : "none";
 }
 async function loadSignalsView() {
+  await ensureTaxonomy();                  // labels/categories drive the filters built below
   if (!CONFIGS.length) await loadConfig(); // booting straight into this view (persisted tab)
   // Monitor dropdown: every configured monitor (signals are attributed to the watchlist that found them).
   const sel = $("sigClient");
@@ -947,10 +921,19 @@ async function loadSignalsView() {
   if (!sigWired) {
     sigWired = true;
     sel.onchange = () => { sigState.client = sel.value; sigState.offset = 0; sigRenderScanBtn(); loadSignals(); };
+    // CATEGORY is the primary filter — "Funding" means a raise however we found it (US filing, UK
+    // filing, English press, foreign press). The Signal-type multiselect below stays as the
+    // narrower sub-filter for when the exact source matters.
+    buildMultiselect("msSigCatPanel", "msSigCatBtn", SIGNAL_CATEGORIES.map((c) => [c.key, c.label]), sigState.catSel, "Category", () => {
+      $("msSigCatBtn").innerHTML = `Category: ${sigState.catSel.length ? sigState.catSel.length + " selected" : "any"} <span class="caret">${icon('chevron')}</span>`;
+      sigState.offset = 0; loadSignals();
+    });
     buildMultiselect("msSigTypePanel", "msSigTypeBtn", SIGNAL_TYPES, sigState.typeSel, "Signal", () => {
       $("msSigTypeBtn").innerHTML = `Signal: ${sigState.typeSel.length ? sigState.typeSel.length + " selected" : "any"} <span class="caret">${icon('chevron')}</span>`;
       sigState.offset = 0; loadSignals();
     });
+    // Grouping is a DISPLAY choice — webhooks always deliver every signal individually.
+    $("sigGroup").onchange = () => { sigState.group = $("sigGroup").checked; sigState.offset = 0; loadSignals(); };
     let sq; $("sigQ").oninput = () => { clearTimeout(sq); sq = setTimeout(() => { sigState.q = $("sigQ").value.trim(); sigState.offset = 0; loadSignals(); }, 250); };
     // "When" range → the earliest event date to include (event date = observed_at, else created_at).
     $("sigWhen").onchange = () => {

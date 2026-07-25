@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getUndelivered, markMatchDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, dbGetSettings } from "./db.ts";
+import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
 
 /** True when a client should be delivered the moment new matches land (default). */
@@ -126,8 +127,8 @@ export async function deliver(client: ClientConfig): Promise<number> {
  * the first failure so nothing is ever double-sent. Payload event is "signals.new" and each item
  * carries `signal_type` so a Zapier/Slack route can branch per type.
  */
-// Signal FAMILY for per-type routing ("funding-form-d" → "funding", "velocity-spike" → "velocity").
-const signalFamily = (type: string): string => String(type).split("-")[0] ?? String(type);
+// Legacy hyphen-prefix "family" ("funding-form-d" → "funding") — imported from the taxonomy so there
+// is ONE definition. Kept solely so route keys saved before categories existed keep working.
 
 /** POST a set of signal rows to ONE webhook — batched, 2xx-gated, stop-on-first-failure (nothing is
  *  ever double-sent), each delivered row marked. `source` labels the payload/headers. Shared by
@@ -146,7 +147,13 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
       let detail: unknown = null;
       try { detail = r.detail ? JSON.parse(String(r.detail)) : null; } catch { /* keep null */ }
       return {
-        signal_type: r.type, title: r.title, company: r.company ?? null, company_domain: r.domain || null,
+        // ADDITIVE ONLY under schema_version 1: signal_type keeps its exact historical value so a
+        // consumer branching on it never breaks. signal_category is the cross-source meaning
+        // ("funding" for a US Form D, a UK SH01 or a press report) and evidence_rank says how hard
+        // the evidence is (official filing 100 > our own observation 70 > press 20). Renaming or
+        // removing a field here requires schema_version: 2.
+        signal_type: r.type, signal_category: r.category ?? "other", evidence_rank: r.evidence_rank ?? 0,
+        title: r.title, company: r.company ?? null, company_domain: r.domain || null,
         url: r.url ?? null, detail, observed_at: r.observed_at ?? null, first_seen_at: r.created_at,
       };
     });
@@ -184,7 +191,10 @@ export async function deliverSignals(client: ClientConfig): Promise<number> {
   // with no matching sink are marked delivered (dashboard-only). Group by target so each webhook batches.
   const groups = new Map<string, Array<Record<string, unknown>>>();
   for (const r of rows) {
-    const hook = (routes[signalFamily(String(r.type))] ?? routes[String(r.type)] ?? defaultHook).trim();
+    // Lookup order is legacy-first so no existing config silently reroutes when categories land:
+    // legacy family → exact type → CATEGORY (the new, preferred key) → the client's default webhook.
+    const hook = (routes[legacyFamily(String(r.type))] ?? routes[String(r.type)]
+      ?? routes[categoryOf(String(r.type))] ?? defaultHook).trim();
     if (!hook) { markSignalDelivered(Number(r.id)); continue; }
     const g = groups.get(hook) ?? []; g.push(r); groups.set(hook, g);
   }

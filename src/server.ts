@@ -14,6 +14,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
+import { SIGNAL_CATEGORIES, SIGNAL_TYPE_META, isCategory } from "./signals/taxonomy.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
 import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
@@ -192,18 +193,30 @@ export function startServer(port: number): void {
   app.get("/api/signals/producers", (_req, res) => {
     res.json({ items: SIGNAL_PRODUCERS.map((p) => ({ key: p.key, label: p.label, description: p.description })) });
   });
+  // What every signal type MEANS — labels, plain-English explanations, categories, evidence ranks.
+  // One source of truth (src/signals/taxonomy.ts) shared by the feed, the Guide and webhook routing.
+  app.get("/api/signals/taxonomy", (_req, res) => {
+    res.json({ categories: SIGNAL_CATEGORIES, types: SIGNAL_TYPE_META });
+  });
   app.get("/api/signals", (req, res) => {
     const q = req.query;
     const parseList = (v: unknown) => (v == null || v === "" ? undefined : String(v).split(",").map((s) => s.trim()).filter(Boolean));
+    const cats = parseList(q.categories)?.filter(isCategory); // unknown keys dropped, never a 500
+    // Collapse (merge one event reported by several sources) is on by default, but NEVER for a
+    // one-off check: that's an inventory of what's true for each domain, so hiding rows the user
+    // explicitly asked to see would be wrong.
+    const collapse = q.check ? false : !(q.collapse === "0" || q.collapse === "false");
     res.json(dbListSignals({
       client: q.client ? String(q.client) : undefined,
       checkId: q.check ? String(q.check) : undefined,
       types: parseList(q.types),
+      categories: cats?.length ? cats : undefined,
       q: q.q ? String(q.q) : undefined,
       domain: q.domain ? String(q.domain) : undefined,
       since: q.since ? String(q.since) : undefined,   // event-date range for historical lookups
       until: q.until ? String(q.until) : undefined,
       history: q.history === "1" || q.history === "true", // include dismissed = full record
+      collapse,
       limit: Math.min(Number(q.limit) || 15, 200),
       offset: Math.max(Number(q.offset) || 0, 0),
     }));

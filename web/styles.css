@@ -513,17 +513,32 @@
   .sig-fallback-note { font-size: 12px; line-height: 1.5; color: var(--muted); background: var(--accent-soft);
     border: 1px solid var(--accent-line); border-radius: 8px; padding: 8px 12px; margin: 6px 0 2px; }
   .sig-fallback-note b { color: var(--accent-strong); }
-  .sig-velocity { background: #2563eb; }
-  .sig-tech { background: var(--accent); }
-  .sig-dns { background: #0e7490; }
-  .sig-ats { background: #4d7c0f; }
-  .sig-funding, .sig-filing { background: #15803d; }
-  .sig-news { background: #b45309; }
-  .sig-warn { background: #b91c1c; }
-  .sig-app { background: #334155; }
-  .sig-subdomain { background: #a16207; }
-  .sig-ads { background: #be185d; }
-  .sig-ph { background: #ea580c; }
+  /* Solid per-CATEGORY pills. The category comes from src/signals/taxonomy.ts via
+     /api/signals/taxonomy, so the same event found in a US filing, a UK filing or foreign press all
+     share one colour. INVARIANT: every category in SIGNAL_CATEGORIES must have a rule here — `other`
+     is the catch-all, so a newly-added type can never render uncoloured (the old per-family scheme
+     silently left `ch-share-allotment` and `gdelt-funding` transparent). */
+  .sig-cat-funding { background: #15803d; }
+  .sig-cat-corporate { background: #0f766e; }
+  .sig-cat-layoffs { background: #b91c1c; }
+  .sig-cat-launch { background: #ea580c; }
+  .sig-cat-expansion { background: #7c3aed; }
+  .sig-cat-hiring { background: #2563eb; }
+  .sig-cat-leadership { background: #b45309; }
+  .sig-cat-partnership { background: #0e7490; }
+  .sig-cat-tooling { background: var(--accent); }
+  .sig-cat-marketing { background: #be185d; }
+  .sig-cat-quiet { background: #64748b; }
+  .sig-cat-other { background: #475569; }
+  /* Collapsed-event row: "+N sources" chip + the expandable sibling row listing the other reports. */
+  .sig-more { margin-left: 8px; border: 1px solid var(--line-strong); background: var(--card); color: var(--muted);
+    border-radius: 999px; padding: 1px 8px; font-size: 11px; font-family: inherit; cursor: pointer; white-space: nowrap;
+    transition: background var(--dur-fast), color var(--dur-fast); }
+  .sig-more:hover { background: var(--bg); color: var(--ink); border-color: var(--accent); }
+  .sig-srcrow td { background: var(--bg); padding: 8px 12px 10px; }
+  .sig-src { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 3px 0; }
+  .sig-src .sb-dot { flex: none; }
+  .sig-src-when { color: var(--faint); white-space: nowrap; margin-left: auto; font-variant-numeric: tabular-nums; }
   /* Per-signal-type breakdown — divider-trick grid (1px gap over a hairline), each cell on --card.
      Label left, count right-pinned (no dead space); a family-colored dot signals the type. */
   /* Flexbox, not grid: a partial last row of cells grows to fill the full width instead of

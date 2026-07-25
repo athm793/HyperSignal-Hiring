@@ -5,6 +5,7 @@ import { mkdirSync, statSync } from "node:fs";
 const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
 import { extractDomain } from "./normalize.ts";
+import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
 
 const DB_PATH = process.env.SIGNAL_DB ?? "data/signals.db";
@@ -258,6 +259,21 @@ db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now
   }
   // Triage: star a job (a per-job flag, so it's starred in every view). Additive.
   if (!has("starred")) db.exec("ALTER TABLE raw_jobs ADD COLUMN starred INTEGER DEFAULT 0");
+}
+
+// Additive migration: signals gain a CATEGORY (what the event MEANS, shared across the regional
+// variants of the same event) and an EVIDENCE RANK (official filing > our own data > press), both
+// derived from src/signals/taxonomy.ts. Stored rather than derived per query so category filtering,
+// GROUP BY category and the collapse partition are index-backed — and kept honest by the reconcile
+// pass, which re-syncs every row at boot whenever the taxonomy map changes.
+{
+  const cols = db.prepare("PRAGMA table_info(signals)").all() as { name: string }[];
+  const has = (n: string) => cols.some((c) => c.name === n);
+  if (!has("category")) db.exec("ALTER TABLE signals ADD COLUMN category TEXT NOT NULL DEFAULT ''");
+  if (!has("evidence_rank")) db.exec("ALTER TABLE signals ADD COLUMN evidence_rank INTEGER NOT NULL DEFAULT 0");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_signals_category_created ON signals(category, created_at DESC)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_signals_collapse ON signals(domain, category, observed_at)");
+  dbReconcileSignalTaxonomy();
 }
 
 // Full-text search index (porter stemming + prefix): powers the "fuzzy" keyword search — `manage`
@@ -723,28 +739,51 @@ export interface SignalRow {
   detail?: unknown; url?: string | null; client?: string | null; checkId?: string | null; observedAt?: string | null;
 }
 const insSignal = db.prepare(`
-  INSERT INTO signals (dedup_key, domain, company, type, title, detail, url, client, check_id, observed_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO signals (dedup_key, domain, company, type, category, evidence_rank, title, detail, url, client, check_id, observed_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(dedup_key) DO NOTHING
 `);
-/** Record a signal. Idempotent by dedup_key — returns true only when the signal is NEW. */
+/** Record a signal. Idempotent by dedup_key — returns true only when the signal is NEW.
+ *  category/evidence_rank are denormalized from the taxonomy at write time (and re-synced at boot). */
 export function dbInsertSignal(s: SignalRow): boolean {
   const r = insSignal.run(
-    s.dedupKey, s.domain, s.company ?? null, s.type, s.title,
+    s.dedupKey, s.domain, s.company ?? null, s.type, categoryOf(s.type), rankOf(s.type), s.title,
     s.detail == null ? null : JSON.stringify(s.detail), s.url ?? null,
     s.client ?? null, s.checkId ?? null, s.observedAt ?? null,
   );
   return Number(r.changes) > 0;
+}
+/** Re-sync signals.category / signals.evidence_rank from src/signals/taxonomy.ts. Idempotent and
+ *  cheap (one indexed UPDATE per known type), run at boot — so editing the type→category map
+ *  re-labels ALL history, and a type the map no longer knows falls back to the "other" category
+ *  instead of rendering uncoloured. Hoisted: the migration block above calls it. */
+export function dbReconcileSignalTaxonomy(): number {
+  const upd = db.prepare(
+    "UPDATE signals SET category = ?, evidence_rank = ? WHERE type = ? AND (category <> ? OR evidence_rank <> ?)");
+  let n = 0;
+  db.exec("BEGIN");
+  try {
+    for (const m of SIGNAL_TYPE_META) n += Number(upd.run(m.category, m.rank, m.type, m.category, m.rank).changes);
+    const ph = SIGNAL_TYPE_META.map(() => "?").join(",");
+    n += Number(db.prepare(
+      `UPDATE signals SET category = 'other', evidence_rank = ${RANK_UNKNOWN}
+        WHERE type NOT IN (${ph}) AND (category <> 'other' OR evidence_rank <> ${RANK_UNKNOWN})`,
+    ).run(...SIGNAL_TYPE_META.map((m) => m.type)).changes);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  if (n) console.log(`[signals] taxonomy reconcile updated ${n} row(s)`);
+  return n;
 }
 // The best-known event date for a signal: when the underlying event actually happened (observed_at,
 // e.g. a funding filing date) falling back to when we recorded it. Used for every date-range query so
 // "funded in the past year" means the FUNDING date, not the scan date.
 const SIGNAL_EVENT_DATE = "COALESCE(observed_at, created_at)";
 export interface SignalFilter {
-  client?: string; clients?: string[]; checkId?: string; types?: string[]; q?: string;
+  client?: string; clients?: string[]; checkId?: string; types?: string[]; categories?: string[]; q?: string;
   domain?: string;          // exact-domain scope (per-company history lookups)
   since?: string; until?: string; // event-date range (ISO/date strings), inclusive
   history?: boolean;        // include dismissed signals — a dismissed signal must stay in the record
+  collapse?: boolean;       // merge the same real-world event reported by several sources into one row
   limit?: number; offset?: number;
 }
 /** Paginated signal list. Scope by watchlist client(s)/check, filter by type/text/domain, and — for
@@ -758,6 +797,7 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   if (f.checkId) { w.push("check_id = ?"); p.push(f.checkId); }
   if (f.domain) { w.push("domain = ?"); p.push(f.domain); }
   if (f.types?.length) { w.push(`type IN (${f.types.map(() => "?").join(",")})`); p.push(...f.types); }
+  if (f.categories?.length) { w.push(`category IN (${f.categories.map(() => "?").join(",")})`); p.push(...f.categories); }
   if (f.q) { w.push("(company LIKE ? OR domain LIKE ? OR title LIKE ?)"); const like = `%${f.q}%`; p.push(like, like, like); }
   // Compare on the DATE (not the raw timestamp): the event date is a mix of date-only strings
   // (observed_at from filings) and full timestamps (created_at fallback, "YYYY-MM-DD HH:MM:SS"), so a
@@ -766,13 +806,65 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   if (f.since) { w.push(`date(${SIGNAL_EVENT_DATE}) >= date(?)`); p.push(f.since); }
   if (f.until) { w.push(`date(${SIGNAL_EVENT_DATE}) <= date(?)`); p.push(f.until); }
   const clause = w.length ? `WHERE ${w.join(" AND ")}` : "";
+  const lim = Math.min(f.limit ?? 15, 200), off = Math.max(f.offset ?? 0, 0);
+  if (f.collapse) return collapsedSignals(clause, p, f, lim, off);
   const order = (f.since || f.until) ? `${SIGNAL_EVENT_DATE} DESC, id DESC` : "created_at DESC, id DESC";
   const total = (db.prepare(`SELECT COUNT(*) c FROM signals ${clause}`).get(...p) as { c: number }).c;
   const items = db.prepare(
-    `SELECT id, domain, company, type, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
+    `SELECT id, domain, company, type, category, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
      FROM signals ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`,
-  ).all(...p, Math.min(f.limit ?? 15, 200), Math.max(f.offset ?? 0, 0)) as Array<Record<string, unknown>>;
+  ).all(...p, lim, off) as Array<Record<string, unknown>>;
+  for (const it of items) { it.groupCount = 1; it.sources = []; } // same shape as the collapsed path
   return { total, items };
+}
+/** One row per real-world EVENT instead of per report: a raise found in an SEC filing, a UK filing
+ *  and two articles is ONE thing to a salesperson. Gaps-and-islands — a new cluster starts whenever
+ *  the gap to the previous event in the same (domain, collapse group) exceeds that group's window,
+ *  so two raises months apart stay separate. The strongest evidence leads (official filing > our own
+ *  data > press) and the rest ride along in `sources`. Types with collapse=null get a singleton
+ *  group key ('#'||id) and a 0-day window, so they can never merge.
+ *  Pagination + total both operate on collapsed rows, so "showing X-Y of N" stays truthful. */
+function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilter, lim: number, off: number,
+): { total: number; items: Array<Record<string, unknown>> } {
+  const core = `
+    WITH base AS (
+      SELECT id, domain, company, type, category, evidence_rank, title, detail, url, client,
+             check_id, observed_at, created_at,
+             julianday(${SIGNAL_EVENT_DATE}) AS jd, ${collapseGroupCaseSql()} AS cg, ${collapseWindowCaseSql()} AS win
+        FROM signals ${clause}),
+    marked AS (
+      SELECT *, CASE WHEN LAG(jd) OVER w IS NULL OR (LAG(jd) OVER w - jd) > win THEN 1 ELSE 0 END AS st
+        FROM base WINDOW w AS (PARTITION BY domain, cg ORDER BY jd DESC, id DESC)),
+    grouped AS (
+      SELECT *, SUM(st) OVER (PARTITION BY domain, cg ORDER BY jd DESC, id DESC ROWS UNBOUNDED PRECEDING) AS grp
+        FROM marked),
+    ranked AS (
+      SELECT g.*,
+             ROW_NUMBER() OVER pw AS rn,
+             COUNT(*)     OVER pw AS group_count,
+             MAX(created_at) OVER pw AS group_created,
+             MAX(jd)         OVER pw AS group_jd,
+             json_group_array(json_object('id', id, 'type', type, 'category', category, 'title', title,
+                                          'url', url, 'observedAt', observed_at, 'rank', evidence_rank)) OVER pw AS sources
+        FROM grouped g
+       WINDOW pw AS (PARTITION BY domain, cg, grp ORDER BY evidence_rank DESC, jd DESC, id DESC
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))`;
+  // Order by the GROUP's newest event, not the primary's — otherwise a group led by an older filing
+  // sinks below newer, weaker rows.
+  const order = (f.since || f.until) ? "group_jd DESC, id DESC" : "group_created DESC, id DESC";
+  const total = (db.prepare(`${core} SELECT COUNT(*) c FROM ranked WHERE rn = 1`).get(...p) as { c: number }).c;
+  const rows = db.prepare(
+    `${core}
+     SELECT id, domain, company, type, category, title, detail, url, client,
+            check_id AS checkId, observed_at AS observedAt, created_at AS createdAt,
+            group_count AS groupCount, sources
+       FROM ranked WHERE rn = 1 ORDER BY ${order} LIMIT ? OFFSET ?`,
+  ).all(...p, lim, off) as Array<Record<string, unknown>>;
+  for (const r of rows) {
+    // sources always an array (length 1 when nothing merged) so the UI needs no branch.
+    try { r.sources = JSON.parse(String(r.sources ?? "[]")); } catch { r.sources = []; }
+  }
+  return { total, items: rows };
 }
 export function dbDismissSignal(id: number, dismissed = true): boolean {
   return Number(db.prepare("UPDATE signals SET dismissed = ? WHERE id = ?").run(dismissed ? 1 : 0, id).changes) > 0;
@@ -799,6 +891,8 @@ export function dbSignalStats(f: { client?: string }): {
   total: number; last24h: number; companies: number;
   topType: { type: string; c: number } | null;
   byType: Array<{ type: string; c: number; last24h: number }>;
+  topCategory: { category: string; c: number } | null;
+  byCategory: Array<{ category: string; c: number; last24h: number }>;
 } {
   const w: string[] = ["dismissed = 0"]; const p: (string | number)[] = [];
   if (f.client) { w.push("client = ?"); p.push(f.client); }
@@ -814,7 +908,14 @@ export function dbSignalStats(f: { client?: string }): {
             SUM(CASE WHEN created_at >= datetime('now','-1 day') THEN 1 ELSE 0 END) last24h
        FROM signals ${clause} GROUP BY type ORDER BY c DESC, type ASC`
   ).all(...p) as Array<{ type: string; c: number; last24h: number }>;
-  return { total, last24h, companies, topType: byType[0] ?? null, byType };
+  // Same breakdown by CATEGORY — what the feed shows by default (one cell per meaning, not per source).
+  const byCategory = db.prepare(
+    `SELECT category,
+            COUNT(*) c,
+            SUM(CASE WHEN created_at >= datetime('now','-1 day') THEN 1 ELSE 0 END) last24h
+       FROM signals ${clause} GROUP BY category ORDER BY c DESC, category ASC`
+  ).all(...p) as Array<{ category: string; c: number; last24h: number }>;
+  return { total, last24h, companies, topType: byType[0] ?? null, byType, topCategory: byCategory[0] ?? null, byCategory };
 }
 /** Current snapshot for one (domain, producer) as a key→value map. Empty map = never scanned (baseline). */
 export function dbGetDomainState(domain: string, producer: string): Map<string, string> {
@@ -940,14 +1041,14 @@ export function dbDeleteSignalCheck(id: string): void {
 // Webhook delivery for signals — mirrors the matches path (2xx-gated, batched, stop-on-failure).
 export function getUndeliveredSignals(client: string): Array<Record<string, unknown>> {
   return db.prepare(
-    `SELECT id, domain, company, type, title, detail, url, observed_at, created_at
+    `SELECT id, domain, company, type, category, evidence_rank, title, detail, url, observed_at, created_at
      FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0 ORDER BY created_at ASC`,
   ).all(client) as Array<Record<string, unknown>>;
 }
 /** Undelivered signals from a one-off check (for its optional webhook). */
 export function getUndeliveredCheckSignals(checkId: string): Array<Record<string, unknown>> {
   return db.prepare(
-    `SELECT id, domain, company, type, title, detail, url, observed_at, created_at
+    `SELECT id, domain, company, type, category, evidence_rank, title, detail, url, observed_at, created_at
      FROM signals WHERE check_id = ? AND delivered = 0 AND dismissed = 0 ORDER BY created_at ASC`,
   ).all(checkId) as Array<Record<string, unknown>>;
 }

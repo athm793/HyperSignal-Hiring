@@ -570,8 +570,12 @@
       <!-- feed-only filters (hidden on the Checks view) -->
       <span id="sigFeedControls" style="display:contents">
         <select id="sigClient" class="sig-monitor" aria-label="Monitor" data-tip="Scope to one monitor"></select>
+        <div class="ms" id="msSigCat">
+          <button class="pill ms-btn" id="msSigCatBtn" data-tip="What the signal MEANS — e.g. Funding covers a US SEC filing, a UK Companies House filing and press reports, all in one place.">Category: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+          <div class="ms-panel" id="msSigCatPanel"></div>
+        </div>
         <div class="ms" id="msSigType">
-          <button class="pill ms-btn" id="msSigTypeBtn">Signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
+          <button class="pill ms-btn" id="msSigTypeBtn" data-tip="The exact signal, i.e. which source found it. Narrower than Category.">Signal: any <span class="caret"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
           <div class="ms-panel" id="msSigTypePanel"></div>
         </div>
         <select id="sigWhen" class="sig-monitor" aria-label="When" data-tip="Filter by when the signal happened (the event date, e.g. the funding filing date)">
@@ -583,6 +587,7 @@
           <option value="730">Last 2 years</option>
         </select>
         <input type="search" id="sigQ" placeholder="Search company, domain, or signal…" />
+        <label class="sig-histtog" data-tip="When several sources report the SAME event (a raise found in an SEC filing, a UK filing and two articles), show it as one row with the strongest evidence first. Turn off to see every report separately. Webhooks always deliver each signal individually."><input type="checkbox" id="sigGroup" checked /> Group similar</label>
         <label class="sig-histtog" data-tip="Include signals you've dismissed — keeps the full historical record searchable"><input type="checkbox" id="sigHistory" /> All history</label>
         <span class="cb-actions"><button class="pill primary" id="sigScanBtn" style="display:none">Scan now</button></span>
       </span>
