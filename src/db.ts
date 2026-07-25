@@ -2263,8 +2263,12 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
 
 // ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
 export interface CompanyFilter { client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
+// `company` must be QUALIFIED. Bare `company` is ambiguous here — raw_jobs and company_domains both
+// have a column by that name, and the SELECT adds a third as an output alias — so SQLite rejected the
+// whole statement with "ambiguous column name: company" and sorting any of the three company tables
+// by their first column answered HTTP 500. Every other key is an output alias unique to this SELECT.
 const COMPANY_SORTS: Record<string, string> = sortMap({
-  score: "score", company: "jslower(company)", openRoles: "openRoles", roles: "roles",
+  score: "score", company: "jslower(j.company)", openRoles: "openRoles", roles: "roles",
   lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
 });
 /** One row per hiring company in scope: open roles, monitors that flagged it, salary ceiling, a repeat

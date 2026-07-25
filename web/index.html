@@ -215,9 +215,12 @@
   <div class="layout" id="monLayout">
     <div class="panel hide-client" id="tablePanel">
       <div class="panel-head">
-        <div class="seg" id="postSeg" role="tablist">
-          <button type="button" data-tab="postings" class="active">Postings</button>
-          <button type="button" data-tab="companies">Companies</button>
+        <!-- A tablist whose children are plain buttons is an invalid ARIA structure: the active tab
+             is never exposed, and arrow-key navigation (which the pattern promises) does not exist.
+             Real roles + aria-selected + aria-controls, and roving tabindex wired in postTabHtml. -->
+        <div class="seg" id="postSeg" role="tablist" aria-label="Postings or companies">
+          <button type="button" role="tab" id="postTabPostings" data-tab="postings" class="active" aria-selected="true" aria-controls="tblScroll">Postings</button>
+          <button type="button" role="tab" id="postTabCompanies" data-tab="companies" aria-selected="false" aria-controls="coScroll" tabindex="-1">Companies</button>
         </div>
         <div class="ph-actions">
           <button class="linklike" id="verifyBtn" data-tip="Re-check open postings' URLs; close any that return 404/gone">Verify open</button>
@@ -235,7 +238,7 @@
           </button>
         </div>
       </div>
-      <div class="tbl-scroll" id="tblScroll">
+      <div class="tbl-scroll" id="tblScroll" role="tabpanel" aria-labelledby="postTabPostings">
         <table>
           <thead><tr>
             <th scope="col" class="col-triage"></th><th scope="col" class="col-client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-msort="salary">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col">Why</th>
@@ -244,7 +247,7 @@
         </table>
         <div class="empty" id="empty" style="display:none">No matches for these filters.</div>
       </div>
-      <div class="tbl-scroll" id="coScroll" style="display:none">
+      <div class="tbl-scroll" id="coScroll" role="tabpanel" aria-labelledby="postTabCompanies" style="display:none">
         <table>
           <thead><tr id="coHead">
             <th scope="col" data-sort="company">Company</th><th scope="col">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score">Hot score</th><th scope="col">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>

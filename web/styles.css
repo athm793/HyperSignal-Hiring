@@ -39,7 +39,7 @@
     font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1;
     -webkit-font-smoothing: antialiased; }
   /* Keyboard focus ring on every interactive surface (was inputs-only) */
-  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], .tlb-row, .tech-res-row, .co-row, .job-row, .sig-row):focus-visible {
+  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], .tlb-row, .tech-res-row, .co-row, .job-row, .sig-row):focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
   /* App shell: viewport-locked so the page chrome (tabs, stats, filters) stays put and
      only the results region scrolls. Falls back to normal page scroll on narrow screens. */
@@ -325,7 +325,11 @@
   .jd-toggle:hover { text-decoration: underline; }
 
   /* toast notifications */
+  /* One fixed stack, two live regions inside it (assertive for errors, polite for the rest) — the
+     regions are plain flex children so they read as a single column of toasts. */
   .toasts { position: fixed; right: 18px; bottom: 18px; z-index: 200; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+  .toast-region { display: flex; flex-direction: column; gap: 10px; }
+  .toast-region:empty { display: none; }   /* no gap reserved for a region holding nothing */
   .toast { display: flex; align-items: center; gap: 9px; background: var(--card); border: 1px solid var(--line);
     box-shadow: var(--elev-3); border-radius: var(--r-lg); padding: 11px 14px; font-size: 13px; color: var(--ink);
     max-width: 360px; transform: translateX(120%); opacity: 0; transition: transform .3s cubic-bezier(.22,1,.36,1), opacity .3s ease; }
@@ -396,11 +400,11 @@
      rows — the header even took .sorted and aria-sort — while nothing on screen said so, which reads
      as the table shuffling itself. The focus-ring rule at the top of this file already lists all six;
      these four now match it. */
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort]) { cursor: pointer; user-select: none; }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort]):hover { color: var(--ink); }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort]).sorted { color: var(--accent); }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort])[aria-sort="descending"]::after { content: " ▾"; }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort])[aria-sort="ascending"]::after { content: " ▴"; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]) { cursor: pointer; user-select: none; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]):hover { color: var(--ink); }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]).sorted { color: var(--accent); }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort])[aria-sort="descending"]::after { content: " ▾"; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort])[aria-sort="ascending"]::after { content: " ▴"; }
 
   /* Triage: star / hide / NEW */
   .col-triage { width: 52px; white-space: nowrap; }
@@ -787,13 +791,21 @@
      apart on the Signals toolbar and used to differ in radius, padding, z-index, option size AND
      behaviour: only the od one flipped near a viewport edge, so opening the 12-option Category list
      low in a short window ran it past the bottom with no way to reach the last entries. */
-  .ms-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; background: var(--card); border: 1px solid var(--line);
+  /* position: FIXED, placed from the trigger's rect by msPosition(). As an absolutely-positioned
+     child it was clipped by the toolbar's scroll ancestor, and `flip` only chose between two fixed
+     anchors — on a short window neither side had room, so the last entries were unreachable. The
+     height cap is set inline to the space the chosen side actually has, so it scrolls instead. */
+  .ms-panel { position: fixed; z-index: 40; background: var(--card); border: 1px solid var(--line);
     border-radius: var(--r-md); box-shadow: var(--shadow-lg, 0 8px 24px rgba(16,24,40,.12)); padding: 5px; min-width: 190px; max-height: 320px; overflow-y: auto;
     display: none; opacity: 0; transform: translateY(-4px); transition: opacity var(--dur-fast), transform var(--dur-fast); }
   .ms-panel.open { display: block; }
   .ms-panel.in { opacity: 1; transform: translateY(0); }
-  .ms-panel.flip { top: auto; bottom: calc(100% + 6px); transform: translateY(4px); }
+  .ms-panel.flip { transform: translateY(4px); }
   .ms-panel.flip.in { transform: translateY(0); }
+  /* An invisible panel must not eat clicks. Both popover families kept display:block for the whole
+     150ms exit, so the click after a dismiss landed on the panel instead of the content beneath it.
+     `.open:not(.in)` covers the exit AND the one frame before the entrance starts. */
+  .ms-panel.open:not(.in), .od-panel.open:not(.in) { pointer-events: none; }
   .ms-opt { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
   .ms-opt:hover { background: #f6f7fb; }
   .ms-opt input { width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); }

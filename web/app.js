@@ -143,7 +143,17 @@ window.addEventListener("resize", hideTip);
 document.addEventListener("click", hideTip, true);    // also covers the target being re-rendered away
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
 const fmtNum = (n) => Number(n).toLocaleString();
-const fmtTime = (s) => s ? new Date(s.replace(" ", "T") + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+// Two timestamp shapes reach this: SQLite's "2026-07-25 12:00:00" (UTC, no zone marker) and a
+// producer's real ISO-8601 ("2026-07-25T12:00:00Z" / "+02:00"). Appending "Z" unconditionally
+// turned the second kind into "...ZZ" or "...+02:00Z", which Date rejects — the signal drawer
+// printed the literal text "Invalid Date" for the event date. Only stamp UTC on the naive form.
+const fmtTime = (s) => {
+  if (!s) return "—";
+  const raw = String(s);
+  const iso = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw) ? raw.replace(" ", "T") : raw.replace(" ", "T") + "Z";
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? raw : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+};
 // Plain text only. The styled version is fmtAgoHtml — keeping the two apart matters because a
 // call site that (correctly) escapes its input printed the literal "<span style=…>2d ago</span>"
 // on screen. A function whose NAME does not say "Html" must be safe to escape.
@@ -172,7 +182,19 @@ let CONFIGS = [];
 // value is "ac:<id>" (ids are stable; names can repeat), shown as "[Check] <name>".
 let AC_MONITORS = [];
 async function loadConfig() {
-  CONFIGS = await (await fetch("/api/config")).json();
+  // The primary fetch had no error branch, so a single failed /api/config threw out of every
+  // caller — an unhandled rejection, a blank Signals view, and the global handler's error toast
+  // repeating every 60 seconds with no way to recover but a reload. Keep the last known configs
+  // (better than none), tell the user once, and let the next poll heal it.
+  try {
+    const res = await fetch("/api/config");
+    if (!res.ok) throw new Error("the server replied " + res.status);
+    CONFIGS = await res.json();
+  } catch (e) {
+    console.warn("[config]", e);
+    if (!CONFIGS.length) toast("Couldn't load your monitors — retrying. Check that the engine is running.", true);
+    return;
+  }
   try {
     const acs = await (await fetch("/api/account/searches")).json();
     AC_MONITORS = (Array.isArray(acs) ? acs : (acs.items || [])).map(a => ({ id: "ac:" + a.id, name: a.name || "(unnamed check)" }));
@@ -382,9 +404,11 @@ async function ensureMeta() {
 
 async function loadStats() {
   const p = state.client ? "?client=" + encodeURIComponent(state.client) : "?kind=" + state.kind;
+  const tok = loadToken("stats");   // switching client/kind twice quickly must not restore the first scope
   let s;
   try { s = await fjson("/api/stats" + p); }
   catch { retrySoon("stats", loadStats); return; } // stats keep their last values; retry quietly
+  if (loadStale("stats", tok)) return;
   $("stats").innerHTML = [
     ["Jobs found", fmtNum(s.totalFound)],
     [state.client ? "Matches (this client)" : "Total matches", fmtNum(s.totalMatches)],
@@ -569,6 +593,40 @@ function msClose(panel) {
   // afterwards and strips `open` off the panel the user just reopened.
   panel._msT = setTimeout(() => panel.classList.remove("open", "flip", "closing"), 150); // let the exit play, like od's close()
 }
+/** Place an open panel against its trigger, in VIEWPORT coordinates.
+ *
+ *  It used to be position:absolute inside the trigger with a `flip` class, which fails twice:
+ *  an absolutely-positioned child is clipped by any scrolling ancestor (the Signals toolbar sits
+ *  in one, so the 12-option Category list was cut off), and flipping only chooses between two
+ *  fixed anchors — on a short window NEITHER side has room and the last entries stay
+ *  unreachable. Fixed positioning escapes the clip without moving the node out of the DOM (so
+ *  the existing click/stopPropagation wiring is untouched), and the height is capped to whatever
+ *  space the chosen side actually has, so the panel scrolls instead of overflowing.
+ *
+ *  Re-run on scroll/resize while open, or the panel detaches from a trigger that moved. */
+function msPosition(panel, btn) {
+  const GAP = 6, EDGE = 8, MAXH = 320;
+  const r = btn.getBoundingClientRect();
+  const below = window.innerHeight - r.bottom - GAP - EDGE;
+  const above = r.top - GAP - EDGE;
+  const need = Math.min(MAXH, panel.scrollHeight || MAXH);
+  // Prefer below; flip only when above genuinely has more room. Either way the cap is the space
+  // that side HAS, never the space it wanted.
+  const flip = below < need && above > below;
+  panel.classList.toggle("flip", flip);
+  panel.style.maxHeight = Math.max(120, Math.min(MAXH, flip ? above : below)) + "px";
+  panel.style.left = Math.round(Math.max(EDGE, Math.min(r.left, window.innerWidth - panel.offsetWidth - EDGE))) + "px";
+  panel.style.top = flip ? "" : Math.round(r.bottom + GAP) + "px";
+  panel.style.bottom = flip ? Math.round(window.innerHeight - r.top + GAP) + "px" : "";
+  panel._msBtn = btn;
+}
+// Keep every open panel glued to its trigger. Capture, so a scroll inside any container counts.
+const msReposition = () => document.querySelectorAll(".ms-panel.open:not(.closing)").forEach((p) => {
+  if (p._msBtn) msPosition(p, p._msBtn);
+});
+document.addEventListener("scroll", msReposition, true);
+window.addEventListener("resize", msReposition);
+
 function msCloseAll(except) {
   document.querySelectorAll(".ms-panel").forEach((p) => { if (p !== except) msClose(p); });
 }
@@ -582,9 +640,7 @@ function msToggle(panel, btn) {
   clearTimeout(panel._msT);
   panel.classList.remove("closing");
   panel.classList.add("open");                       // display:block first so scrollHeight is real
-  const r = btn.getBoundingClientRect(), below = window.innerHeight - r.bottom;
-  const need = Math.min(320, panel.scrollHeight || 320);
-  panel.classList.toggle("flip", below < need && r.top > below);
+  msPosition(panel, btn);
   // rAF gives the transition a frame to start from, but it must not be the ONLY thing that makes
   // the panel visible: a background or unfocused window can defer rAF indefinitely, and the panel's
   // base style is opacity:0, so the dropdown would sit there open, clickable and completely
@@ -695,7 +751,9 @@ async function loadSystem() {
 async function loadRuns() {
   showTableSkeleton("runsRows", 8, runs.limit);
   const p = new URLSearchParams({ limit: runs.limit, offset: runs.offset, sort: runs.sort, dir: runs.dir });
+  const tok = loadToken("runs");
   let d; try { d = await fjson("/api/runs?" + p); } catch { $("runsRows").innerHTML = `<tr><td colspan="8" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("runs", loadRuns); return; }
+  if (loadStale("runs", tok)) return;   // a newer sort/page started while this was in flight
   runs.total = d.total;
   $("runsEmpty").style.display = d.items.length ? "none" : "block";
   const kindLabel = (k) => k === "watchlist" ? "Account Monitoring" : k === "account-check" ? "Account Check" : "Client Monitoring";
@@ -763,7 +821,9 @@ const wireTechLbClicks = (box) => box.querySelectorAll('[data-tech]').forEach(b 
 let techViewScope = "search";
 async function loadTechViewLeaderboard() {
   const box = $("techViewLb"); if (!box) return;
+  const tok = loadToken("techViewLb");
   let d; try { d = await fjson("/api/technologies/leaderboard?kind=" + encodeURIComponent(techViewScope)); } catch { box.innerHTML = `<div class="skel" style="padding:14px">${BUSY_MSG}</div>`; retrySoon("techViewLb", loadTechViewLeaderboard); return; }
+  if (loadStale("techViewLb", tok)) return;   // the scope switched while this was in flight
   box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
 }
 let techViewSearchWired = false, techViewWired = false, techViewT;
@@ -796,10 +856,12 @@ function renderTechPager() {
 async function techViewBrowse() {
   techState.mode = "browse";
   showTableSkeleton("techViewRows", 2, 12);
+  const tok = loadToken("techView");   // shared with techViewSearch — both paint #techViewRows
   let items = [], total = 0;
   const sp = techState.sort ? `&sort=${techState.sort}&dir=${techState.dir}` : "";
   try { const d = await fjson(`/api/technologies?limit=${techState.limit}&offset=${techState.offset}${sp}`); items = d.items || []; total = d.total || d.count || items.length; }
   catch { $("techViewRows").innerHTML = `<tr><td colspan="2" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("techBrowse", techViewBrowse); return; }
+  if (loadStale("techView", tok)) return;
   techState.total = total;
   // Sortable columns over all 29k technologies, server-side (the list had none at all).
   wireSortHeaders("#techHead", "data-techsort", () => techState.sort, () => techState.dir,
@@ -837,8 +899,13 @@ function loadTechnologiesView() {
       if (q.length < 2) return;
       techViewT = setTimeout(async () => {
         techState.mode = "search";
+        // Same counter as techViewBrowse — they write the same table, and a slow search landing
+        // after the user cleared the box (which starts a browse) painted the search results back
+        // over the browse list. The review reproduced exactly this.
+        const tok = loadToken("techView");
         let items = [];
         try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
+        if (loadStale("techView", tok)) return;
         techViewRender(items, "No match in the dictionary.");
         renderTechPager(); // hides the pager in search mode
       }, 160);
@@ -969,9 +1036,11 @@ async function renderGuide() {
 
 async function loadSignalStats() {
   const box = $("sigStats"); if (!box) return;
+  const tok = loadToken("sigStats");
   let s;
   try { s = await fjson("/api/signals/stats" + (sigState.client ? "?client=" + encodeURIComponent(sigState.client) : "")); }
   catch { return; } // keep last values
+  if (loadStale("sigStats", tok)) return;   // a newer monitor filter is already on screen
   const cards = [
     ["Signals", fmtNum(s.total)],
     ["New (24h)", fmtNum(s.last24h)],
@@ -1123,7 +1192,7 @@ async function loadSignals(opts) {
   });
   $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
-    try { await fetch(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
+    if (!await mutate(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Could not dismiss that signal")) return;
     loadSignals({ background: true });
   });
   // Sortable columns, like every other table in the app. Server-side, so a sort orders the whole
@@ -1229,7 +1298,7 @@ function openSignalDrawer(s) {
   const su = /^https?:\/\//i.test(String(s.url ?? "").trim()) ? String(s.url).trim() : "";
   if (su) { open.href = su; open.style.display = ""; } else open.style.display = "none";
   $("sigDDismiss").onclick = async () => {
-    try { await fetch(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch { /* best-effort */ }
+    if (!await mutate(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Could not dismiss that signal")) return;
     closeSigDrawer(); loadSignals({ background: true });
   };
   openDrawer("sigBg", "sigDrawer", closeSigDrawer);
@@ -1358,9 +1427,11 @@ const scCloseStream = () => { if (scEs) { scEs.close(); scEs = null; } };
 
 async function scLoadList() {
   const q = $("scSearch").value.trim();
+  const tok = loadToken("scList");   // the search box debounces, but two keystrokes can still race
   let items = [];
   try { items = (await fjson("/api/signal-checks" + (q ? "?q=" + encodeURIComponent(q) : ""))).items || []; }
   catch { $("scSavedList").innerHTML = `<div class="ac-empty">${BUSY_MSG}</div>`; retrySoon("scList", scLoadList); return; }
+  if (loadStale("scList", tok)) return;
   $("scSavedList").innerHTML = items.length ? items.map((s) => {
     const pct = s.total ? Math.round((s.checked / s.total) * 100) : 0;
     const chip = s.status === "running" ? '<span class="ac-chip run" style="background:var(--accent-soft);color:var(--accent)">running</span>'
@@ -1684,11 +1755,29 @@ function postTabHtml(tab) {
   if (!showCo) bulkExit(); // leaving the Companies sub-tab drops any bulk selection
   // postings-only actions hide in companies mode
   for (const id of ["verifyBtn", "dedupeBtn"]) $(id).style.display = showCo ? "none" : "";
-  $("postSeg").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  // Roving tabindex + aria-selected: the tab role promises exactly one stop in the Tab order and
+  // arrow keys between the tabs, and neither existed.
+  $("postSeg").querySelectorAll("[role=tab]").forEach(b => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+  });
 }
-$("postSeg").querySelectorAll("button").forEach(b => b.onclick = () => {
+const postTabs = [...$("postSeg").querySelectorAll("[role=tab]")];
+const postTabGo = (b) => {
   state.postTab = b.dataset.tab; postTabHtml(state.postTab);
   if (state.postTab === "companies") { coState.offset = 0; loadCompanies(); } else loadMatches();
+};
+postTabs.forEach((b, i) => {
+  b.onclick = () => postTabGo(b);
+  b.onkeydown = (e) => {
+    const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : e.key === "Home" ? -i : e.key === "End" ? postTabs.length - 1 - i : 0;
+    if (!d) return;
+    e.preventDefault();
+    const next = postTabs[(i + d + postTabs.length) % postTabs.length];
+    postTabGo(next); next.focus();
+  };
 });
 
 // Optional "Top hiring companies" side panel — OFF by default (it ate horizontal space); preference persists.
@@ -1759,15 +1848,11 @@ async function loadCompanies(opts) {
     e.stopPropagation();
     coEditDomain(b.closest(".co-dom-cell"), b.dataset.company, b.dataset.domain || "");
   });
-  // sortable headers
-  $("coHead").querySelectorAll("[data-sort]").forEach(th => {
-    th.classList.toggle("sorted", th.dataset.sort === coState.sort);
-    th.setAttribute("aria-sort", th.dataset.sort === coState.sort ? (coState.dir === "asc" ? "ascending" : "descending") : "none");
-    th.onclick = () => {
-      if (coState.sort === th.dataset.sort) coState.dir = coState.dir === "asc" ? "desc" : "asc";
-      else { coState.sort = th.dataset.sort; coState.dir = th.dataset.sort === "company" ? "asc" : "desc"; }
-      coState.offset = 0; loadCompanies({ background: true });
-    };
+  // Sortable headers via the SHARED helper. This and the two below re-implemented the same six
+  // lines and each left out the two the helper adds — tabIndex and an Enter/Space handler — so 13
+  // sortable columns across Companies, Home and Signals>Companies were mouse-only.
+  wireSortHeaders("#coHead", "data-sort", () => coState.sort, () => coState.dir, (k, dir) => {
+    coState.sort = k; coState.dir = dir; coState.offset = 0; loadCompanies({ background: true });
   });
   bulkWire("companies", $("coRows"));
   coPager();
@@ -1884,10 +1969,8 @@ async function loadHome(opts) {
   $("homeRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => homeOpenCompany(tr.dataset.company, tr.dataset.monitors)));
   $("homeRows").querySelectorAll(".co-sig-check").forEach(b => b.onclick = (e) => { e.stopPropagation(); openDomainCheck(b.dataset.domain); });
   $("homeRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadHome); });
-  $("homeHead").querySelectorAll("[data-sort]").forEach(th => {
-    th.classList.toggle("sorted", th.dataset.sort === homeState.sort);
-    th.setAttribute("aria-sort", th.dataset.sort === homeState.sort ? (homeState.dir === "asc" ? "ascending" : "descending") : "none");
-    th.onclick = () => { if (homeState.sort === th.dataset.sort) homeState.dir = homeState.dir === "asc" ? "desc" : "asc"; else { homeState.sort = th.dataset.sort; homeState.dir = th.dataset.sort === "company" ? "asc" : "desc"; } homeState.offset = 0; loadHome(); };
+  wireSortHeaders("#homeHead", "data-sort", () => homeState.sort, () => homeState.dir, (k, dir) => {
+    homeState.sort = k; homeState.dir = dir; homeState.offset = 0; loadHome();
   });
   bulkWire("home", $("homeRows"));
   homePager();
@@ -1991,10 +2074,8 @@ async function loadSigCompanies(opts) {
   }).join("");
   $("sigcoRows").querySelectorAll(".home-row").forEach(tr => rowActivate(tr, () => { if (!bulkSC.surf) homeOpenCompany(tr.dataset.company, tr.dataset.monitors); }));
   $("sigcoRows").querySelectorAll(".co-addom, .dom-auto").forEach(b => b.onclick = (e) => { e.stopPropagation(); coEditDomain(b.closest(".home-co-dom"), b.dataset.company, b.dataset.domain || "", loadSigCompanies); });
-  $("sigcoHead").querySelectorAll("[data-sort]").forEach(th => {
-    th.classList.toggle("sorted", th.dataset.sort === sigcoState.sort);
-    th.setAttribute("aria-sort", th.dataset.sort === sigcoState.sort ? (sigcoState.dir === "asc" ? "ascending" : "descending") : "none");
-    th.onclick = () => { if (sigcoState.sort === th.dataset.sort) sigcoState.dir = sigcoState.dir === "asc" ? "desc" : "asc"; else { sigcoState.sort = th.dataset.sort; sigcoState.dir = th.dataset.sort === "company" ? "asc" : "desc"; } sigcoState.offset = 0; loadSigCompanies(); };
+  wireSortHeaders("#sigcoHead", "data-sort", () => sigcoState.sort, () => sigcoState.dir, (k, dir) => {
+    sigcoState.sort = k; sigcoState.dir = dir; sigcoState.offset = 0; loadSigCompanies();
   });
   bulkWire("sigco", $("sigcoRows"));
   sigcoPager();
@@ -2159,16 +2240,18 @@ function wireTriage(root) {
     const id = btn.getAttribute("data-hide"); const tr = btn.closest(".job-row");
     const sc = filterParams(); // same client/kind scope as the current view
     const qs = new URLSearchParams(); if (sc.get("client")) qs.set("client", sc.get("client")); else qs.set("kind", state.kind);
-    try {
-      await fetch(`/api/jobs/${encodeURIComponent(id)}/hide?` + qs, { method: "POST" });
-      if (tr) tr.style.display = "none";
-      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(id)}/unhide?` + qs, { method: "POST" }); loadMatches({ background: true }); });
-    } catch { toast("Couldn't hide", true); }
+    if (!await mutate(`/api/jobs/${encodeURIComponent(id)}/hide?` + qs, { method: "POST" }, "Could not hide that job")) return;
+    if (tr) tr.style.display = "none";
+    toastUndo("Hidden.", async () => {
+      // The undo needs the same treatment: a failed unhide left the job hidden with the user
+      // believing it was restored.
+      if (await mutate(`/api/jobs/${encodeURIComponent(id)}/unhide?` + qs, { method: "POST" }, "Could not restore that job")) loadMatches({ background: true });
+    });
   });
 }
 // Toast with an Undo action.
 function toastUndo(msg, onUndo) {
-  let c = $("toasts"); if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; c.setAttribute("role", "status"); c.setAttribute("aria-live", "polite"); document.body.appendChild(c); }
+  const c = liveRegion(false);
   const t = document.createElement("div"); t.className = "toast";
   t.innerHTML = `<span class="ti">${icon("check")}</span><span>${esc(msg)}</span> <button class="toast-undo">Undo</button>`;
   c.appendChild(t); requestAnimationFrame(() => t.classList.add("in"));
@@ -2283,11 +2366,11 @@ function openJobDrawer(r) {
   };
   $("jdHide").onclick = async () => {
     const qs = new URLSearchParams(); if (state.client) qs.set("client", state.client); else qs.set("kind", state.kind);
-    try {
-      await fetch(`/api/jobs/${encodeURIComponent(r.id)}/hide?` + qs, { method: "POST" });
-      closeJobDrawer(); loadMatches({ background: true });
-      toastUndo("Hidden.", async () => { await fetch(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }); loadMatches({ background: true }); });
-    } catch { toast("Couldn't hide", true); }
+    if (!await mutate(`/api/jobs/${encodeURIComponent(r.id)}/hide?` + qs, { method: "POST" }, "Could not hide that job")) return;
+    closeJobDrawer(); loadMatches({ background: true });
+    toastUndo("Hidden.", async () => {
+      if (await mutate(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }, "Could not restore that job")) loadMatches({ background: true });
+    });
   };
 }
 const closeJobDrawer = () => { jdReqSeq++; closeDrawer("jdBg", "jobDrawer"); };
@@ -2871,11 +2954,36 @@ async function startFetch(override) {
 $("fetchBtn").onclick = () => startFetch(false);
 
 // ---- Toast notifications ----
+// The live region is created ONCE, at load, not lazily inside the call that inserts the first
+// message. A screen reader only announces changes to a region it was already observing, so
+// creating the container and its first child in the same synchronous block meant the first toast
+// of every session — often the one reporting that something failed — was silently dropped.
+// Two regions, because politeness is per-region: successes wait their turn, errors interrupt.
+function liveRegion(assertive) {
+  // One fixed stack holds both regions, so two position:fixed containers cannot land on top of each
+  // other in the same corner. Errors sit above successes.
+  let stack = document.getElementById("toastStack");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = "toastStack"; stack.className = "toasts";
+    document.body.appendChild(stack);
+  }
+  const id = assertive ? "toastsErr" : "toasts";
+  let c = document.getElementById(id);
+  if (!c) {
+    c = document.createElement("div");
+    c.id = id; c.className = "toast-region";
+    c.setAttribute("role", assertive ? "alert" : "status");
+    c.setAttribute("aria-live", assertive ? "assertive" : "polite");
+    // Errors first in DOM order = visually on top of the successes below them.
+    if (assertive) stack.prepend(c); else stack.appendChild(c);
+  }
+  return c;
+}
+liveRegion(false); liveRegion(true);   // observed from load, before anything writes to them
+
 function toast(msg, isErr) {
-  let c = $("toasts");
-  // role/aria-live so a toast is ANNOUNCED, not just drawn. Errors are assertive: a silent failure
-  // that only exists on screen is how a user ends up believing a failed save succeeded.
-  if (!c) { c = document.createElement("div"); c.id = "toasts"; c.className = "toasts"; c.setAttribute("role", "status"); c.setAttribute("aria-live", "polite"); document.body.appendChild(c); }
+  const c = liveRegion(!!isErr);
   const t = document.createElement("div");
   t.className = "toast" + (isErr ? " err" : "");
   t.innerHTML = `<span class="ti">${icon(isErr ? "x" : "check")}</span><span>${esc(msg)}</span>`;
@@ -3568,7 +3676,9 @@ async function saveWatchlist() {
 async function deleteWatchlist() {
   if (!wlEditing) return;
   if (!await uiConfirm(`Delete watchlist "${wlEditing}"? This removes its matches.`, { title: "Delete watchlist", confirmLabel: "Delete", danger: true })) return;
-  await fetch("/api/clients/" + encodeURIComponent(wlEditing), { method: "DELETE" });
+  // mutate(), not a bare fetch: a rejected delete used to be reported to the user as a success,
+  // and the UI then acted as though the watchlist were gone.
+  if (!await mutate("/api/clients/" + encodeURIComponent(wlEditing), { method: "DELETE" }, "Could not delete that watchlist")) return;
   if (state.client === wlEditing) { state.client = ""; localStorage.setItem("se_client", ""); }
   closeWatchlist(); await loadConfig(); loadStats(); loadMatches();
 }
@@ -3951,12 +4061,14 @@ function acRowHtml(r) {
 }
 async function acLoadList() {
   const q = $("acSearch").value.trim();
+  const tok = loadToken("acList");   // the search box debounces, but two keystrokes can still race
   let d;
   try {
     const r = await fetch("/api/account/searches" + (q ? "?q=" + encodeURIComponent(q) : ""));
     if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) throw 0;
     d = await r.json();
   } catch { $("acSavedList").innerHTML = `<div class="ac-empty">Couldn't load saved checks — restart the app to update it.</div>`; return; }
+  if (loadStale("acList", tok)) return;
   const rows = d.items || [];
   $("acSavedList").innerHTML = rows.length
     ? rows.map(acRowHtml).join("")
@@ -3967,7 +4079,8 @@ $("acSearch").oninput = () => { clearTimeout(acSearchT); acSearchT = setTimeout(
 $("acSavedList").onclick = async (e) => {
   const del = e.target.closest("[data-del]");
   if (del) { e.stopPropagation(); if (!await uiConfirm("Delete this saved check? Its results will be removed.", { title: "Delete saved check", confirmLabel: "Delete", danger: true })) return;
-    await fetch("/api/account/searches/" + del.getAttribute("data-del"), { method: "DELETE" }); acLoadList(); return; }
+    if (await mutate("/api/account/searches/" + del.getAttribute("data-del"), { method: "DELETE" }, "Could not delete that check")) acLoadList();
+    return; }
   const row = e.target.closest(".ac-row");
   if (row) acOpenDetail(row.getAttribute("data-id"));
 };
@@ -4123,14 +4236,17 @@ function acFinalizeDetail() {
 $("acStop").onclick = async () => {
   if (!acDetail.id) return;
   $("acStop").disabled = true;
-  await fetch("/api/account/searches/" + acDetail.id + "/stop", { method: "POST" });
+  // Re-enable on failure, or a failed stop leaves the only way to stop the run permanently greyed.
+  if (!await mutate("/api/account/searches/" + acDetail.id + "/stop", { method: "POST" }, "Could not stop the check")) {
+    $("acStop").disabled = false; return;
+  }
   // status flips to "stopped" via the stream's done event
 };
 $("acDelete").onclick = async () => {
   if (!acDetail.id) return;
   if (!await uiConfirm("Delete this saved check? Its results will be removed.", { title: "Delete saved check", confirmLabel: "Delete", danger: true })) return;
+  if (!await mutate("/api/account/searches/" + acDetail.id, { method: "DELETE" }, "Could not delete that check")) return;
   acCloseStream();
-  await fetch("/api/account/searches/" + acDetail.id, { method: "DELETE" });
   acShow("list"); acLoadList();
 };
 $("acDownload").onclick = () => {
@@ -4306,18 +4422,18 @@ $("admSave").onclick = async () => {
 $("admDelete").onclick = async () => {
   if (!adm.editing) return;
   if (!await uiConfirm("Delete this job record? Its matches are removed too — can't be undone.", { title: "Delete record", confirmLabel: "Delete", danger: true })) return;
-  await fetch("/api/admin/jobs/" + adm.editing, { method: "DELETE" });
+  if (!await mutate("/api/admin/jobs/" + adm.editing, { method: "DELETE" }, "Could not delete that record")) return;
   adm.sel.delete(adm.editing); admCloseEdit(); loadAdmin({ background: true });
 };
 async function admDeleteOne(id, label) {
   if (!await uiConfirm(`Delete "${label || "this job"}"? Its matches are removed too.`, { title: "Delete record", confirmLabel: "Delete", danger: true })) return;
-  await fetch("/api/admin/jobs/" + id, { method: "DELETE" });
+  if (!await mutate("/api/admin/jobs/" + id, { method: "DELETE" }, "Could not delete that record")) return;
   adm.sel.delete(id); loadAdmin({ background: true });
 }
 $("admBulkDelSel").onclick = async () => {
   if (!adm.sel.size) return toast("Select some rows first, or use “Delete all matching”.", true);
   if (!await uiConfirm(`Delete ${adm.sel.size} selected record(s)? Their matches are removed too.`, { title: "Delete selected", confirmLabel: "Delete", danger: true })) return;
-  await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...adm.sel] }) });
+  if (!await mutate("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...adm.sel] }) }, "Could not delete the selected records")) return;
   adm.sel.clear(); loadAdmin({ background: true });
 };
 $("admBulkDelAll").onclick = async () => {
