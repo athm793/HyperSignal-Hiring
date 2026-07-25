@@ -191,6 +191,10 @@ db.exec(`
     source TEXT NOT NULL DEFAULT 'manual', -- 'manual' | 'auto'
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS resolve_attempts (
+    company_key TEXT PRIMARY KEY,          -- LOWER(company) — negative cache for failed resolutions
+    attempted_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE INDEX IF NOT EXISTS idx_jobs_seen ON raw_jobs(seen_at DESC);
   CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_job_origins_origin ON job_origins(origin);
@@ -319,8 +323,9 @@ export interface AppSettings {
   fetchSpeed: "gentle" | "normal" | "aggressive"; // scraping speed dial (scales the adaptive gate; still AIMD-bounded)
   autoShutdown: boolean;                      // true = quit the server shortly after the last dashboard tab closes
   companiesHouseKey: string;                  // UK Companies House API key ("" = the UK-filings signal stays off)
+  autoResolveDomains: boolean;                // true = auto-find missing company websites after each fetch
 }
-export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100, fetchSpeed: "normal", autoShutdown: false, companiesHouseKey: "" };
+export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100, fetchSpeed: "normal", autoShutdown: false, companiesHouseKey: "", autoResolveDomains: true };
 
 export function dbGetSettings(): AppSettings {
   const rows = db.prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -333,6 +338,7 @@ export function dbGetSettings(): AppSettings {
     fetchSpeed: (speed === "gentle" || speed === "aggressive") ? speed : "normal",
     autoShutdown: map.get("autoShutdown") === "true",
     companiesHouseKey: map.get("companiesHouseKey") ?? "",
+    autoResolveDomains: map.get("autoResolveDomains") !== "false", // default ON
   };
 }
 const setSetting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
@@ -343,6 +349,7 @@ export function dbSaveSettings(s: AppSettings): void {
   setSetting.run("fetchSpeed", String(s.fetchSpeed));
   setSetting.run("autoShutdown", String(s.autoShutdown));
   setSetting.run("companiesHouseKey", s.companiesHouseKey ?? "");
+  setSetting.run("autoResolveDomains", String(s.autoResolveDomains));
 }
 // Generic meta key/value (reuses the settings table) — e.g. the match-backfill config fingerprint that
 // lets boot skip the full match reconcile when no search/watchlist config has changed.
@@ -865,6 +872,29 @@ export function dbSetCompanyDomain(company: string, domain: string, source: "man
 /** The current override for a company, if any. */
 export function dbGetCompanyDomain(company: string): { domain: string; source: string } | undefined {
   return db.prepare("SELECT domain, source FROM company_domains WHERE company_key = ?").get(company.trim().toLowerCase()) as { domain: string; source: string } | undefined;
+}
+
+/** Matched companies with NO domain from any source — no job domain, no override — skipping companies
+ *  whose resolution failed within the retry window (negative cache). Returns display names, most
+ *  recently active first, plus the total backlog so callers can report progress honestly. */
+export function dbCompaniesMissingDomain(limit: number, retryDays = 7): { items: string[]; total: number } {
+  const base = `
+    FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+    WHERE m.dismissed = 0 AND j.company IS NOT NULL AND j.company <> ''
+    GROUP BY LOWER(j.company)
+    HAVING NULLIF(GROUP_CONCAT(DISTINCT NULLIF(j.domain,'')),'') IS NULL
+       AND NOT EXISTS (SELECT 1 FROM company_domains cd WHERE cd.company_key = LOWER(j.company))
+       AND NOT EXISTS (SELECT 1 FROM resolve_attempts ra WHERE ra.company_key = LOWER(j.company)
+                        AND ra.attempted_at > datetime('now', ?))`;
+  const win = `-${Math.max(1, retryDays)} days`;
+  const total = (db.prepare(`SELECT COUNT(*) c FROM (SELECT 1 ${base})`).get(win) as { c: number }).c;
+  const rows = db.prepare(`SELECT j.company AS company ${base} ORDER BY MAX(j.seen_at) DESC LIMIT ${Math.max(1, limit)}`).all(win) as { company: string }[];
+  return { items: rows.map((r) => r.company), total };
+}
+const markResolveAttempt = db.prepare("INSERT INTO resolve_attempts (company_key, attempted_at) VALUES (?, datetime('now')) ON CONFLICT(company_key) DO UPDATE SET attempted_at = datetime('now')");
+export function dbMarkResolveFailed(company: string): void {
+  const key = company.trim().toLowerCase();
+  if (key) markResolveAttempt.run(key);
 }
 
 /** SQL fragment (+ params) matching jobs whose domain is currently flagged for ANY of `producers`.

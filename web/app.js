@@ -918,7 +918,7 @@ async function openDomainCheck(domain) {
   const badge = (r) => r.error ? `<span class="scp-badge err">error</span>`
     : r.hit === true ? `<span class="scp-badge yes">yes</span>` : r.hit === false ? `<span class="scp-badge no">no</span>` : `<span class="scp-badge na">—</span>`;
   const rows = (d.results || []).map((r) => {
-    const facts = Object.entries(r.facts || {}).filter(([, v]) => typeof v !== "object").map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${esc(String(v))}</span></div>`).join("");
+    const facts = Object.entries(r.facts || {}).filter(([, v]) => typeof v !== "object").map(([k, v]) => `<div class="jd-fact"><span class="jd-fk">${esc(k)}</span><span class="jd-fv">${linkifyFact(v)}</span></div>`).join("");
     return `<div class="scp"><div class="scp-head"><span class="scp-label">${esc(r.label)}</span>${badge(r)}</div>
       ${r.summary ? `<div class="scp-sum">${esc(r.summary)}</div>` : ""}
       ${r.error ? `<div class="scp-err">${esc(r.error)}</div>` : facts ? `<div class="jd-facts">${facts}</div>` : ""}</div>`;
@@ -1126,26 +1126,66 @@ function scRenderDetail(s) {
   }
   scRenderGrid(s);
 }
+// What each check column means, where the data comes from, and its scope — the header's hover help.
+const PRODUCER_EXPLAIN = {
+  velocity: "Hiring pace. Source: the job postings this app already collects for the company. Scope: roles we track — a surge, a new location, or chronic reposts.",
+  dns: "Email setup. Source: the domain's public DNS records (MX + SPF), read live. Scope: which email provider they use and which sending tools are authorized to send as them.",
+  ats: "Hiring tools. Source: live probes of public Greenhouse / Lever / Ashby job boards. Scope: which applicant-tracking system the company runs right now.",
+  tech: "Website tech. Source: the company homepage, scanned against the technology dictionary. Scope: technologies visible on their site at scan time.",
+  subdomains: "Web presence. Source: public certificate-transparency logs (new SSL certs). Scope: new subdomains like app. / shop. / docs. — often a new product surface.",
+  edgar: "US filings. Source: SEC EDGAR full-text search. Scope: US-registered filers only — Form D (raised private money), 8-K (major event), S-1 (IPO prep).",
+  companieshouse: "UK filings. Source: the official Companies House API (needs the free key in Settings). Scope: UK-registered companies — SH01 share allotments, the UK fundraise proxy.",
+  apps: "Mobile apps. Source: Apple App Store / Google Play lookups by company name. Scope: whether they ship apps and how fresh the iOS app is.",
+  news: "Company news. Source: Google News (US, UK, India, Australia editions), last 45 days. Scope: headlines mentioning the company, classified into funding / leadership / layoffs / expansion / partnership / launch.",
+  gdelt: "Global funding news. Source: the GDELT worldwide news index (100+ languages), last 45 days. Scope: funding-related headlines — catches regional and non-English press.",
+  warn: "Layoffs. Source: official state WARN filings (43 states + DC, plus NY's own list). Scope: US employers only — the advance notice required before large layoffs.",
+  ph: "Product Hunt. Source: the Product Hunt launch feed. Scope: launches matching the company name — launch/growth mode.",
+  ads: "Meta ads. Source: Meta's public Ad Library page (US). Scope: whether the company is running Facebook/Instagram ads right now.",
+};
+// Escape a fact value, then turn any URL in it into a small "open" link (used by grid + drawer).
+const linkifyFact = (v) => esc(String(v)).replace(/(https?:\/\/[^\s<]+)/g, '<a class="sc-link" href="$1" target="_blank" rel="noopener" onclick="event.stopPropagation()">open ↗</a>');
+
+// Results are paginated like every other table (15/page). Page state lives here and resets when a
+// detail opens; a running check streams new rows into the TOTAL while the user's page stays put.
+const SC_PAGE_SIZE = 15;
+let scGridPage = 0;
 function scRenderGrid(s) {
   const keys = (s.params?.signals) || [];
   const prods = SIG_PRODUCERS || [];
   const label = (k) => (prods.find((p) => p.key === k) || { label: k }).label;
-  $("scHead").innerHTML = `<tr><th>Domain</th>${keys.map((k) => `<th>${esc(label(k))}</th>`).join("")}<th style="width:70px">Signals</th></tr>`;
-  const rows = s.results || [];
-  $("scSummary").textContent = rows.length ? `${fmtNum(rows.length)} domain${rows.length === 1 ? "" : "s"} checked` : "";
+  $("scHead").innerHTML = `<tr><th data-tip="The company website that was checked. Click a row to expand its full results.">Domain</th>${keys.map((k) => `<th data-tip="${esc(PRODUCER_EXPLAIN[k] || "")}">${esc(label(k))}</th>`).join("")}<th style="width:70px" data-tip="How many feed signals this check recorded for the domain — they also went to the check's webhook, if one was set.">Signals</th></tr>`;
+  const all = s.results || [];
+  const totalPages = Math.max(1, Math.ceil(all.length / SC_PAGE_SIZE));
+  if (scGridPage >= totalPages) scGridPage = totalPages - 1;
+  const start = scGridPage * SC_PAGE_SIZE;
+  const rows = all.slice(start, start + SC_PAGE_SIZE);
+  $("scSummary").textContent = all.length ? `${fmtNum(all.length)} domain${all.length === 1 ? "" : "s"} checked` : "";
+  $("scPageInfo").textContent = all.length ? `Showing ${fmtNum(start + 1)}–${fmtNum(start + rows.length)} of ${fmtNum(all.length)}` : "";
+  $("scPageNum").textContent = `Page ${scGridPage + 1} of ${totalPages}`;
+  $("scPagePrev").disabled = scGridPage === 0;
+  $("scPageNext").disabled = scGridPage >= totalPages - 1;
   $("scBody").innerHTML = rows.length ? rows.map((r) => `
-    <tr>
-      <td style="white-space:nowrap"><b>${esc(r.domain)}</b>${r.facts?.company?.["Resolved name"] ? `<div class="sc-fact"><span>${esc(r.facts.company["Resolved name"])}</span></div>` : ""}${r.errors?.length ? ` <span class="tip" data-tip="${esc(r.errors.join("; "))}">!</span>` : ""}</td>
+    <tr class="sc-xrow collapsed" data-x data-tip="Click to expand or collapse this row's full results">
+      <td style="white-space:nowrap"><span class="sc-caret">${icon("chevron")}</span><b>${esc(r.domain)}</b>${r.facts?.company?.["Resolved name"] ? `<div class="sc-fact"><span>${esc(r.facts.company["Resolved name"])}</span></div>` : ""}${r.errors?.length ? ` <span class="tip" data-tip="${esc(r.errors.join("; "))}">!</span>` : ""}</td>
       ${keys.map((k) => {
         const f = r.facts?.[k];
         const entries = f ? Object.entries(f) : [];
-        return `<td>${entries.length ? entries.map(([kk, vv]) => `<div class="sc-fact"><span>${esc(kk)}:</span> <b>${esc(String(vv))}</b></div>`).join("") : '<span style="color:var(--faint)">—</span>'}</td>`;
+        const more = entries.length > 2 ? `<div class="sc-more">+${entries.length - 2} more…</div>` : "";
+        return `<td>${entries.length ? entries.map(([kk, vv]) => `<div class="sc-fact"><span>${esc(kk)}:</span> <b>${linkifyFact(vv)}</b></div>`).join("") + more : '<span style="color:var(--faint)">—</span>'}</td>`;
       }).join("")}
       <td>${r.signals ? `<span class="sig-pill" style="background:var(--accent)">${r.signals}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
     </tr>`).join("") : `<tr class="none"><td colspan="${keys.length + 2}">${s.status === "running" ? "Results build here as domains complete…" : "No results."}</td></tr>`;
+  // Whole row toggles expanded/collapsed (links inside stay clickable).
+  $("scBody").querySelectorAll("tr[data-x]").forEach((tr) => tr.onclick = (e) => {
+    if (e.target.closest("a")) return;
+    tr.classList.toggle("collapsed");
+  });
 }
+$("scPagePrev").onclick = () => { if (scGridPage > 0) { scGridPage--; if (scSnapshot) scRenderGrid(scSnapshot); } };
+$("scPageNext").onclick = () => { scGridPage++; if (scSnapshot) scRenderGrid(scSnapshot); };
 async function scOpenDetail(id) {
   scCloseStream();
+  scGridPage = 0; // fresh detail starts on page 1
   scId = id; scShow("detail");
   await sigProducers(); // grid column labels
   scEs = new EventSource("/api/signal-checks/" + encodeURIComponent(id) + "/stream");
@@ -1313,22 +1353,31 @@ function coEditDomain(cell, company, current, reload = loadCompanies) {
   cell.querySelector(".co-dom-cancel").onclick = (e) => { e.stopPropagation(); reload(); };
   input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } else if (e.key === "Escape") { e.preventDefault(); reload(); } };
 }
-// Auto-resolve every domain-less company shown on this page (guess + verify server-side).
-async function coResolveDomains() {
-  const missing = [...$("coRows").querySelectorAll(".co-addom")].map(b => b.dataset.company);
-  if (!missing.length) return toast("Every company on this page already has a domain");
-  const btn = $("coResolve"), orig = btn.textContent;
-  btn.disabled = true; btn.textContent = `Resolving ${missing.length}…`;
+// Bulk resolve: work through EVERY company missing a website (all pages, not just this one) in
+// bounded server batches, with live progress on the button. Failed companies are negative-cached
+// server-side (retried after a week), so re-runs only chase genuinely new names.
+async function resolveAllDomains(btn, reload) {
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = "Resolving…";
+  let found = 0, notFound = 0;
   try {
-    const res = await fetch("/api/companies/resolve-domains", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ companies: missing }) });
-    const data = await res.json();
-    if (!res.ok) return toast(data.error || "Resolve failed", true);
-    toast(`Found ${data.resolved.length} domain${data.resolved.length === 1 ? "" : "s"}${data.failed.length ? ` · ${data.failed.length} not found` : ""}`);
-    loadCompanies();
+    for (;;) {
+      const res = await fetch("/api/companies/resolve-domains", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true, max: 40 }) });
+      const d = await res.json();
+      if (!res.ok) { toast(d.error || "Resolve failed", true); break; }
+      found += d.resolved.length; notFound += d.failed.length;
+      if (!d.resolved.length && !d.failed.length) break;      // backlog empty (or all negative-cached)
+      btn.textContent = `Resolving… ${fmtNum(found)} found · ${fmtNum(d.remaining)} left`;
+      reload();                                               // stream results into the table as they land
+      if (!d.remaining) break;
+    }
+    toast(found || notFound
+      ? `Found ${fmtNum(found)} website${found === 1 ? "" : "s"}${notFound ? ` · ${fmtNum(notFound)} not found (retried in a week)` : ""}`
+      : "Every company already has a website (or was tried recently)");
   } catch (e) { toast("Resolve failed: " + e.message, true); }
-  finally { btn.disabled = false; btn.textContent = orig; }
+  finally { btn.disabled = false; btn.textContent = orig; reload(); }
 }
-$("coResolve").onclick = coResolveDomains;
+$("coResolve").onclick = () => resolveAllDomains($("coResolve"), loadCompanies);
 
 // ── Accounts home: ONE ranked list across every monitor + a plain-English "why now" per company ──────
 // The SDR's default screen. Calls /api/companies with NO kind/client (unified cross-kind list). "Why now"
@@ -1409,18 +1458,7 @@ $("homePrev").onclick = () => { homeState.offset = Math.max(0, homeState.offset 
 $("homeNext").onclick = () => { homeState.offset += homeState.limit; loadHome(); };
 let homeSearchT;
 $("homeSearch").oninput = () => { clearTimeout(homeSearchT); homeSearchT = setTimeout(() => { homeState.q = $("homeSearch").value.trim(); homeState.offset = 0; loadHome(); }, 250); };
-$("homeResolve").onclick = async () => {
-  const missing = [...$("homeRows").querySelectorAll(".co-addom")].map(b => b.dataset.company);
-  if (!missing.length) return toast("Every company on this page already has a domain");
-  const btn = $("homeResolve"), orig = btn.textContent; btn.disabled = true; btn.textContent = `Resolving ${missing.length}…`;
-  try {
-    const res = await fetch("/api/companies/resolve-domains", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ companies: missing }) });
-    const data = await res.json();
-    if (!res.ok) return toast(data.error || "Resolve failed", true);
-    toast(`Found ${data.resolved.length} domain${data.resolved.length === 1 ? "" : "s"}${data.failed.length ? ` · ${data.failed.length} not found` : ""}`);
-    loadHome();
-  } catch (e) { toast("Resolve failed: " + e.message, true); } finally { btn.disabled = false; btn.textContent = orig; }
-};
+$("homeResolve").onclick = () => resolveAllDomains($("homeResolve"), loadHome);
 // "+ Add companies" — one front door to the three existing create flows.
 $("homeAddBtn").onclick = (e) => { e.stopPropagation(); const m = $("homeAddMenu"); const open = !m.hidden; m.hidden = open; $("homeAddBtn").setAttribute("aria-expanded", String(!open)); };
 document.addEventListener("click", () => { const m = $("homeAddMenu"); if (m && !m.hidden) { m.hidden = true; $("homeAddBtn").setAttribute("aria-expanded", "false"); } });
@@ -2986,6 +3024,7 @@ async function openSettings() {
   $("setNotify").checked = localStorage.getItem(NOTIFY_KEY) === "1"; paintNotifyGuide();
   $("setAutoQuit").checked = !!s.autoShutdown; paintAutoQuitGuide();
   $("setChKey").value = s.companiesHouseKey || "";
+  $("setAutoResolve").checked = s.autoResolveDomains !== false;
   $("settingsMsg").textContent = "";
   refreshTechCount();
   $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
@@ -3018,7 +3057,7 @@ $("settingsBtn").onclick = openSettings;
 $("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
 $("settingsSave").onclick = async () => {
   setMsg("Saving…", false);
-  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, companiesHouseKey: $("setChKey").value.trim() };
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, companiesHouseKey: $("setChKey").value.trim(), autoResolveDomains: $("setAutoResolve").checked };
   const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json();
   if (!res.ok) return setMsg(data.error || "Save failed", true);
@@ -3033,6 +3072,19 @@ function paintAutoQuitGuide() {
     ? "Closing the last window quits the app a few seconds later. A reload or a second open tab won't quit it."
     : "The app keeps running in the background (still collecting signals) after you close the window. Use <b>Stop Signal Engine</b> to quit it.";
 }
+// "Test key" — saves the typed key first (so you test what's in the box), then probes Companies House
+// once and reports a precise diagnosis inline.
+$("setChKeyTest").onclick = async () => {
+  const btn = $("setChKeyTest"), g = $("chKeyGuide");
+  btn.disabled = true; btn.textContent = "Testing…";
+  try {
+    const res = await fetch("/api/companies-house/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: $("setChKey").value.trim() }) });
+    const d = await res.json();
+    g.innerHTML = d.ok ? `<span style="color:var(--good)">✓ ${esc(d.message)}</span>` : `<span style="color:var(--danger)">${esc(d.message)}</span>`;
+    toast(d.ok ? "Companies House key works" : "Key test failed — see the note under the field", !d.ok);
+  } catch { toast("Couldn't run the test", true); }
+  finally { btn.disabled = false; btn.textContent = "Test key"; }
+};
 $("setAutoQuit").onchange = async () => {
   paintAutoQuitGuide();
   try {

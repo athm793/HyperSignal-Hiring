@@ -101,7 +101,7 @@
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           Bulk check signals
         </button>
-        <button class="linklike" id="homeResolve" data-tip="Auto-find a website for companies missing one — guessed from the name and verified. Resolved domains are marked 'auto'.">Resolve domains</button>
+        <button class="linklike" id="homeResolve" data-tip="Auto-find websites for EVERY company missing one — across all pages, not just this one. Guessed from the name and verified against the site; found domains are marked 'auto'.">Resolve domains</button>
         <div class="home-add-wrap">
           <button class="btn primary" id="homeAddBtn" type="button" aria-haspopup="true" aria-expanded="false">+ Add companies</button>
           <div class="home-add-menu" id="homeAddMenu" hidden role="menu">
@@ -222,7 +222,7 @@
           <button class="linklike" id="verifyBtn" data-tip="Re-check open postings' URLs; close any that return 404/gone">Verify open</button>
           <button class="linklike" id="dedupeBtn" data-tip="Merge duplicate postings — the same role appearing more than once — into a single row">Remove duplicates</button>
           <button class="linklike bulk-toggle" id="coBulk" data-bulk-toggle="companies" style="display:none" data-tip="Pick several companies and check all their sales signals in one run">Bulk check signals</button>
-          <button class="linklike" id="coResolve" style="display:none" data-tip="Auto-find a website for companies missing one — guessed from the name and verified. Resolved domains are marked 'auto'.">Resolve domains</button>
+          <button class="linklike" id="coResolve" style="display:none" data-tip="Auto-find websites for EVERY company missing one — across all pages, not just this one. Guessed from the name and verified against the site; found domains are marked 'auto'.">Resolve domains</button>
           <button class="linklike" id="coExport" style="display:none" data-tip="Download every company in view as CSV">Export CSV</button>
           <button class="linklike" id="coCopy" style="display:none" data-tip="Copy company + domain list to the clipboard">Copy list</button>
           <button class="linklike" id="restoreBtn" style="display:none"></button>
@@ -679,6 +679,10 @@
         <div class="ac-results" id="scResults">
           <table class="ac"><thead id="scHead"></thead><tbody id="scBody"></tbody></table>
         </div>
+        <div class="pager">
+          <span class="info" id="scPageInfo"></span>
+          <div class="ctrls"><button id="scPagePrev">‹ Prev</button><span class="page" id="scPageNum"></span><button id="scPageNext">Next ›</button></div>
+        </div>
       </div>
     </div>
 
@@ -808,11 +812,20 @@
       <div class="guide" id="autoQuitGuide"></div>
     </div>
 
+    <div class="sec">Company websites</div>
+    <div class="field">
+      <label class="check"><input type="checkbox" id="setAutoResolve" /> Auto-find missing websites after each fetch <span class="tip" data-tip="After every fetch, quietly looks up websites for a small batch of companies that don't have one yet (guessed from the name, verified against the site). Companies it can't find are retried a week later. Turn off if you'd rather resolve manually with the 'Resolve domains' button.">i</span></label>
+      <div class="guide">Websites unlock signal checks and the "why now" chips. You can also run <b>Resolve domains</b> on Home at any time — it works through every company missing one.</div>
+    </div>
+
     <div class="sec">UK filings (Companies House)</div>
     <div class="field">
-      <label>API key <span class="tip" data-tip="Powers the 'Raised (UK filing)' signal — new share-issue filings at UK Companies House, the UK equivalent of SEC filings. Get a free key: register at developer.company-information.service.gov.uk and create a REST API application. Leave empty and this signal simply stays off — nothing breaks.">i</span></label>
-      <input type="password" id="setChKey" autocomplete="off" placeholder="empty = UK filings signal off" style="max-width:300px" />
-      <div class="guide">Free from <b>developer.company-information.service.gov.uk</b> — takes ~2 minutes. Only needed for the UK share-allotment signal.</div>
+      <label>API key <span class="tip" data-tip="Powers the 'Raised (UK filing)' signal — new share-issue filings at UK Companies House, the UK equivalent of SEC filings. Get a free key at developer.company-information.service.gov.uk: create an application in the LIVE environment (not Sandbox) of type REST API (not Stream), then copy its key. Leave empty and this signal simply stays off — nothing breaks.">i</span></label>
+      <div class="inline" style="gap:8px;align-items:center">
+        <input type="password" id="setChKey" autocomplete="off" placeholder="empty = UK filings signal off" style="max-width:300px" />
+        <button class="btn" id="setChKeyTest" type="button">Test key</button>
+      </div>
+      <div class="guide" id="chKeyGuide">Free from <b>developer.company-information.service.gov.uk</b> — create a <b>Live</b> (not Sandbox) <b>REST</b> application, ~2 minutes. Only needed for the UK share-allotment signal.</div>
     </div>
 
     <div class="sec">Old jobs</div>

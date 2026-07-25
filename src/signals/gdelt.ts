@@ -64,11 +64,18 @@ export const gdeltProducer: SignalProducer = {
         // GDELT returns its rate-limit/error pages WITH status 200 — never res.json() directly.
         const text = await res.text();
         let data: { articles?: GdeltArticle[] };
-        try { data = JSON.parse(text); } catch { throw new Error("non-JSON response"); }
+        try { data = JSON.parse(text); }
+        catch {
+          // Their limiter page: back the whole queue off a minute so a bulk check doesn't burn every
+          // remaining domain into the same wall, and report the cause precisely.
+          if (/limit requests|please limit/i.test(text)) { gdeltLastCall = Date.now() + 60000; throw new Error("rate-limited"); }
+          throw new Error("non-JSON response");
+        }
         return Array.isArray(data?.articles) ? data.articles : [];
       });
-    } catch {
-      return { facts: { GDELT: "feed unavailable — will retry next scan" }, signals: [] }; // state untouched
+    } catch (e) {
+      const limited = (e as Error).message === "rate-limited";
+      return { facts: { GDELT: limited ? "rate-limited by GDELT — backing off a minute, will retry" : "feed unavailable — will retry next scan" }, signals: [] }; // state untouched
     }
 
     // Precision filter + in-batch dedupe (GDELT is heavily syndicated — same wire story on 20 domains).
@@ -83,26 +90,32 @@ export const gdeltProducer: SignalProducer = {
       seenUrl.add(uk); seenTitle.add(tk); matched.push(a);
     }
 
-    const facts: Record<string, string> = {
-      "GDELT funding (45d)": String(matched.length),
-      ...(matched.length ? { Notable: matched.slice(0, 2).map((a) => String(a.title).slice(0, 70)).join(" · ") } : {}),
-    };
+    // Facts LIST the actual matched headlines (title + link — the UI linkifies), not just a count.
+    const facts: Record<string, string> = { "GDELT funding (45d)": String(matched.length) };
+    matched.slice(0, 5).forEach((a, n) => {
+      const where = a.sourcecountry ? ` (${a.sourcecountry})` : "";
+      facts[`${n + 1}. Funding${where}`] = `${String(a.title).slice(0, 110)} ${String(a.url)}`;
+    });
 
     const state: Record<string, string> = {};
     for (const a of matched) { state[`seen:${hash(String(a.url))}`] = "1"; state[`t:${hash(normTitleKey(String(a.title)))}`] = "1"; }
     const prior = dbGetDomainState(domain, "gdelt");
     const signals: SignalDraft[] = [];
-    if (prior.size > 0) {
+    const draft = (a: GdeltArticle, dedupKey: string): SignalDraft => ({
+      dedupKey, type: "gdelt-funding",
+      title: String(a.title).slice(0, 140), company, url: String(a.url),
+      observedAt: seendateToIso(a.seendate),
+      detail: { sourceCountry: a.sourcecountry || null, language: a.language || null, source: a.domain || null },
+    });
+    if (ctx.snapshot) {
+      // One-off CHECK snapshot: emit the current matched items (check-scoped keys — see news.ts).
+      for (const a of matched.slice(0, MAX_SIGNALS)) signals.push(draft(a, `gdeltsnap:${domain}:${hash(String(a.url))}`));
+    } else if (prior.size > 0) {
       let n = 0;
       for (const a of matched) {
         if (prior.has(`seen:${hash(String(a.url))}`) || prior.has(`t:${hash(normTitleKey(String(a.title)))}`)) continue;
         if (++n > MAX_SIGNALS) break;
-        signals.push({
-          dedupKey: `gdelt-funding:${domain}:${hash(String(a.url))}`, type: "gdelt-funding",
-          title: String(a.title).slice(0, 140), company, url: String(a.url),
-          observedAt: seendateToIso(a.seendate),
-          detail: { sourceCountry: a.sourcecountry || null, language: a.language || null, source: a.domain || null },
-        });
+        signals.push(draft(a, `gdelt-funding:${domain}:${hash(String(a.url))}`));
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "gdelt", state); // readonly probe: don't consume the diff baseline

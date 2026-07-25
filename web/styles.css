@@ -801,6 +801,17 @@
   .roster .rnote { display: block; color: var(--faint); font-size: 11px; font-weight: 400; }
   @media (max-width: 520px) { .roster { grid-template-columns: 1fr; } }
 
+  /* Signal-check results grid: expandable rows + linkified facts */
+  .sc-xrow { cursor: pointer; transition: background var(--dur-fast); }
+  .sc-xrow:hover { background: var(--bg); }
+  .sc-xrow.collapsed td .sc-fact:nth-of-type(n+3) { display: none; }   /* collapsed = first 2 lines per cell */
+  .sc-xrow:not(.collapsed) .sc-more { display: none; }
+  .sc-more { font-size: 11px; color: var(--accent); margin-top: 2px; }
+  .sc-caret { display: inline-flex; margin-right: 6px; vertical-align: -2px; color: var(--faint); transition: transform var(--dur-fast); transform: rotate(-90deg); }
+  .sc-xrow:not(.collapsed) .sc-caret { transform: rotate(0deg); color: var(--accent); }
+  .sc-caret .ic { width: 13px; height: 13px; }
+  .sc-link { font-size: 11px; white-space: nowrap; }
+
   /* signal title → source link (external article/filing/board the signal came from) */
   .sig-title .sig-src { color: var(--ink); text-decoration: none; }
   .sig-title .sig-src:hover { color: var(--accent); text-decoration: underline; }

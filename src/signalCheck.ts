@@ -63,7 +63,7 @@ export async function runSignalCheck(
         // shared domain_state baseline — that snapshot is owned by continuous monitoring, and consuming
         // it here would make a watchlist watching the same domain miss its next diff. (A first-ever probe
         // has no prior baseline to diff against anyway, so state-diff signals were never meaningful here.)
-        const { facts, signals, flag } = await producer.check(domain, { stop: () => !!control?.stopped, company, readonly: true });
+        const { facts, signals, flag } = await producer.check(domain, { stop: () => !!control?.stopped, company, readonly: true, snapshot: true });
         r.facts[producer.key] = facts;
         if (flag) dbSetDomainFlag(domain, producer.key, flag.hit, flag.summary); // populate the current-state filter flag
 

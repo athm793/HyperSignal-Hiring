@@ -8,6 +8,7 @@
 import { safeFetch } from "./safeFetch.ts";
 import { companyNameMatches } from "./signals/company.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
+import { dbCompaniesMissingDomain, dbSetCompanyDomain, dbGetCompanyDomain, dbMarkResolveFailed } from "./db.ts";
 
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
 const TLDS = ["com", "io", "co", "ai", "net", "org"]; // most common first — we stop at the first verified hit
@@ -41,6 +42,50 @@ function siteNames(html: string): string[] {
   if (title) out.push(title.replace(/\s+/g, " ").trim());
   if (og) out.push(og.replace(/\s+/g, " ").trim());
   return out;
+}
+
+/** Resolve a batch of specific company names (bounded concurrency). Skips manual overrides; records a
+ *  negative-cache entry for failures so they aren't retried for a week. Shared by the API route. */
+export async function resolveCompanyBatch(names: string[]): Promise<{ resolved: Array<{ company: string; domain: string }>; failed: string[] }> {
+  const resolved: Array<{ company: string; domain: string }> = [];
+  const failed: string[] = [];
+  let idx = 0;
+  const worker = async () => {
+    while (idx < names.length) {
+      const company = names[idx++]!;
+      if (dbGetCompanyDomain(company)?.source === "manual") continue; // never override a user-set domain
+      try {
+        const domain = await resolveCompanyDomain(company);
+        if (domain) { dbSetCompanyDomain(company, domain, "auto"); resolved.push({ company, domain }); }
+        else { dbMarkResolveFailed(company); failed.push(company); }
+      } catch { dbMarkResolveFailed(company); failed.push(company); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(5, names.length) }, worker));
+  return { resolved, failed };
+}
+
+/** Work through the WHOLE missing-domain backlog one bounded batch at a time. Returns what happened
+ *  plus how many remain, so callers (UI loop / post-fetch hook) can continue or report honestly. */
+export async function resolveMissingDomains(max: number): Promise<{ resolved: Array<{ company: string; domain: string }>; failed: string[]; remaining: number }> {
+  const { items } = dbCompaniesMissingDomain(Math.max(1, Math.min(max, 60)));
+  if (!items.length) return { resolved: [], failed: [], remaining: 0 };
+  const { resolved, failed } = await resolveCompanyBatch(items);
+  return { resolved, failed, remaining: dbCompaniesMissingDomain(1).total };
+}
+
+// Post-fetch auto-resolve: at most one run at a time (fetches can overlap), bounded batch per fetch.
+let autoResolveBusy = false;
+export async function autoResolveAfterFetch(batch = 15): Promise<void> {
+  if (autoResolveBusy) return;
+  autoResolveBusy = true;
+  try {
+    const r = await resolveMissingDomains(batch);
+    if (r.resolved.length || r.failed.length) {
+      console.log(`[resolver] post-fetch: +${r.resolved.length} domain(s), ${r.failed.length} not found, ${r.remaining} still missing`);
+    }
+  } catch (e) { console.warn(`[resolver] post-fetch failed: ${(e as Error).message}`); }
+  finally { autoResolveBusy = false; }
 }
 
 /** Resolve one company name → a VERIFIED bare domain, or null if none of the candidates prove out.

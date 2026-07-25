@@ -33,6 +33,20 @@ const stripSuffix = (s: string) => s.replace(/[,.]?\s+(LTD|LIMITED|PLC|LLP|LP)\.
 
 interface ChFiling { transaction_id: string; date: string; type: string; description?: string }
 
+/** One cheap live probe of the saved key — powers the Settings "Test key" button so a rejected key
+ *  gets a precise diagnosis instead of a per-row error in the check grid. */
+export async function testCompaniesHouseKey(): Promise<{ ok: boolean; message: string }> {
+  const key = dbGetSettings().companiesHouseKey.trim();
+  if (!key) return { ok: false, message: "No API key saved yet." };
+  try {
+    const res = await fetch(`${API}/search/companies?q=stripe&items_per_page=1`, { headers: authHeaders(key), signal: AbortSignal.timeout(10000) });
+    if (res.status === 401) return { ok: false, message: "Key rejected (401). Most common causes: the application was created in the SANDBOX environment (it must be Live), or it's a Stream key (it must be a REST key). Create a Live REST application and copy its key." };
+    if (res.status === 429) return { ok: false, message: "Rate limited (429) — the key works but you've hit the 600-requests-per-5-minutes limit. Try again shortly." };
+    if (!res.ok) return { ok: false, message: `Companies House replied HTTP ${res.status} — the key may be fine; try again shortly.` };
+    return { ok: true, message: "Key works — the UK filings signal is live." };
+  } catch { return { ok: false, message: "Couldn't reach Companies House — check your connection and try again." }; }
+}
+
 async function resolveCompanyNumber(company: string, key: string): Promise<{ number: string; title: string } | null> {
   const data = (await chGet(`/search/companies?q=${encodeURIComponent(company)}&items_per_page=10`, key)) as
     { items?: Array<{ company_number?: string; title?: string; company_status?: string }> } | null;

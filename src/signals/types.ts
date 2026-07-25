@@ -37,6 +37,10 @@ export interface ProducerCtx {
   // set, producers still return facts + the current-state flag but skip dbReplaceDomainState — otherwise
   // the probe consumes the diff and a watchlist monitoring the same domain later would miss that signal.
   readonly?: boolean;
+  // One-off CHECK semantics: a check is a snapshot of what's true NOW, so list-producers (news/GDELT)
+  // emit their current interesting items as signals even with no baseline — under a check-scoped
+  // dedupKey so they can never ON CONFLICT-block a later watchlist diff of the same story.
+  snapshot?: boolean;
 }
 
 export interface SignalProducer {

@@ -93,10 +93,12 @@ export const newsProducer: SignalProducer = {
     const classed = recent.map((i) => ({ ...i, type: classify(i.title) }));
     const interesting = classed.filter((i) => i.type !== "news-other");
 
-    const facts: Record<string, string> = {
-      [`News (${WINDOW_DAYS}d)`]: String(recent.length),
-      ...(interesting.length ? { "Notable": interesting.slice(0, 2).map((i) => i.title.slice(0, 70)).join(" · ") } : {}),
-    };
+    // Facts LIST the actual classified headlines (title + link — the UI linkifies), not just a count.
+    const facts: Record<string, string> = { [`News (${WINDOW_DAYS}d)`]: String(recent.length) };
+    interesting.slice(0, 5).forEach((i, n) => {
+      const cls = i.type.replace(/^news-/, "");
+      facts[`${n + 1}. ${cls[0]!.toUpperCase() + cls.slice(1)}`] = `${i.title.slice(0, 110)} ${i.link}`;
+    });
 
     const state: Record<string, string> = { _v: "2" };
     for (const i of classed) { state[`seen:${hash(i.link)}`] = i.type; state[`t:${hash(normTitleKey(i.title))}`] = i.type; }
@@ -105,18 +107,22 @@ export const newsProducer: SignalProducer = {
     // "new" and flood the feed. Re-baseline silently for one scan (same cost as any first scan).
     const upgrading = prior.size > 0 && !prior.has("_v");
     const signals: SignalDraft[] = [];
-    if (prior.size > 0 && !upgrading) {
+    const draft = (i: (typeof interesting)[number], dedupKey: string): SignalDraft => {
+      const t = new Date(i.date).getTime();
+      return { dedupKey, type: i.type, title: i.title.slice(0, 140), company, url: i.link,
+        observedAt: isFinite(t) ? new Date(t).toISOString() : null,
+        detail: { source: i.source || null, class: i.type } };
+    };
+    if (ctx.snapshot) {
+      // One-off CHECK: a snapshot of what's true now — emit the current classified items themselves
+      // (check-scoped "newsnap:" keys so a later watchlist diff of the same story is never blocked).
+      for (const i of interesting.slice(0, MAX_SIGNALS)) signals.push(draft(i, `newsnap:${domain}:${hash(i.link)}`));
+    } else if (prior.size > 0 && !upgrading) {
       let n = 0;
       for (const i of interesting) {
         if (prior.has(`seen:${hash(i.link)}`) || prior.has(`t:${hash(normTitleKey(i.title))}`)) continue;
         if (++n > MAX_SIGNALS) break;
-        const t = new Date(i.date).getTime();
-        signals.push({
-          dedupKey: `news:${domain}:${hash(i.link)}`, type: i.type,
-          title: i.title.slice(0, 140), company, url: i.link,
-          observedAt: isFinite(t) ? new Date(t).toISOString() : null,
-          detail: { source: i.source || null, class: i.type },
-        });
+        signals.push(draft(i, `news:${domain}:${hash(i.link)}`));
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "news", state); // readonly probe: don't consume the diff baseline

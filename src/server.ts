@@ -13,6 +13,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
+import { testCompaniesHouseKey } from "./signals/companiesHouse.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
 import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
@@ -27,7 +28,7 @@ import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { safeFetch } from "./safeFetch.ts";
-import { resolveCompanyDomain } from "./domainResolver.ts";
+import { resolveCompanyBatch, resolveMissingDomains, autoResolveAfterFetch } from "./domainResolver.ts";
 import { randomUUID } from "node:crypto";
 import type { SearchSpec } from "./types.ts";
 
@@ -329,26 +330,21 @@ export function startServer(port: number): void {
   // Auto-resolve domains for companies that have none: guess candidates from the name, fetch each
   // homepage, and store ONLY a verified match (source 'auto', badged in the UI). Bounded concurrency;
   // never overwrites a manual override. Fetches are async I/O so the server stays responsive throughout.
+  // Resolve missing company websites. Two modes:
+  //  { companies: [...] }      — resolve these specific names (page-scoped callers).
+  //  { all: true, max?: 40 }   — one bounded batch of the WHOLE missing-domain backlog; returns
+  //                              `remaining` so the UI loops with live progress until it hits 0.
   app.post("/api/companies/resolve-domains", async (req, res) => {
+    if (req.body?.all === true) {
+      const max = Math.max(1, Math.min(Number(req.body.max) || 40, 60));
+      const r = await resolveMissingDomains(max);
+      return res.json({ ok: true, ...r });
+    }
     const names = Array.isArray(req.body?.companies)
       ? [...new Set((req.body.companies as unknown[]).map((x) => String(x).trim()).filter(Boolean))].slice(0, 60) : [];
-    if (!names.length) return res.status(400).json({ error: "provide companies[]" });
-    const resolved: Array<{ company: string; domain: string }> = [];
-    const failed: string[] = [];
-    let idx = 0;
-    const worker = async () => {
-      while (idx < names.length) {
-        const company = names[idx++]!;
-        if (dbGetCompanyDomain(company)?.source === "manual") continue; // don't override a user-set domain
-        try {
-          const domain = await resolveCompanyDomain(company);
-          if (domain) { dbSetCompanyDomain(company, domain, "auto"); resolved.push({ company, domain }); }
-          else failed.push(company);
-        } catch { failed.push(company); }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(5, names.length) }, worker));
-    res.json({ ok: true, resolved, failed });
+    if (!names.length) return res.status(400).json({ error: "provide companies[] or all:true" });
+    const r = await resolveCompanyBatch(names);
+    res.json({ ok: true, ...r });
   });
 
   // Triage: star / unstar a job (per-job flag; starred jobs sort first everywhere).
@@ -463,7 +459,8 @@ export function startServer(port: number): void {
     const cur = dbGetSettings();
     const autoShutdown = typeof b.autoShutdown === "boolean" ? b.autoShutdown : cur.autoShutdown;
     const companiesHouseKey = typeof b.companiesHouseKey === "string" ? b.companiesHouseKey.trim().slice(0, 200) : cur.companiesHouseKey;
-    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey };
+    const autoResolveDomains = typeof b.autoResolveDomains === "boolean" ? b.autoResolveDomains : cur.autoResolveDomains;
+    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey, autoResolveDomains };
     dbSaveSettings(next);
     setGateProfile(next.fetchSpeed); // apply the speed dial to the live gate immediately
     res.json({ ok: true, ...next, oldJobCount: dbCountOldJobs(days) });
@@ -502,6 +499,16 @@ export function startServer(port: number): void {
     dbSaveSettings({ ...dbGetSettings(), autoShutdown: enabled });
     if (!enabled) cancelAutoQuit(); // turning it off cancels any pending shutdown
     res.json({ ok: true, autoShutdown: enabled });
+  });
+
+  // Test the Companies House key (optionally saving a newly-typed one first) — one cheap live probe
+  // with a precise diagnosis, so a bad key is caught in Settings instead of erroring on every check row.
+  app.post("/api/companies-house/test", async (req, res) => {
+    const typed = typeof req.body?.key === "string" ? req.body.key.trim().slice(0, 200) : null;
+    if (typed !== null && typed !== dbGetSettings().companiesHouseKey) {
+      dbSaveSettings({ ...dbGetSettings(), companiesHouseKey: typed });
+    }
+    res.json(await testCompaniesHouseKey());
   });
 
   // Live count of jobs older than ?days (for the settings preview, before saving).
@@ -782,6 +789,8 @@ export function startServer(port: number): void {
           try { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }
           catch (e) { console.warn(`[signals:${name}] ${(e as Error).message}`); }
         }
+        // Auto-find websites for newly-seen companies missing one (Settings toggle; bounded batch).
+        if (dbGetSettings().autoResolveDomains) void autoResolveAfterFetch();
       })
       .catch((e) => console.warn(`[fetch:${name}] ${(e as Error).message}`));
     res.json({ started: true });

@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { runClientSources } from "./ingest.ts";
 import { deliver, deliverSignals, isRealtime } from "./delivery.ts";
 import { runClientSignals } from "./signals/index.ts";
+import { autoResolveAfterFetch } from "./domainResolver.ts";
 import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 
@@ -107,6 +108,8 @@ export function startSchedules(clients: ClientConfig[]): number {
           if (fresh && isRealtime(client)) await deliverSignals(client);
         } catch (e) { console.error(`[scheduler] ${client.name} signals failed: ${(e as Error).message}`); }
       }
+      // Auto-find websites for companies missing one (Settings toggle; bounded batch, self-throttled).
+      if (dbGetSettings().autoResolveDomains) void autoResolveAfterFetch();
     };
 
     const timers = buildFetchTimers(client, () => { void fire(); });
