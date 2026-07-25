@@ -2,7 +2,7 @@
 // Order: the jobs DB's own knowledge (most-seen company name on that domain) → the homepage <title>
 // → the domain stem. Cached in-memory per process (names don't churn mid-run).
 import { db } from "../db.ts";
-import { foldDiacritics } from "../geo.ts";
+import { foldDiacritics, stripLegalSuffix } from "../geo.ts";
 import { safeFetch } from "../safeFetch.ts";
 
 const cache = new Map<string, string>();
@@ -69,6 +69,44 @@ export function companyNameMatches(company: string, text: string): boolean {
   if (c.length < floor) return false;
   return new RegExp(`(^|[\\s"'(\\[{])${reEsc(c)}($|[\\s"'.,;:!?)\\]}])`, "i")
     .test(foldDiacritics(text).toLowerCase());
+}
+
+/**
+ * Match two ENTITY NAMES - a resolved company name against a registry's name for a legal entity
+ * (an SEC filer, a Companies House title, a WARN employer). That is a different question from the
+ * one companyNameMatches answers, and using it here was the bug.
+ *
+ * companyNameMatches asks "does this name appear as a whole word inside this text?", which is right
+ * for a headline and badly wrong for an entity name: it lets a registry entry that merely ENDS with
+ * the brand pass as the brand. EDGAR's full-text search returned the filer "Pantera Opportunities
+ * Fund SP Stripe" for company "Stripe", the whole-word test said yes, and the feed reported a
+ * Pantera fund's Form D as Stripe raising money.
+ *
+ * A registered name is built by APPENDING qualifiers to the brand - "Notion Labs, Inc.", "Monzo Bank
+ * Limited", "Datadog Holdings" - never by prepending them. So the test is: after folding accents,
+ * stripping legal suffixes and dropping a leading article, one name must be a WORD-BOUNDED PREFIX of
+ * the other. "notion labs" starts with "notion" (yes); "pantera opportunities fund sp stripe" does
+ * not start with "stripe" (no).
+ *
+ * Same bias as companyNameMatches: a missed match is a quiet feed, a false match is a bogus signal.
+ */
+export function companyEntityMatches(a: string, b: string): boolean {
+  const norm = (x: string) => stripLegalSuffix(foldDiacritics(String(x ?? "")).toLowerCase())
+    .replace(/^(the|le|la|el|het)\s+/, "")     // "The Trade Desk" vs "Trade Desk"
+    .replace(/[^\p{L}\p{N}]+/gu, " ")          // punctuation carries no meaning in a legal name
+    .replace(/\s+/g, " ").trim();
+  const x = norm(a), y = norm(b);
+  if (!x || !y) return false;
+  // Same length floor as the free-text matcher, for the same reason: 3 letters is not distinctive.
+  const cjk = HAN_KANA.test(x) || HAN_KANA.test(y), hangul = HANGUL.test(x) || HANGUL.test(y);
+  const floor = cjk ? 2 : hangul ? 3 : 4;
+  if ([...x].length < floor || [...y].length < floor) return false;
+  if (x === y) return true;
+  // The prefix must end on a word boundary, so "note" never matches "notebook". CJK has no spaces,
+  // so there the bare prefix IS the boundary (the same concession companyNameMatches makes).
+  const pre = (long: string, short: string) =>
+    long.startsWith(short) && (cjk || hangul || long[short.length] === " ");
+  return pre(x, y) || pre(y, x);
 }
 
 export async function resolveCompanyName(domain: string): Promise<string> {

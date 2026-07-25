@@ -10,7 +10,7 @@
 // The "what it's about" summary is built from jobs + closure/temporary flags (the aggregate has no
 // free-text reason field). Recent notices only (or future-dated — WARN is advance notice); the
 // matched listing name is always shown so a fuzzy name match is visible, never silent.
-import { companyNameMatches } from "./company.ts";
+import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)";
@@ -159,12 +159,13 @@ export const warnProducer: SignalProducer = {
     if (!rows.length) return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] };
     const cq = squash(company);
     if (cq.length < 4) return { facts: { WARN: "name too short to match safely" }, signals: [] };
-    // Match a filer either by exact squashed-name equality (handles punctuation/suffix noise) OR by a
-    // whole-word/phrase match on the original names — never a bare substring, so "meta" no longer
-    // hits "Metabolic Labs" and "apple" no longer hits "Applebee's".
-    const hits = rows.filter((r) => {
-      return squash(r.company) === cq || companyNameMatches(company, r.company) || companyNameMatches(r.company, company);
-    }).sort((a, b) => (a.date < b.date ? 1 : -1));
+    // A WARN filer name is a registered employer name, so this is entity-to-entity: exact squashed
+    // equality (handles punctuation/suffix noise), else a word-bounded prefix match. The free-text
+    // matcher accepted any employer name that merely CONTAINED the brand as a word, so an unrelated
+    // "<Something> Notion <Something>" filing could be filed under notion.so. "meta" not hitting
+    // "Metabolic Labs" and "apple" not hitting "Applebee's" still hold — a prefix is stricter.
+    const hits = rows.filter((r) => squash(r.company) === cq || companyEntityMatches(company, r.company))
+      .sort((a, b) => (a.date < b.date ? 1 : -1));
 
     const facts: Record<string, string> = {
       WARN: hits.length

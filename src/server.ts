@@ -10,7 +10,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
-  dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
+  dbCheckCounters, dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
@@ -1047,7 +1047,9 @@ export function startServer(port: number): void {
   // fan out live updates to subscribed SSE clients. A run survives a tab close; reconnecting
   // re-syncs from the DB snapshot then tails live events.
   const ACCOUNT_CAP = Number(process.env.ACCOUNT_MAX ?? 10000); // batched+cached, so a high ceiling is fine
-  interface AcRun { control: { stopped: boolean; paused?: boolean }; hits: AccountHit[]; listeners: Set<(e: string, d: unknown) => void> }
+  // No cumulative hits array: the reconnect snapshot is served from the DB (GET .../stream reads
+  // dbGetAccountSearch), and holding a second copy of a 9,588-domain run in memory bought nothing.
+  interface AcRun { control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
   const acRuns = new Map<string, AcRun>();
 
   function startAccountRun(id: string, name: string, domains: string[], search: SearchSpec, maxPages: number, scrapeDescriptions = false, resume = false) {
@@ -1056,7 +1058,7 @@ export function startServer(port: number): void {
     const uniqueTotal = new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean)).size;
     const params = { mode: "domain", domains, search, maxPages, scrapeDescriptions };
     if (resume) dbFinishAccountSearch(id, "running"); else dbCreateAccountSearch(id, name, params, uniqueTotal); // resume reuses the existing row (keeps its hits)
-    const run: AcRun = { control: { stopped: false }, hits: [], listeners: new Set() };
+    const run: AcRun = { control: { stopped: false }, listeners: new Set() };
     acRuns.set(id, run);
     const acKey = accountKey(id);
     let lastP: AccountProgress | undefined;
@@ -1064,7 +1066,9 @@ export function startServer(port: number): void {
     // (alongside Client/Account Monitoring fetches). Its prominent progress stays in the detail view.
     fetchStarted(acKey, { client: name, kind: "account-check", total: uniqueTotal });
     const runId = dbStartRun(acKey, name, "account-check"); // run-history row (System panel)
-    const acTotals = () => ({ fetched: lastP?.totalHits ?? run.hits.length, fresh: lastP?.totalHits ?? run.hits.length, matched: lastP?.found ?? 0 });
+    // Read the stored counters rather than the last progress tick: a resumed run restarts its own
+    // checked/found/totalHits at zero, so the tick under-reports everything the first pass did.
+    const acTotals = () => { const c = dbCheckCounters("account_searches", id); return { fetched: c.totalHits, fresh: c.totalHits, matched: c.found }; };
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
     (async () => {
       try {
@@ -1073,7 +1077,6 @@ export function startServer(port: number): void {
           originTag: "ac:" + id, // stamp newly-inserted jobs → "Matched by" attribution in the Jobs database
           control: run.control,
           onProgress: (p: AccountProgress) => {
-            run.hits.push(...p.newHits);   // in-memory only: the SSE snapshot for a late-joining tab
             lastP = p;
             // Append the DELTA. This used to hand over the whole cumulative array, which the DB layer
             // re-serialised into one column on every callback — 25.8 GB of writes on a real 9,588-domain
@@ -1110,7 +1113,7 @@ export function startServer(port: number): void {
   }
 
   // ---- Signal checks: multi-signal runs over an uploaded domain list (mirrors the account-check harness) ----
-  interface ScRun { control: { stopped: boolean; paused?: boolean }; results: SignalCheckDomainResult[]; listeners: Set<(e: string, d: unknown) => void> }
+  interface ScRun { control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
   const scRuns = new Map<string, ScRun>();
 
   function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false, webhook?: string, adCountry?: string) {
@@ -1118,22 +1121,21 @@ export function startServer(port: number): void {
     // adCountry is stored in params so the detail screen can show which region the run used — a result
     // grid that says "no ads" is only meaningful next to the region it was measured in.
     if (resume) dbFinishSignalCheck(id, "running"); else dbCreateSignalCheck(id, name, { domains, signals: signalKeys, webhook: webhook || "", adCountry: adCountry || "" }, uniqueTotal);
-    const run: ScRun = { control: { stopped: false }, results: [], listeners: new Set() };
+    const run: ScRun = { control: { stopped: false }, listeners: new Set() };
     scRuns.set(id, run);
     const scKey = "sc:" + id;
     let lastP: SignalCheckProgress | undefined;
     fetchStarted(scKey, { client: name, kind: "signal-check", total: uniqueTotal }); // top-right dock
     const runId = dbStartRun(scKey, name, "signal-check");
-    const totals = () => ({ fetched: lastP?.totalHits ?? 0, fresh: lastP?.totalHits ?? 0, matched: lastP?.found ?? 0 });
+    const totals = () => { const c = dbCheckCounters("signal_checks", id); return { fetched: c.totalHits, fresh: c.totalHits, matched: c.found }; };
     const broadcast = (event: string, data: unknown) => { for (const l of run.listeners) l(event, data); };
     (async () => {
       try {
         await runSignalCheck(domains, signalKeys, {
           checkId: id, control: run.control, adCountry,
           onProgress: (p) => {
-            run.results.push(...p.newResults);
             lastP = p;
-            dbSignalCheckProgress(id, { checked: p.checked, found: p.found, totalHits: p.totalHits, results: run.results });
+            dbSignalCheckProgress(id, { newResults: p.newResults }); // delta only — see dbSignalCheckProgress
             broadcast("progress", p);
             fetchProgress(scKey, { completed: p.checked, fetched: p.totalHits, fresh: p.totalHits, matched: p.found });
           },

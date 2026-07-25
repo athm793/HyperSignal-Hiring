@@ -232,6 +232,17 @@ db.exec(`
     updated_at TEXT DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_signal_checks_created ON signal_checks(created_at DESC);
+  -- One row per checked domain, replacing the whole-array rewrite on the parent row. Same reason as
+  -- account_search_hits: a resumed run starts its in-memory array EMPTY and re-checks from scratch, so
+  -- writing the array back wiped every domain the rebuild could not reach again. Keyed by domain, so a
+  -- re-check updates its own row and a domain the resume never reaches keeps the result it already had.
+  -- signal_checks.results stays as a legacy column; nothing writes it any more.
+  CREATE TABLE IF NOT EXISTS signal_check_results (
+    check_id TEXT NOT NULL,
+    domain   TEXT NOT NULL,
+    result   TEXT NOT NULL,
+    PRIMARY KEY (check_id, domain)
+  );
   -- Current-state flag per (domain, producer): "does this company show signal X right now?" — powers
   -- the job-finder signal filters + the on-demand per-company check. Unlike the diff-based signals
   -- feed (baseline-suppressed), this captures present state (e.g. "running ads", "raised", "uses X").
@@ -489,6 +500,33 @@ export async function dbMigrate(): Promise<void> {
     }
     setMeta("migrate:account-hits", "1");
     if (moved) console.log(`[account] moved ${moved} hit(s) from ${rows.length} run(s) into account_search_hits`);
+  }
+
+  // 2c. The same move for signal checks: per-domain results out of signal_checks.results and into
+  //     signal_check_results, one row per domain. Same one-shot marker gate; the blob is blanked so
+  //     it stops riding along on every parent-row SELECT.
+  if (!getMeta("migrate:signal-check-results")) {
+    const rows = db.prepare("SELECT id, results FROM signal_checks WHERE results IS NOT NULL AND results <> '' AND results <> '[]'")
+      .all() as Array<{ id: string; results: string }>;
+    let moved = 0;
+    for (const r of rows) {
+      let items: Record<string, unknown>[] = [];
+      try { items = JSON.parse(r.results); } catch { continue; }  // unparseable legacy blob: leave it alone
+      if (!Array.isArray(items) || !items.length) continue;
+      db.exec("BEGIN");
+      try {
+        for (const it of items) {
+          insertSignalCheckResult.run(r.id, String(it?.domain ?? ""), JSON.stringify(it));
+          moved++;
+        }
+        db.prepare("UPDATE signal_checks SET results = '[]' WHERE id = ?").run(r.id);
+        updateSignalCheckProgress.run(r.id, r.id, r.id, r.id);
+        db.exec("COMMIT");
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+      await yieldToLoop();
+    }
+    setMeta("migrate:signal-check-results", "1");
+    if (moved) console.log(`[signal-check] moved ${moved} result(s) from ${rows.length} run(s) into signal_check_results`);
   }
 
   // 3. Repair rows written by the OLD insert path, which (unlike the backfill) did not apply
@@ -1456,9 +1494,48 @@ export function domainFlagExists(producers: string[], jobAlias = "j"): { clause:
 export function dbCreateSignalCheck(id: string, name: string, params: unknown, total: number): void {
   db.prepare("INSERT INTO signal_checks (id, name, params, total) VALUES (?, ?, ?, ?)").run(id, name, JSON.stringify(params), total);
 }
-export function dbSignalCheckProgress(id: string, p: { checked: number; found: number; totalHits: number; results: unknown[] }): void {
-  db.prepare("UPDATE signal_checks SET checked = ?, found = ?, total_hits = ?, results = ?, updated_at = datetime('now') WHERE id = ?")
-    .run(p.checked, p.found, p.totalHits, JSON.stringify(p.results), id);
+const insertSignalCheckResult = db.prepare(
+  `INSERT INTO signal_check_results (check_id, domain, result) VALUES (?, ?, ?)
+   ON CONFLICT(check_id, domain) DO UPDATE SET result = excluded.result`,
+);
+// Counters are DERIVED from signal_check_results rather than trusted from the caller. A resumed run
+// restarts its own checked/found/totalHits at zero and re-walks the list, so taking the caller's
+// numbers made a resume appear to lose everything it had already done until it caught up.
+const updateSignalCheckProgress = db.prepare(
+  `UPDATE signal_checks SET
+     checked    = (SELECT COUNT(*) FROM signal_check_results WHERE check_id = ?),
+     found      = (SELECT COUNT(*) FROM signal_check_results WHERE check_id = ? AND json_extract(result, '$.signals') > 0),
+     total_hits = (SELECT COALESCE(SUM(json_extract(result, '$.signals')), 0) FROM signal_check_results WHERE check_id = ?),
+     updated_at = datetime('now')
+   WHERE id = ?`,
+);
+/** Append the DELTA of newly-checked domains. Pass ONLY the results this callback produced — never
+ *  the cumulative array (see the signal_check_results comment for what that cost). */
+export function dbSignalCheckProgress(id: string, p: { newResults: Array<{ domain: string }> }): void {
+  if ("results" in p) {
+    throw new TypeError("dbSignalCheckProgress: `results` was replaced by `newResults` (pass only the new results, not the cumulative array)");
+  }
+  db.exec("BEGIN");
+  try {
+    for (const r of p.newResults) insertSignalCheckResult.run(id, String(r?.domain ?? ""), JSON.stringify(r));
+    updateSignalCheckProgress.run(id, id, id, id);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+}
+/** Every stored per-domain result for a check, oldest first. */
+export function dbSignalCheckResults(id: string): unknown[] {
+  const rows = db.prepare("SELECT result FROM signal_check_results WHERE check_id = ? ORDER BY rowid").all(id) as { result: string }[];
+  const out: unknown[] = [];
+  for (const r of rows) { try { out.push(JSON.parse(r.result)); } catch { /* skip a corrupt row rather than sink the read */ } }
+  return out;
+}
+/** Just the counters, without materialising every per-domain result. Used to close out a run's
+ *  history row: a RESUMED run's in-flight progress restarts at zero, so the last progress tick is
+ *  not the run's total — the stored, derived counters are. */
+export function dbCheckCounters(table: "signal_checks" | "account_searches", id: string): { totalHits: number; found: number; checked: number } {
+  const r = db.prepare(`SELECT total_hits AS totalHits, found, checked FROM ${table} WHERE id = ?`).get(id) as
+    { totalHits: number; found: number; checked: number } | undefined;
+  return r ?? { totalHits: 0, found: 0, checked: 0 };
 }
 export function dbFinishSignalCheck(id: string, status: string, error: string | null = null): void {
   db.prepare("UPDATE signal_checks SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?").run(status, error, id);
@@ -1475,10 +1552,15 @@ export function dbGetSignalCheck(id: string): (SignalCheckSummary & { params: un
   ).get(id) as Record<string, unknown> | undefined;
   if (!r) return null;
   const safe = (s: unknown, fb: unknown) => { try { return JSON.parse(String(s)); } catch { return fb; } };
-  return { ...(r as object), params: safe(r.params, {}), results: safe(r.results, []) } as ReturnType<typeof dbGetSignalCheck> & object;
+  // Results come from signal_check_results now. The legacy blob is only read when that table has
+  // nothing for this check — a run written by an older build and not yet migrated.
+  const rowResults = dbSignalCheckResults(id);
+  const results = rowResults.length ? rowResults : safe(r.results, []);
+  return { ...(r as object), params: safe(r.params, {}), results } as ReturnType<typeof dbGetSignalCheck> & object;
 }
 export function dbDeleteSignalCheck(id: string): void {
   db.prepare("DELETE FROM signals WHERE check_id = ?").run(id); // a check's signals go with it
+  db.prepare("DELETE FROM signal_check_results WHERE check_id = ?").run(id);
   db.prepare("DELETE FROM signal_checks WHERE id = ?").run(id);
 }
 

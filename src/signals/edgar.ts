@@ -6,7 +6,7 @@
 // S-1/S-1/A = IPO prep. US filers only; the matched CIK + name land in the facts so a wrong
 // name-match is visible, never silent. New filings (vs domain_state) → signals; first scan baseline.
 import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
-import { companyNameMatches } from "./company.ts";
+import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)"; // SEC fair-access policy: identify yourself
@@ -33,13 +33,11 @@ async function ftsFilings(company: string): Promise<FtsFiling[]> {
   for (const h of data.hits?.hits ?? []) {
     const s = h._source ?? {};
     const display = (Array.isArray(s.display_names) ? s.display_names : []).map(String);
-    // display_names look like "Notion Labs, Inc.  (CIK 0001781814)" — require a WHOLE-WORD name match
-    // (shared companyNameMatches, as used by news/WARN/PH) so a full-text hit on an unrelated filing that
-    // merely mentions the company, or a short/common name, can't masquerade as it.
-    const mine = display.find((d) => {
-      const filerName = d.replace(/\s*\(cik.*$/i, "").trim();
-      return companyNameMatches(company, filerName) || companyNameMatches(filerName, company);
-    });
+    // display_names look like "Notion Labs, Inc.  (CIK 0001781814)". The filer name and the company
+    // name are both ENTITY names, so this is companyEntityMatches (prefix-anchored), NOT the free-text
+    // whole-word matcher: that one accepted the filer "Pantera Opportunities Fund SP Stripe" for the
+    // company "Stripe", and the feed reported a Pantera fund's Form D as Stripe raising money.
+    const mine = display.find((d) => companyEntityMatches(company, d.replace(/\s*\(cik.*$/i, "").trim()));
     if (!mine) continue;
     const cik = /\(cik\s+(\d+)\)/i.exec(mine)?.[1] ?? "";
     const name = mine.replace(/\s*\(cik.*$/i, "").trim();

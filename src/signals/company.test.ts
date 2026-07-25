@@ -3,7 +3,7 @@
 // Run: npx tsx --test src/signals/company.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { companyNameMatches } from "./company.ts";
+import { companyNameMatches, companyEntityMatches } from "./company.ts";
 
 test("rejects short / stem names that are too generic to match safely", () => {
   assert.equal(companyNameMatches("Box", "Dropbox launches new API"), false); // < 4 chars
@@ -65,4 +65,45 @@ test("的 is not a name boundary — 楽天的 (optimistic) is not Rakuten", () 
   assert.equal(companyNameMatches("楽天", "楽天的な予測が広がる"), false);
   assert.equal(companyNameMatches("楽天", "楽天が新サービスを発表"), true);   // real particle still matches
   assert.equal(companyNameMatches("阿里巴巴", "阿里巴巴和腾讯が提携"), true); // 和 ("and") still matches
+});
+
+// ── companyEntityMatches — name-vs-name, NOT name-vs-text ────────────────────────────────────────
+// These exist because the free-text matcher was used for registry lookups, where "does the brand
+// appear as a word inside this legal name?" is the wrong question. Every false case below was
+// accepted by companyNameMatches; the first one shipped a real wrong signal.
+
+test("a registry name that merely ENDS with the brand is not the brand", () => {
+  // Observed live: EDGAR full-text search returned this filer for company "Stripe", and the feed
+  // reported the fund's Form D as Stripe raising money.
+  assert.equal(companyEntityMatches("Stripe", "Pantera Opportunities Fund SP Stripe"), false);
+  assert.equal(companyEntityMatches("Notion", "Microsoft Corp - Notion Division"), false);
+  assert.equal(companyEntityMatches("Ramp", "Sequoia Capital Global Growth Ramp"), false);
+  // …and the free-text matcher does accept them, which is exactly why the two are separate.
+  assert.equal(companyNameMatches("Stripe", "Pantera Opportunities Fund SP Stripe"), true);
+});
+
+test("qualifiers APPENDED to the brand still match — that is how legal names are built", () => {
+  assert.equal(companyEntityMatches("Notion", "Notion Labs, Inc."), true);
+  assert.equal(companyEntityMatches("Monzo", "MONZO BANK LIMITED"), true);
+  assert.equal(companyEntityMatches("Datadog", "Datadog Holdings LLC"), true);
+  assert.equal(companyEntityMatches("Notion Labs", "Notion"), true);          // either direction
+  assert.equal(companyEntityMatches("Trade Desk", "The Trade Desk, Inc."), true); // leading article
+  assert.equal(companyEntityMatches("Zalando", "Zalando SE"), true);          // non-English suffix
+});
+
+test("a prefix must end on a word boundary", () => {
+  assert.equal(companyEntityMatches("Note", "Notebook Labs"), false);
+  assert.equal(companyEntityMatches("Cloud", "Cloudflare"), false);
+  assert.equal(companyEntityMatches("Face", "Facebook Inc"), false);
+});
+
+test("entity matching keeps the same length floor and folds accents", () => {
+  assert.equal(companyEntityMatches("Box", "Box, Inc."), false);              // 3 letters, too short
+  assert.equal(companyEntityMatches("Societe Generale", "Société Générale S.A."), true);
+  assert.equal(companyEntityMatches("", "Anything Ltd"), false);
+});
+
+test("CJK entity names need no space to be a prefix", () => {
+  assert.equal(companyEntityMatches("楽天", "楽天株式会社"), true);   // 株式会社 is stripped as a suffix
+  assert.equal(companyEntityMatches("楽天", "日本楽天"), false);      // brand is not the prefix
 });

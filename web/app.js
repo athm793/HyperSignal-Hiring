@@ -312,12 +312,27 @@ function showView(view) {
   // not already deliberately placed inside something (a drawer, a field).
   if (changing) requestAnimationFrame(() => {
     const main = $("mainContent");
-    if (!main || main.contains(document.activeElement)) return;
-    // The VISIBLE heading. querySelector returns the first match in document order, which is always
-    // the Home view's <h2> — display:none on 7 of the 8 views — so focusing it did nothing at all
-    // and the announcement never happened anywhere but Home.
-    const h = [...main.querySelectorAll("h1, h2")].find((n) => n.offsetParent !== null);
-    const target = h || main;
+    if (!main) return;
+    // The VISIBLE heading, scoped to the ACTIVE view. Two traps here, both hit in turn:
+    //   1. querySelector returns the first match in DOCUMENT order, which is always the Home view's
+    //      <h2> — display:none on 7 of the 8 views — so focusing it did nothing anywhere but Home.
+    //   2. Filtering by offsetParent fixed Home and the two monitor views and nothing else: #drawer
+    //      is a SIBLING of the views (index.html:273), and when closed it is position:fixed +
+    //      visibility:hidden, which leaves offsetParent NON-null. So on the six views that follow it
+    //      in document order the "visible heading" resolved to the closed client editor's
+    //      <h2>Edit client</h2> — inert, invisible, 75x24 — and focus stayed on <body>.
+    // Scoping to the one .view that is not [hidden] excludes the drawer structurally; checkVisibility
+    // then also excludes a heading inside a collapsed sub-tab, which offsetParent alone would not.
+    const view = main.querySelector(".view:not([hidden])") || main;
+    const shown = (n) => (n.checkVisibility ? n.checkVisibility({ visibilityProperty: true }) : n.offsetParent !== null);
+    // Leave focus alone only if it is somewhere STILL VISIBLE inside main — an open drawer, a field
+    // the user is typing in. The old guard was a bare main.contains(), which also matched the heading
+    // of the view being LEFT: that node is inside main but about to be display:none, so the guard
+    // skipped, the browser then blurred it, and focus fell to <body>. Same visibility test as above.
+    const a = document.activeElement;
+    if (a && a !== document.body && main.contains(a) && shown(a)) return;
+    const h = [...view.querySelectorAll("h1, h2")].find(shown);
+    const target = h || view;
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
     target.focus({ preventScroll: true });
   });
@@ -420,7 +435,9 @@ function wireSortHeaders(theadSel, attr, getSort, getDir, onSort) {
     th.setAttribute("aria-sort", key === getSort() ? (getDir() === "asc" ? "ascending" : "descending") : "none");
     const flip = () => {
       if (getSort() === key) onSort(key, getDir() === "asc" ? "desc" : "asc");
-      else onSort(key, key === "company" || key === "title" || key === "location" || key === "name" || key === "category" ? "asc" : "desc");
+      // Text columns open A→Z, everything else opens biggest/newest-first. ("domain" is the signal-
+      // check grid's first column; without it the first click sorted Z→A, which reads as broken.)
+      else onSort(key, ["company", "title", "location", "name", "category", "domain"].includes(key) ? "asc" : "desc");
     };
     th.onclick = flip;
     // A bare <th> is not focusable and has no default activation, so every sortable column in the
@@ -878,6 +895,15 @@ async function ensureTaxonomy() {
 }
 const sigCategory = (type) => (TYPE_META[type] || {}).category || "other";
 const sigLabel = (type) => (TYPE_META[type] || {}).label || type;
+// How this signal got attached to this company. Unknown types default to "name" — the cautious
+// answer, matching src/signals/taxonomy.ts, so a type the UI hasn't heard of is never printed as a
+// first-hand observation.
+const sigAttribution = (type) => (TYPE_META[type] || {}).attribution || "name";
+const NAME_MATCH_TIP = "Matched to this company by NAME in a third-party source (news, a filing index, a registry) — not observed on their own domain. Names are ambiguous, so open the source and confirm it is really them.";
+// The badge is rendered ONLY for name-matched signals. A "direct" badge on everything else would
+// be noise on the majority of rows; absence of the warning is the normal case.
+const sigBasisChip = (type) => sigAttribution(type) === "name"
+  ? ` <span class="sig-basis" data-tip="${esc(NAME_MATCH_TIP)}" aria-label="Matched by name — verify the source">name match</span>` : "";
 const sigExplain = (type) => (TYPE_META[type] || {}).explain || "";
 const catLabel = (key) => (SIGNAL_CATEGORIES.find((c) => c.key === key) || {}).label || key;
 let sigWired = false, sigRowsById = {};
@@ -1046,8 +1072,12 @@ async function loadSignals(opts) {
       <td><span class="sig-pill sig-cat-${esc(sigCategory(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${safeUrl
         ? `<a class="sig-src" href="${esc(safeUrl)}" target="_blank" rel="noopener" data-tip="Open the source where this signal was found">${esc(s.title)} ${icon("external")}</a>`
-        : esc(s.title)}${Number(s.groupCount) > 1
-        ? `<button class="sig-more" data-more="${s.id}" data-tip="The same event was reported by ${Number(s.groupCount)} sources — click to see them all">+${Number(s.groupCount) - 1} more source${Number(s.groupCount) === 2 ? "" : "s"}</button>` : ""
+        : esc(s.title)}${sigBasisChip(s.type)}${Number(s.groupCount) > 1
+        // "sources" claimed corroboration this row cannot support: the members are merely reports of
+        // the same KIND of event for the same company inside the collapse window, and a name-matched
+        // one can be about somebody else entirely. "related" says what is actually true, and the
+        // tooltip names the merge rule instead of asserting they are the same event.
+        ? `<button class="sig-more" data-more="${s.id}" data-tip="${Number(s.groupCount)} reports of this kind for this company within the grouping window, merged into one row. Click to see them — each shows how it was matched." aria-expanded="false">+${Number(s.groupCount) - 1} related</button>` : ""
         }</div>${sub ? `<div class="sig-detail">${sub}</div>` : ""}</td>
       <td>${s.client ? `<span class="chip client">${esc(s.client)}</span>` : (s.checkId ? '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">check</span>' : '<span style="color:var(--faint)">—</span>')}</td>
       <td style="text-align:right"><button class="sig-dismiss" data-dismiss="${s.id}" data-tip="Dismiss this signal" aria-label="Dismiss signal">${icon('x')}</button></td>
@@ -1079,7 +1109,7 @@ async function loadSignals(opts) {
       const u = o.url && /^https?:\/\//i.test(o.url) ? o.url : "";
       return `<div class="sig-src"><span class="sb-dot sig-cat-${esc(sigCategory(o.type))}"></span>
         <span class="meta">${esc(sigLabel(o.type))}</span>
-        ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(o.title)}</a>` : esc(o.title)}
+        ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(o.title)}</a>` : esc(o.title)}${sigBasisChip(o.type)}
         <span class="sig-src-when">${esc(fmtAgo(o.observedAt))}</span></div>`;
         // .sig-src-when already styles this, so the plain-text variant is what belongs here —
         // and it is now safe to esc(), which is what printed the literal tag before.
@@ -1089,7 +1119,7 @@ async function loadSignals(opts) {
     // whether open or closed, and carried no aria-expanded at all.
     if (!b.dataset.moreLabel) b.dataset.moreLabel = b.textContent;
     b.setAttribute("aria-expanded", "true");
-    b.textContent = "Hide sources";
+    b.textContent = "Hide";
   });
   $("sigRows").querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
@@ -1158,12 +1188,15 @@ function openSignalDrawer(s) {
     : "";
   const when = fmtTime(s.observedAt || s.createdAt);
   const explain = sigExplain(s.type);
+  const basis = sigAttribution(s.type);
+  const grouped = (s.sources || []).filter((x) => String(x.id) !== String(s.id))
+    .sort((a, c) => (c.rank - a.rank) || String(c.observedAt || "").localeCompare(String(a.observedAt || "")));
   // Show a jargon glossary only for the terms actually present in this signal (EDGAR codes etc.).
   const hay = (s.title + " " + JSON.stringify(detail || "")).toLowerCase();
   const glossary = Object.entries(SIGNAL_GLOSSARY).filter(([term]) => hay.includes(term.toLowerCase())).map(([, def]) => def);
   $("sigDBody").innerHTML = `
     <div class="jd-head">
-      <span class="sig-pill sig-cat-${esc(sigCategory(s.type))}">${esc(sigLabel(s.type))}</span>
+      <span class="sig-pill sig-cat-${esc(sigCategory(s.type))}">${esc(sigLabel(s.type))}</span>${sigBasisChip(s.type)}
       <div class="sig-drawer-title">${esc(s.title)}</div>
       <div class="jd-co">${s.company ? esc(s.company) : ""}${s.domain ? ` · <a href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</div>
     </div>
@@ -1173,10 +1206,20 @@ function openSignalDrawer(s) {
     <div class="jd-sec">Attribution</div>
     <div class="jd-facts">
       <div class="jd-fact"><span class="jd-fk">Signal type</span><span class="jd-fv">${esc(s.type)}</span></div>
+      <div class="jd-fact"><span class="jd-fk">Matched by</span><span class="jd-fv">${esc(basis === "name"
+        ? "Company NAME, in a third-party source — verify it is really them"
+        : "This company's own domain — DNS, their site, their job boards, their app/ad listings")}</span></div>
       <div class="jd-fact"><span class="jd-fk">Source</span><span class="jd-fv">${s.client ? "Watchlist · " + esc(s.client) : s.checkId ? "One-off check" : "—"}</span></div>
       <div class="jd-fact"><span class="jd-fk">When</span><span class="jd-fv">${esc(when)}</span></div>
       ${s.observedAt && s.observedAt !== s.createdAt ? `<div class="jd-fact"><span class="jd-fk">Recorded</span><span class="jd-fv">${esc(fmtTime(s.createdAt))}</span></div>` : ""}
-    </div>`;
+    </div>
+    ${grouped.length ? `<div class="jd-sec">Grouped with (${grouped.length})</div>
+      <div class="sig-explain">Other reports of this kind for this company inside the grouping window. They are shown together to keep the feed short — they are not proof of each other.</div>
+      <div class="jd-facts">${grouped.map((o) => {
+        const ou = /^https?:\/\//i.test(String(o.url ?? "").trim()) ? String(o.url).trim() : "";
+        return `<div class="jd-fact"><span class="jd-fk">${esc(fmtAgo(o.observedAt))}</span><span class="jd-fv">${
+          ou ? `<a href="${esc(ou)}" target="_blank" rel="noopener">${esc(o.title)}</a>` : esc(o.title)}${sigBasisChip(o.type)}</span></div>`;
+      }).join("")}</div>` : ""}`;
   const open = $("sigDOpen");
   // Validate before trusting: this URL is producer-supplied (a news item, an SEC filing, an ad
   // library page), and this was the one anchor in the app assigning .href with no scheme check —
@@ -1497,18 +1540,56 @@ const linkifyFact = (v) => esc(String(v)).replace(/(https?:\/\/[^\s<]+)/g, '<a c
 // detail opens; a running check streams new rows into the TOTAL while the user's page stays put.
 const SC_PAGE_SIZE = 15;
 let scGridPage = 0;
+// Client-side because the whole result set is already in scSnapshot.results — a check is bounded by
+// the domain list the user uploaded, so there is nothing to page in from the server.
+const scGrid = { sort: "signals", dir: "desc", q: "", has: "" };
+// Per-producer sort value for one row. A producer column has no single number, so it sorts by how
+// much it actually found: a real hit (facts present) outranks a miss, and a miss outranks a producer
+// that errored or never ran. Ties fall through to the domain so the order is stable.
+const scCellRank = (r, k) => {
+  const f = r.facts?.[k];
+  const n = f ? Object.keys(f).length : 0;
+  if (n) return 1000 + n;
+  return (r.errors || []).some((e) => String(e).startsWith(k + ":")) ? -1 : 0;
+};
+function scVisibleRows(all) {
+  const q = scGrid.q.trim().toLowerCase();
+  let rows = all.filter((r) => {
+    if (scGrid.has === "yes" && !(r.signals > 0)) return false;
+    if (scGrid.has === "no" && r.signals > 0) return false;
+    if (scGrid.has === "err" && !(r.errors || []).length) return false;
+    if (!q) return true;
+    return String(r.domain || "").toLowerCase().includes(q)
+      || String(r.facts?.company?.["Resolved name"] || "").toLowerCase().includes(q);
+  });
+  const s = scGrid.sort, mul = scGrid.dir === "asc" ? 1 : -1;
+  const dom = (r) => String(r.domain || "");
+  rows = rows.slice().sort((a, b) => {
+    let d = 0;
+    if (s === "domain") d = dom(a).localeCompare(dom(b));
+    else if (s === "signals") d = (a.signals || 0) - (b.signals || 0);
+    else d = scCellRank(a, s) - scCellRank(b, s);
+    return d ? d * mul : dom(a).localeCompare(dom(b));  // stable tiebreak, direction-independent
+  });
+  return rows;
+}
 function scRenderGrid(s) {
   const keys = (s.params?.signals) || [];
   const prods = SIG_PRODUCERS || [];
   const label = (k) => (prods.find((p) => p.key === k) || { label: k }).label;
-  $("scHead").innerHTML = `<tr><th data-tip="The company website that was checked. Click a row to expand its full results.">Domain</th>${keys.map((k) => `<th data-tip="${esc(PRODUCER_EXPLAIN[k] || "")}">${esc(label(k))}</th>`).join("")}<th style="width:70px" data-tip="How many feed signals this check recorded for the domain — they also went to the check's webhook, if one was set.">Signals</th></tr>`;
+  $("scHead").innerHTML = `<tr><th data-scsort="domain" data-tip="The company website that was checked. Click a row to expand its full results. Click this header to sort.">Domain</th>${keys.map((k) => `<th data-scsort="${esc(k)}" data-tip="${esc((PRODUCER_EXPLAIN[k] || "") + " · Sorting puts the domains where this found something first.")}">${esc(label(k))}</th>`).join("")}<th style="width:70px" data-scsort="signals" data-tip="How many feed signals this check recorded for the domain — they also went to the check's webhook, if one was set. Sorted highest-first by default.">Signals</th></tr>`;
   const all = s.results || [];
-  const totalPages = Math.max(1, Math.ceil(all.length / SC_PAGE_SIZE));
+  const shown = scVisibleRows(all);
+  const totalPages = Math.max(1, Math.ceil(shown.length / SC_PAGE_SIZE));
   if (scGridPage >= totalPages) scGridPage = totalPages - 1;
   const start = scGridPage * SC_PAGE_SIZE;
-  const rows = all.slice(start, start + SC_PAGE_SIZE);
-  $("scSummary").textContent = all.length ? `${fmtNum(all.length)} domain${all.length === 1 ? "" : "s"} checked` : "";
-  $("scPageInfo").textContent = all.length ? `Showing ${fmtNum(start + 1)}–${fmtNum(start + rows.length)} of ${fmtNum(all.length)}` : "";
+  const rows = shown.slice(start, start + SC_PAGE_SIZE);
+  const filtered = shown.length !== all.length;
+  // Say what was filtered OUT. A count that silently shrinks reads as "the check found less".
+  $("scSummary").textContent = !all.length ? ""
+    : filtered ? `${fmtNum(shown.length)} of ${fmtNum(all.length)} domain${all.length === 1 ? "" : "s"} shown`
+    : `${fmtNum(all.length)} domain${all.length === 1 ? "" : "s"} checked`;
+  $("scPageInfo").textContent = shown.length ? `Showing ${fmtNum(start + 1)}–${fmtNum(start + rows.length)} of ${fmtNum(shown.length)}` : "";
   $("scPageNum").textContent = `Page ${scGridPage + 1} of ${totalPages}`;
   $("scPagePrev").disabled = scGridPage === 0;
   $("scPageNext").disabled = scGridPage >= totalPages - 1;
@@ -1522,10 +1603,27 @@ function scRenderGrid(s) {
         return `<td>${entries.length ? entries.map(([kk, vv]) => `<div class="sc-fact"><span>${esc(kk)}:</span> <b>${linkifyFact(vv)}</b></div>`).join("") + more : '<span style="color:var(--faint)">—</span>'}</td>`;
       }).join("")}
       <td>${r.signals ? `<span class="sig-pill" style="background:var(--accent)">${r.signals}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
-    </tr>`).join("") : `<tr class="none"><td colspan="${keys.length + 2}">${s.status === "running" ? "Results build here as domains complete…" : "No results."}</td></tr>`;
+    </tr>`).join("") : `<tr class="none"><td colspan="${keys.length + 2}">${
+      filtered ? "No domain matches this filter. Clear it to see all " + fmtNum(all.length) + "."
+      : s.status === "running" ? "Results build here as domains complete…" : "No results."}</td></tr>`;
   // Whole row toggles expanded/collapsed (links inside stay clickable).
   $("scBody").querySelectorAll("tr[data-x]").forEach((tr) => rowActivate(tr, () => tr.classList.toggle("collapsed")));
+  // Same shared helper every other sortable table uses, so these headers get the caret, aria-sort,
+  // focusability and Enter/Space activation for free.
+  wireSortHeaders("#scHead", "data-scsort", () => scGrid.sort, () => scGrid.dir, (k, d) => {
+    scGrid.sort = k; scGrid.dir = d; scGridPage = 0; if (scSnapshot) scRenderGrid(scSnapshot);
+  });
 }
+// Filter controls. Every change resets to page 1 — otherwise a filter applied on page 4 lands on an
+// empty page and reads as "no results".
+const scFilterChanged = () => { scGridPage = 0; if (scSnapshot) scRenderGrid(scSnapshot); };
+let scQTimer; $("scFilterQ").oninput = () => { clearTimeout(scQTimer); scQTimer = setTimeout(() => { scGrid.q = $("scFilterQ").value; scFilterChanged(); }, 200); };
+$("scFilterHas").onchange = () => { scGrid.has = $("scFilterHas").value; scFilterChanged(); };
+$("scFilterClear").onclick = () => {
+  scGrid.q = ""; scGrid.has = "";
+  $("scFilterQ").value = ""; $("scFilterHas").value = "";
+  scFilterChanged();
+};
 $("acPagePrev") && ($("acPagePrev").onclick = () => { acOffset = Math.max(0, acOffset - AC_PAGE); acRenderResults(); acScrollTop(); });
 $("acPageNext") && ($("acPageNext").onclick = () => { acOffset += AC_PAGE; acRenderResults(); acScrollTop(); });
 $("scPagePrev").onclick = () => { if (scGridPage > 0) { scGridPage--; if (scSnapshot) scRenderGrid(scSnapshot); } };
@@ -1533,6 +1631,10 @@ $("scPageNext").onclick = () => { scGridPage++; if (scSnapshot) scRenderGrid(scS
 async function scOpenDetail(id) {
   scCloseStream();
   scGridPage = 0; // fresh detail starts on page 1
+  // …and on an unfiltered, default-sorted grid. Carrying the last check's filter over made a new
+  // check look like it had found nothing.
+  scGrid.sort = "signals"; scGrid.dir = "desc"; scGrid.q = ""; scGrid.has = "";
+  $("scFilterQ").value = ""; $("scFilterHas").value = "";
   scId = id; scShow("detail");
   await Promise.all([sigProducers(), adRegions()]); // grid column labels + the ads-region chip label
   scEs = new EventSource("/api/signal-checks/" + encodeURIComponent(id) + "/stream");

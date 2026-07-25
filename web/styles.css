@@ -99,8 +99,11 @@
 
   .toolbar { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg);
     padding: 8px 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  /* min-height, not just padding: 6px+16px line+2px border landed on 30px while .btn already used
+     --control-h (31px), so every toolbar mixing an input/select with a button sat half a pixel out of
+     alignment. Driving all four control types off the one token fixes it everywhere at once. */
   select, input[type=search], .od-btn { appearance: none; background: #fff; color: var(--ink); border: 1px solid var(--line);
-    border-radius: var(--r-md); padding: 6px 11px; font-size: 12.5px; font-family: inherit; outline: none; transition: border-color .12s, box-shadow .12s; }
+    border-radius: var(--r-md); padding: 6px 11px; min-height: var(--control-h); font-size: 12.5px; font-family: inherit; outline: none; transition: border-color .12s, box-shadow .12s; }
   select { padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat; background-position: right 10px center; cursor: pointer; }
   input[type=search] { min-width: 240px; flex: 1; }
@@ -128,6 +131,10 @@
     width: max-content; max-width: 100%;
     background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 8px 10px; }
   .ctrlbar > .cb-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  /* Signal-check result filters. Fixed widths, not 1fr/flex:1 — the bar sizes to its content (the
+     .ctrlbar rule above is width:max-content), so a stretched input would drag a void along with it. */
+  .sc-filters #scFilterQ { width: 240px; }
+  .sc-filters .od-btn, .sc-filters select { min-width: 132px; }
   .ctrlbar #q { flex: 1 1 180px; min-width: 150px; }
   /* Search/watchlist picker — the primary control, tinted with the brand accent so it reads as the anchor */
   .client-sel { position: relative; display: inline-flex; align-items: center; flex: none; }
@@ -599,7 +606,16 @@
   .sig-cat-marketing { background: #be185d; }
   .sig-cat-quiet { background: #64748b; }
   .sig-cat-other { background: #475569; }
-  /* Collapsed-event row: "+N sources" chip + the expandable sibling row listing the other reports. */
+  /* "name match" — this signal was matched to the company by NAME in someone else's text, not
+     observed on the company's own domain, so it may be about a different company. Amber because it
+     is a caution, not an error, and solid rather than a tint (a semi-transparent status fill reads
+     as unfinished). Only name-matched signals get a badge; "direct" is the silent normal case, so a
+     second badge on every other row would be noise. Fixed min-width so the row cannot reflow. */
+  .sig-basis { display: inline-block; margin-left: 6px; vertical-align: 1px; background: var(--warn);
+    color: #fff; border-radius: 4px; padding: 0 5px; font-size: 9.5px; font-weight: 700; line-height: 15px;
+    text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; cursor: help; min-width: 68px;
+    text-align: center; }
+  /* Collapsed-event row: "+N related" chip + the expandable sibling row listing the other reports. */
   .sig-more { margin-left: 8px; border: 1px solid var(--line-strong); background: var(--card); color: var(--muted);
     border-radius: 999px; padding: 1px 8px; font-size: 11px; font-family: inherit; cursor: pointer; white-space: nowrap;
     transition: background var(--dur-fast), color var(--dur-fast); }

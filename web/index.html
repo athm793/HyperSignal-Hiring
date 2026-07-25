@@ -689,6 +689,19 @@
           </div>
         </div>
         <div class="sec">Results <span class="hint" id="scSummary"></span></div>
+        <!-- Ranking the result set is the whole point of a 200-domain check: without these the only
+             way to answer "who is worth calling this week" was to export the CSV and sort it in a
+             spreadsheet. Filtering is client-side because the whole result set is already loaded. -->
+        <div class="ctrlbar sc-filters">
+          <input type="search" id="scFilterQ" placeholder="Filter by domain or name…" aria-label="Filter results by domain or company name" />
+          <select id="scFilterHas" aria-label="Filter results by signals found" data-tip="Narrow the grid to the domains worth acting on">
+            <option value="">All domains</option>
+            <option value="yes">With signals</option>
+            <option value="no">No signals</option>
+            <option value="err">Had errors</option>
+          </select>
+          <button class="btn ghost" id="scFilterClear" type="button" data-tip="Clear the filter and show every checked domain">Clear</button>
+        </div>
         <div class="ac-results" id="scResults">
           <table class="ac"><thead id="scHead"></thead><tbody id="scBody"></tbody></table>
         </div>

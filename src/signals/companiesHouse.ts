@@ -4,7 +4,7 @@
 // (developer.company-information.service.gov.uk). FAIL CLOSED: no key → the producer is inert
 // (a plain fact, no error), exactly like the app's other keyed integrations.
 import { dbGetDomainState, dbReplaceDomainState, dbGetSettings } from "../db.ts";
-import { companyNameMatches } from "./company.ts";
+import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const API = "https://api.company-information.service.gov.uk";
@@ -67,7 +67,10 @@ async function resolveCompanyNumber(company: string, key: string): Promise<{ num
     if (!item.company_number || !item.title) continue;
     if (item.company_status && item.company_status !== "active") continue;
     const t = stripSuffix(item.title);
-    if (companyNameMatches(company, t) || companyNameMatches(t, company)) {
+    // Entity-to-entity: a CH title is a registered legal name, so the brand is a PREFIX of it
+    // ("MONZO BANK LIMITED"), never buried mid-string. The free-text matcher used to accept any
+    // registered name that merely contained the brand as a word.
+    if (companyEntityMatches(company, t)) {
       return { number: item.company_number, title: item.title };
     }
   }
