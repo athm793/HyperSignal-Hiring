@@ -1,0 +1,187 @@
+// Country detection + name normalisation for a WORLDWIDE company set.
+//
+// The governing rule is "unknown ≠ US". Everything here returns null rather than guessing, because
+// the callers use a non-null answer to switch off US-specific behaviour: deriveState() must keep
+// parsing "Wilmington, DE" as Delaware while refusing to read "Berlin, DE" as Delaware, and the
+// only safe way to do that is to be *confident* about Berlin and *silent* about everything else.
+//
+// PURE — no imports, no db access — so src/db.ts can call it during the boot migration.
+
+// ── country detection ───────────────────────────────────────────────────────────────────────────
+
+/** ISO alpha-2 codes that are ALSO US state abbreviations. A bare one of these is ambiguous and
+ *  never resolves a country on its own — the city has to disambiguate it. */
+const AMBIGUOUS_CC = new Set(["DE", "IN", "CA", "ID", "LA", "MD", "MS", "MT", "NE", "PA", "AL", "AR", "CO", "OR", "OK", "MO", "MN", "MA", "SC", "SD", "ND", "NC", "NH", "NJ", "NM", "NV", "NY", "OH", "RI", "TN", "VA", "VT", "WA", "WI", "WV", "WY", "AK", "AZ", "CT", "FL", "GA", "HI", "IA", "IL", "KS", "KY", "ME", "MI", "TX", "UT"]);
+
+/** Unambiguous alpha-2 codes (not US state abbrs) we accept as a trailing country segment. */
+const SAFE_CC = new Set(["GB", "UK", "FR", "NL", "JP", "SG", "BR", "AE", "PL", "CH", "SE", "NO", "DK", "FI", "IE", "PT", "CZ", "RO", "TR", "GR", "IL", "ZA", "NZ", "SA", "MY", "TH", "VN", "HK", "CN", "KR", "AT", "BE", "ES", "IT", "MX", "AU", "PH", "PK", "BD", "NG", "KE", "EG", "CL", "AR", "PE", "UY", "EE", "LV", "LT", "SK", "SI", "HR", "BG", "RS", "UA", "IS", "LU", "MT", "CY", "QA", "KW", "BH", "OM", "JO", "LK", "TW"]);
+
+/** Country name / alias → alpha-2. Longest match wins. "Georgia" is deliberately absent (US state). */
+const COUNTRY_NAMES: Array<[string, string]> = [
+  ["united states of america", "US"], ["united states", "US"], ["u.s.a", "US"], ["usa", "US"], ["u.s.", "US"],
+  ["united kingdom", "GB"], ["great britain", "GB"], ["england", "GB"], ["scotland", "GB"], ["wales", "GB"], ["northern ireland", "GB"],
+  ["deutschland", "DE"], ["germany", "DE"], ["france", "FR"], ["nederland", "NL"], ["netherlands", "NL"], ["holland", "NL"],
+  ["españa", "ES"], ["espana", "ES"], ["spain", "ES"], ["italia", "IT"], ["italy", "IT"], ["portugal", "PT"],
+  ["ireland", "IE"], ["belgium", "BE"], ["belgië", "BE"], ["luxembourg", "LU"], ["switzerland", "CH"], ["schweiz", "CH"],
+  ["austria", "AT"], ["österreich", "AT"], ["poland", "PL"], ["polska", "PL"], ["czechia", "CZ"], ["czech republic", "CZ"],
+  ["sweden", "SE"], ["sverige", "SE"], ["norway", "NO"], ["norge", "NO"], ["denmark", "DK"], ["danmark", "DK"],
+  ["finland", "FI"], ["suomi", "FI"], ["iceland", "IS"], ["estonia", "EE"], ["latvia", "LV"], ["lithuania", "LT"],
+  ["romania", "RO"], ["bulgaria", "BG"], ["greece", "GR"], ["hungary", "HU"], ["slovakia", "SK"], ["slovenia", "SI"],
+  ["croatia", "HR"], ["serbia", "RS"], ["ukraine", "UA"], ["turkey", "TR"], ["türkiye", "TR"],
+  ["india", "IN"], ["bharat", "IN"], ["pakistan", "PK"], ["bangladesh", "BD"], ["sri lanka", "LK"],
+  ["china", "CN"], ["hong kong", "HK"], ["taiwan", "TW"], ["japan", "JP"], ["south korea", "KR"], ["korea", "KR"],
+  ["singapore", "SG"], ["malaysia", "MY"], ["thailand", "TH"], ["vietnam", "VN"], ["viet nam", "VN"],
+  ["indonesia", "ID"], ["philippines", "PH"], ["australia", "AU"], ["new zealand", "NZ"],
+  ["canada", "CA"], ["mexico", "MX"], ["méxico", "MX"], ["brazil", "BR"], ["brasil", "BR"],
+  ["argentina", "AR"], ["chile", "CL"], ["colombia", "CO"], ["peru", "PE"], ["uruguay", "UY"],
+  ["south africa", "ZA"], ["nigeria", "NG"], ["kenya", "KE"], ["egypt", "EG"], ["morocco", "MA"],
+  ["israel", "IL"], ["united arab emirates", "AE"], ["saudi arabia", "SA"], ["qatar", "QA"], ["kuwait", "KW"],
+];
+
+/** World cities that identify a country on their own. Used to resolve an ambiguous trailing code
+ *  ("Berlin, DE") and a bare city ("London"). US cities are deliberately NOT here — an unmatched
+ *  city falls through to null, which leaves the existing US behaviour untouched. */
+const CITY_COUNTRY: Record<string, string> = {
+  london: "GB", manchester: "GB", birmingham: "GB", leeds: "GB", glasgow: "GB", edinburgh: "GB", bristol: "GB", cambridge: "GB", oxford: "GB",
+  dublin: "IE", cork: "IE",
+  berlin: "DE", münchen: "DE", munich: "DE", hamburg: "DE", frankfurt: "DE", köln: "DE", cologne: "DE", stuttgart: "DE", düsseldorf: "DE", leipzig: "DE",
+  paris: "FR", lyon: "FR", marseille: "FR", toulouse: "FR", bordeaux: "FR", lille: "FR", nantes: "FR",
+  amsterdam: "NL", rotterdam: "NL", utrecht: "NL", "den haag": "NL", eindhoven: "NL",
+  madrid: "ES", barcelona: "ES", valencia: "ES", sevilla: "ES", málaga: "ES", malaga: "ES",
+  milano: "IT", milan: "IT", roma: "IT", rome: "IT", torino: "IT", turin: "IT", napoli: "IT", bologna: "IT",
+  lisboa: "PT", lisbon: "PT", porto: "PT",
+  bruxelles: "BE", brussels: "BE", antwerp: "BE", antwerpen: "BE", ghent: "BE",
+  zurich: "CH", zürich: "CH", geneva: "CH", genève: "CH", basel: "CH", lausanne: "CH", bern: "CH",
+  vienna: "AT", wien: "AT", graz: "AT", salzburg: "AT",
+  warsaw: "PL", warszawa: "PL", krakow: "PL", kraków: "PL", wroclaw: "PL", gdansk: "PL", poznan: "PL",
+  prague: "CZ", praha: "CZ", brno: "CZ", bratislava: "SK", ljubljana: "SI", zagreb: "HR", belgrade: "RS",
+  stockholm: "SE", gothenburg: "SE", göteborg: "SE", malmö: "SE", oslo: "NO", bergen: "NO",
+  copenhagen: "DK", københavn: "DK", aarhus: "DK", helsinki: "FI", espoo: "FI", tallinn: "EE", riga: "LV", vilnius: "LT",
+  bucharest: "RO", bucurești: "RO", cluj: "RO", sofia: "BG", athens: "GR", budapest: "HU", kyiv: "UA", kiev: "UA",
+  istanbul: "TR", ankara: "TR", izmir: "TR",
+  mumbai: "IN", bengaluru: "IN", bangalore: "IN", delhi: "IN", "new delhi": "IN", hyderabad: "IN", pune: "IN", chennai: "IN", kolkata: "IN", gurgaon: "IN", gurugram: "IN", noida: "IN", ahmedabad: "IN",
+  karachi: "PK", lahore: "PK", dhaka: "BD", colombo: "LK",
+  beijing: "CN", shanghai: "CN", shenzhen: "CN", guangzhou: "CN", hangzhou: "CN",
+  "hong kong": "HK", taipei: "TW", tokyo: "JP", osaka: "JP", kyoto: "JP", yokohama: "JP", fukuoka: "JP",
+  seoul: "KR", busan: "KR", singapore: "SG", "kuala lumpur": "MY", bangkok: "TH", hanoi: "VN", "ho chi minh city": "VN",
+  jakarta: "ID", bali: "ID", manila: "PH", cebu: "PH",
+  sydney: "AU", melbourne: "AU", brisbane: "AU", perth: "AU", adelaide: "AU", canberra: "AU",
+  auckland: "NZ", wellington: "NZ",
+  toronto: "CA", vancouver: "CA", montreal: "CA", montréal: "CA", calgary: "CA", ottawa: "CA", edmonton: "CA", waterloo: "CA",
+  "mexico city": "MX", "ciudad de méxico": "MX", guadalajara: "MX", monterrey: "MX",
+  "são paulo": "BR", "sao paulo": "BR", "rio de janeiro": "BR", "belo horizonte": "BR", curitiba: "BR",
+  "buenos aires": "AR", santiago: "CL", bogotá: "CO", bogota: "CO", lima: "PE", montevideo: "UY",
+  johannesburg: "ZA", "cape town": "ZA", pretoria: "ZA", lagos: "NG", abuja: "NG", nairobi: "KE", cairo: "EG",
+  "tel aviv": "IL", jerusalem: "IL", haifa: "IL",
+  dubai: "AE", "abu dhabi": "AE", riyadh: "SA", jeddah: "SA", doha: "QA", "kuwait city": "KW",
+};
+
+/** ccTLD → country, and the reverse (which TLDs to try for a company hinted to a country). */
+export const CC_TLDS: Record<string, string[]> = {
+  GB: ["co.uk", "uk"], IE: ["ie"], DE: ["de"], FR: ["fr"], NL: ["nl"], ES: ["es"], IT: ["it"], PT: ["pt"],
+  BE: ["be"], CH: ["ch"], AT: ["at"], PL: ["pl"], CZ: ["cz"], SE: ["se"], NO: ["no"], DK: ["dk"], FI: ["fi"],
+  IS: ["is"], EE: ["ee"], LV: ["lv"], LT: ["lt"], RO: ["ro"], BG: ["bg"], GR: ["gr"], HU: ["hu"], SK: ["sk"],
+  SI: ["si"], HR: ["hr"], RS: ["rs"], UA: ["ua"], TR: ["com.tr"], IN: ["in", "co.in"], PK: ["pk"], BD: ["com.bd"],
+  LK: ["lk"], CN: ["cn", "com.cn"], HK: ["com.hk", "hk"], TW: ["com.tw", "tw"], JP: ["co.jp", "jp"],
+  KR: ["co.kr", "kr"], SG: ["com.sg", "sg"], MY: ["com.my", "my"], TH: ["co.th"], VN: ["vn", "com.vn"],
+  ID: ["co.id", "id"], PH: ["com.ph", "ph"], AU: ["com.au"], NZ: ["co.nz", "nz"], CA: ["ca"],
+  MX: ["com.mx", "mx"], BR: ["com.br"], AR: ["com.ar"], CL: ["cl"], CO: ["com.co"], PE: ["com.pe"],
+  UY: ["com.uy"], ZA: ["co.za"], NG: ["com.ng", "ng"], KE: ["co.ke"], EG: ["com.eg"], MA: ["ma"],
+  IL: ["co.il"], AE: ["ae"], SA: ["com.sa"], QA: ["qa"], KW: ["com.kw"], LU: ["lu"], MT: ["com.mt"], CY: ["com.cy"],
+};
+const TLD_TO_CC: Record<string, string> = (() => {
+  const m: Record<string, string> = {};
+  for (const [cc, tlds] of Object.entries(CC_TLDS)) for (const t of tlds) if (!(t in m)) m[t] = cc;
+  return m;
+})();
+
+const lc = (s: string) => s.trim().toLowerCase();
+
+// ONE combined regex over every country alias, longest-first, with letter boundaries on both sides.
+// Boundaries are non-negotiable: a plain substring test read "Indianapolis, IN" as India. A single
+// pass also keeps makeJob() cheap — this runs once per ingested job.
+const NAME_TO_CC = new Map(COUNTRY_NAMES.map(([n, cc]) => [n, cc]));
+const COUNTRY_RE = new RegExp(
+  `(?<!\\p{L})(?:${[...NAME_TO_CC.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?!\\p{L})`,
+  "giu",
+);
+
+/** Best-effort country (ISO alpha-2) for a free-text location — or null when NOT confident.
+ *  Confidence order: explicit country name → unambiguous trailing code → ambiguous code resolved by
+ *  the preceding city → bare world city. Anything else is null, so US parsing keeps working. */
+export function countryFromLocation(loc: string | null | undefined): string | null {
+  const raw = (loc ?? "").trim();
+  if (!raw) return null;
+  const low = lc(raw);
+  // 1. explicit country name as a whole word (longest alias wins: "united states" beats "states")
+  let best = "";
+  COUNTRY_RE.lastIndex = 0;
+  for (const m of low.matchAll(COUNTRY_RE)) if (m[0].length > best.length) best = m[0];
+  if (best) return NAME_TO_CC.get(best)!;
+  const segs = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  const last = segs.length ? lc(segs[segs.length - 1]!) : "";
+  const prev = segs.length > 1 ? lc(segs[segs.length - 2]!) : "";
+  // 2. trailing 2-letter code that is NOT also a US state abbreviation
+  const upper = last.toUpperCase();
+  if (/^[A-Z]{2}$/.test(upper) && SAFE_CC.has(upper) && !AMBIGUOUS_CC.has(upper)) return upper === "UK" ? "GB" : upper;
+  // 3. trailing code that IS a US state abbr → only the city can decide ("Berlin, DE" vs "Wilmington, DE")
+  if (/^[A-Z]{2}$/.test(upper) && AMBIGUOUS_CC.has(upper)) {
+    const byCity = CITY_COUNTRY[prev];
+    return byCity && byCity === upper ? byCity : null;   // city must agree with the code, else unknown
+  }
+  // 4. a bare city we recognise
+  return CITY_COUNTRY[last] ?? CITY_COUNTRY[low] ?? null;
+}
+
+/** Country implied by a domain's ccTLD (acme.co.uk → GB). null for generic TLDs. */
+export function countryFromDomain(domain: string | null | undefined): string | null {
+  const d = lc(domain ?? "");
+  if (!d) return null;
+  const parts = d.split(".");
+  for (let i = Math.max(0, parts.length - 2); i < parts.length; i++) {
+    const suffix = parts.slice(i).join(".");
+    if (TLD_TO_CC[suffix]) return TLD_TO_CC[suffix]!;
+  }
+  return null;
+}
+
+// ── name normalisation ──────────────────────────────────────────────────────────────────────────
+
+// NFD strips combining marks, but these letters don't decompose — without them "Malmö"→"Malmo"
+// works while "Ørsted"→"Ørsted" doesn't, and half the comparisons silently fail.
+const EXTRA_FOLD: Record<string, string> = { "ß": "ss", "ø": "o", "đ": "d", "ð": "d", "þ": "th", "ł": "l", "æ": "ae", "œ": "oe", "ı": "i", "ŧ": "t", "ħ": "h" };
+/** Accent-insensitive form: "Société Générale" → "Societe Generale". Applied to BOTH sides of a
+ *  comparison so either spelling matches the other. */
+export function foldDiacritics(s: string): string {
+  return s.normalize("NFD").replace(/\p{M}+/gu, "").normalize("NFC")
+    .replace(/[ßøđðþłæœıŧħ]/giu, (ch) => {
+      const low = EXTRA_FOLD[ch.toLowerCase()] ?? ch;
+      return ch === ch.toUpperCase() && ch !== ch.toLowerCase() ? low.toUpperCase() : low;
+    });
+}
+
+const CYRILLIC: Record<string, string> = { а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "e", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "kh", ц: "ts", ч: "ch", ш: "sh", щ: "shch", ъ: "", ы: "y", ь: "", э: "e", ю: "yu", я: "ya", і: "i", ї: "yi", є: "ye", ґ: "g" };
+const GREEK: Record<string, string> = { α: "a", β: "b", γ: "g", δ: "d", ε: "e", ζ: "z", η: "i", θ: "th", ι: "i", κ: "k", λ: "l", μ: "m", ν: "n", ξ: "x", ο: "o", π: "p", ρ: "r", σ: "s", ς: "s", τ: "t", υ: "y", φ: "f", χ: "ch", ψ: "ps", ω: "o" };
+/** Latin approximation of a Cyrillic/Greek name. Returns "" for scripts with no dictionary-free
+ *  romanisation (CJK, Arabic) — callers must treat that as "can't guess", not as a bad guess. */
+export function transliterate(s: string): string {
+  return [...foldDiacritics(s).toLowerCase()]
+    .map((ch) => CYRILLIC[ch] ?? GREEK[ch] ?? (/[a-z0-9 \-&.]/.test(ch) ? ch : ""))
+    .join("").replace(/\s+/g, " ").trim();
+}
+
+// Legal forms across the markets this app now covers. Anchored at the END and applied repeatedly,
+// because "Acme GmbH & Co. KG" needs several passes.
+const CJK_FORMS = /（株）|\(株\)|株式会社|有限会社|合同会社|\(주\)|주식회사|有限公司|股份有限公司/g;
+const LEGAL_SUFFIX = /[,.]?\s*\b(?:inc|incorporated|llc|l\.l\.c|ltd|limited|plc|llp|lp|corp|corporation|co|company|gmbh|mbh|ug|ag|kg|ohg|e\.?v|s\.?a|s\.?a\.?s|sasu|s\.?a\.?r\.?l|sarl|eurl|s\.?l|s\.?l\.?u|s\.?p\.?a|s\.?r\.?l|srl|b\.?v|n\.?v|v\.?o\.?f|ab|asa|as|a\/s|aps|oy|oyj|hf|ehf|sp\.?\s*z\.?\s*o\.?\s*o|de\s*c\.?v|pty\.?\s*ltd|pte\.?\s*ltd|sdn\.?\s*bhd|bhd|pvt\.?\s*ltd|private\s+limited|k\.?k|y\.?k)\b\.?$/i;
+/** Strip the legal form so "Monzo Bank Limited" ≡ "Monzo Bank" and "Acme GmbH" ≡ "Acme".
+ *  Never returns empty — "Limited Brands" must survive intact. */
+export function stripLegalSuffix(s: string): string {
+  let out = s.replace(CJK_FORMS, " ").replace(/\s+/g, " ").trim();
+  for (let i = 0; i < 3; i++) {
+    const next = out.replace(LEGAL_SUFFIX, "").replace(/[,.&\s]+$/, "").trim();
+    if (next === out || !next) break;
+    out = next;
+  }
+  return out || s.trim();
+}

@@ -9,7 +9,8 @@ export interface RawJob {
   title: string;
   company: string | null;
   location: string | null;
-  state: string | null;  // 2-letter US state if derivable
+  state: string | null;  // 2-letter US state if derivable (US locations only)
+  country?: string | null; // ISO alpha-2 when the location says so confidently, else null (= unknown, NOT "US")
   remote: boolean;
   url: string;
   postedAt: string | null; // ISO

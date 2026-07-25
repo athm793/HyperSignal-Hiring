@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { countryFromLocation } from "./geo.ts";
 import type { RawJob } from "./types.ts";
 
 export function jobId(source: string, externalId: string): string {
@@ -20,9 +21,15 @@ const US_STATES: Record<string, string> = {
 };
 const ABBRS = new Set(Object.values(US_STATES));
 
-/** Best-effort 2-letter US state from a free-text location. */
+/** Best-effort 2-letter US state from a free-text location — US ONLY.
+ *  A location we are confident is outside the US returns null instead of a state, because the raw
+ *  2-letter scan below cannot tell "Wilmington, DE" (Delaware) from "Berlin, DE" (Germany), and used
+ *  to file Berlin under Delaware and Mumbai under Indiana. countryFromLocation only answers when it
+ *  is sure, so every location that used to yield a state still yields the same one. */
 export function deriveState(location: string | null): string | null {
   if (!location) return null;
+  const cc = countryFromLocation(location);
+  if (cc && cc !== "US") return null;
   const m = location.match(/\b([A-Z]{2})\b/);
   if (m && ABBRS.has(m[1]!)) return m[1]!;
   const low = location.toLowerCase();
@@ -30,6 +37,12 @@ export function deriveState(location: string | null): string | null {
     if (low.includes(name)) return abbr;
   }
   return null;
+}
+
+/** Country for a location: what geo is sure of, else "US" when a US state survived deriveState
+ *  (a state only survives when the location is not confidently foreign), else null = unknown. */
+export function deriveCountry(location: string | null): string | null {
+  return countryFromLocation(location) ?? (deriveState(location) ? "US" : null);
 }
 
 export function looksRemote(...fields: (string | null | undefined)[]): boolean {
@@ -119,6 +132,7 @@ export function makeJob(input: {
     company: input.company?.trim() || null,
     location,
     state: deriveState(location),
+    country: deriveCountry(location),
     remote: input.remote ?? looksRemote(location, input.title),
     url: input.url,
     postedAt: input.postedAt ?? null,

@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
-import { extractDomain } from "./normalize.ts";
+import { extractDomain, deriveCountry } from "./normalize.ts";
+import { countryFromLocation } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
 
@@ -259,6 +260,30 @@ db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now
   }
   // Triage: star a job (a per-job flag, so it's starred in every view). Additive.
   if (!has("starred")) db.exec("ALTER TABLE raw_jobs ADD COLUMN starred INTEGER DEFAULT 0");
+  // `country`: ISO alpha-2 when the location says so confidently, NULL when unknown (never a guess).
+  // Added because `state` alone can't represent a worldwide job set — and because the old 2-letter
+  // scan mis-filed "Berlin, DE" as Delaware and "Mumbai, IN" as Indiana. The backfill below both
+  // fills the new column AND clears those already-stored bogus states, so the State facet (built
+  // dynamically from stored values) stops offering them.
+  if (!has("country")) {
+    db.exec("ALTER TABLE raw_jobs ADD COLUMN country TEXT");
+    const rows = db.prepare("SELECT id, location, state FROM raw_jobs WHERE location IS NOT NULL AND location <> ''")
+      .all() as Array<{ id: string; location: string; state: string | null }>;
+    const upd = db.prepare("UPDATE raw_jobs SET country = ?, state = ? WHERE id = ?");
+    db.exec("BEGIN");
+    try {
+      let cleared = 0;
+      for (const r of rows) {
+        const cc = countryFromLocation(r.location);            // imported at the top of this file
+        const state = cc && cc !== "US" ? null : r.state;      // a confidently non-US row has no US state
+        if (state === null && r.state) cleared++;
+        upd.run(cc ?? (state ? "US" : null), state, r.id);     // a surviving US state implies US
+      }
+      db.exec("COMMIT");
+      if (cleared) console.log(`[jobs] country backfill cleared ${cleared} wrongly-derived US state(s) on non-US locations`);
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_country ON raw_jobs(country)");
 }
 
 // Additive migration: signals gain a CATEGORY (what the event MEANS, shared across the regional
@@ -598,8 +623,8 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
 
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO raw_jobs
-    (id, source, external_id, title, company, location, state, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
+    (id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
 `);
 // Is the same posting already stored under a DIFFERENT row (another source/board with the same
 // canonical key)? If so we refresh that row instead of inserting a duplicate.
@@ -1085,7 +1110,7 @@ export function upsertJob(j: RawJob): boolean {
   }
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc,
+    j.country ?? deriveCountry(j.location), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc,
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
@@ -1248,6 +1273,7 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = {
   title: { expr: "j.title", type: "text" }, company: { expr: "j.company", type: "text" },
   description: { expr: "j.description", type: "text" }, location: { expr: "j.location", type: "text" },
   status: { expr: "j.status", type: "enum" }, state: { expr: "j.state", type: "enum" },
+  country: { expr: "j.country", type: "enum" }, // ISO alpha-2; NULL = we couldn't tell (not "US")
   source: { expr: "j.source", type: "enum" }, seniority: { expr: "json_extract(j.raw,'$.seniority')", type: "enum" },
   industry: { expr: "json_extract(j.raw,'$.industry')", type: "text" },
   remote: { expr: "j.remote", type: "bool" }, posted: { expr: "j.posted_at", type: "date" },

@@ -248,6 +248,7 @@ async function ensureMeta() {
     try {
       const s = await (await fetch("/api/stats?kind=" + state.kind)).json();
       qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean);
+      qbCountryOpts = (s.byCountry || []).map(r => r.country).filter(Boolean);
     } catch { /* builder just shows no state options until a monitor tab loads */ }
   }
   refreshAdvBadges();
@@ -268,7 +269,8 @@ async function loadStats() {
   const stSel = $("state"), cur = stSel.value;
   stSel.innerHTML = '<option value="">All states</option>' + s.byState.map(r => `<option value="${esc(r.state)}">${esc(r.state)} (${r.c})</option>`).join("");
   stSel.value = cur;
-  qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean); // feed the builder's State field
+  qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean);       // feed the builder's State field
+  qbCountryOpts = (s.byCountry || []).map(r => r.country).filter(Boolean); // …and its Country field
   refreshAdvBadges();
 
   $("companies").innerHTML = s.topCompanies.length
@@ -3660,7 +3662,8 @@ const QB_FIELDS = [
   { key: "seniority", label: "Seniority", type: "enum", options: () => HCO.seniorityLevels },
   { key: "status", label: "Status", type: "enum", options: () => ["open", "closed"] },
   { key: "source", label: "Source", type: "enum", options: () => ["hiringcafe", "hcorg", "ats:greenhouse", "ats:lever", "ats:ashby", "remoteok", "weworkremotely", "craigslist", "simplyhired"] },
-  { key: "state", label: "State", type: "enum", options: () => qbStateOpts },
+  { key: "state", label: "State (US)", type: "enum", options: () => qbStateOpts },
+  { key: "country", label: "Country", type: "enum", options: () => qbCountryOpts },
   { key: "industry", label: "Industry", type: "text" },
   { key: "remote", label: "Remote", type: "bool" },
   { key: "posted", label: "Posted", type: "date" },
@@ -3686,7 +3689,8 @@ const QB_OPS = {
   tech: [["has", "includes"], ["nhas", "does not include"], ["nempty", "has any"], ["empty", "has none"]],
   monitor: [["anyof", "is any of"], ["noneof", "is none of"]],
 };
-let qbStateOpts = []; // states present in scope (filled from /api/stats.byState)
+let qbStateOpts = [];   // states present in scope (filled from /api/stats.byState)
+let qbCountryOpts = []; // countries present in scope (filled from /api/stats.byCountry)
 function countConds(node) { return (!node || !Array.isArray(node.children)) ? 0 : node.children.reduce((n, c) => n + (Array.isArray(c.children) ? countConds(c) : 1), 0); }
 const advHasConds = (t) => countConds(t) > 0;
 const newGroup = () => ({ combinator: "AND", children: [] });

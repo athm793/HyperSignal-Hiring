@@ -411,6 +411,11 @@ export function startServer(port: number): void {
     const byState = db.prepare(
       `SELECT j.state, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
        WHERE j.state IS NOT NULL AND m.dismissed = 0 ${scope} GROUP BY j.state ORDER BY c DESC`).all(...cp);
+    // Same, for country. Country cardinality is ~200 at the absolute most, so also unbounded — and a
+    // NULL country means "we couldn't tell", never "US", so those rows are simply absent from the facet.
+    const byCountry = db.prepare(
+      `SELECT j.country, COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id=m.job_id
+       WHERE j.country IS NOT NULL AND j.country <> '' AND m.dismissed = 0 ${scope} GROUP BY j.country ORDER BY c DESC`).all(...cp);
     // Top hiring companies — computed live from matches so the combined ("All") view DEDUPES a
     // company that several searches/watchlists track (grouping per-client would list the same
     // employer once per client and inflate the count).
@@ -428,7 +433,7 @@ export function startServer(port: number): void {
       `SELECT COUNT(DISTINCT LOWER(j.company)) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
        ${mWhere} AND j.company IS NOT NULL AND j.company <> ''`).get(...cp) as any).c;
     const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
-    res.json({ client, totalFound, totalMatches, bySource, byState, topCompanies, companiesHiring, statusCounts });
+    res.json({ client, totalFound, totalMatches, bySource, byState, byCountry, topCompanies, companiesHiring, statusCounts });
   });
 
   // Configured clients + setup summary + live match counts (drives the view tabs).

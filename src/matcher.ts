@@ -1,6 +1,7 @@
 import type { ClientConfig, HcPlace, Match, RawJob } from "./types.ts";
 import { getFilters } from "./materialize.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
+import { countryFromLocation } from "./geo.ts";
 import { detectedTechNames } from "./techDetect.ts";
 
 // Keyword haystack: title + company + location + description text (the stored/composed JD, when the
@@ -35,9 +36,15 @@ function geoAllowed(job: RawJob, locations: HcPlace[] | undefined): boolean {
       const long = (c.long_name ?? "").toLowerCase();
       const short = (c.short_name ?? "");
       if (c.types?.includes("country")) {
-        if (short.toUpperCase() === "US") { if (st || /united states|usa|u\.s\./.test(loc)) return true; }
+        // Compare real country to real country. The old code tested the raw 2-letter code as a word
+        // anywhere in the location, so a search for Germany ("DE") matched "Wilmington, DE" and a
+        // search for India ("IN") matched every "…, IN" US posting. countryFromLocation only answers
+        // when it is sure, so an unknown location still falls through to the US text test below.
+        const want = short.toUpperCase() === "UK" ? "GB" : short.toUpperCase();
+        const jobCc = job.country ?? countryFromLocation(job.location);
+        if (jobCc) { if (jobCc === want) return true; }
+        else if (want === "US") { if (st || /united states|usa|u\.s\./.test(loc)) return true; }
         else if (long && loc.includes(long)) return true;
-        else if (short && new RegExp(`\\b${short}\\b`, "i").test(job.location ?? "")) return true;
       } else if (c.types?.includes("administrative_area_level_1")) { // state/region
         if (st && short.toUpperCase() === st) return true;
         if (long && loc.includes(long)) return true;
