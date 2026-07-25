@@ -38,6 +38,17 @@ const scopeParam = () => state.client ? "?client=" + encodeURIComponent(state.cl
 
 const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
 
+// Several source fields arrive as a JSON ARRAY STRING rather than a value — industry is one on ~97%
+// of jobs ('["Accounting","Management Consulting"]'). Render them the way the app renders every other
+// multi-value field, with the " · " separator it already uses. Anything that is not a JSON array is
+// returned untouched, so a plain string stays a plain string.
+function listish(v) {
+  if (Array.isArray(v)) return v.filter(Boolean).join(" · ");
+  const s = String(v ?? "");
+  if (s[0] !== "[") return s;
+  try { const p = JSON.parse(s); return Array.isArray(p) ? p.filter(Boolean).join(" · ") : s; } catch { return s; }
+}
+
 // esc() stops an attribute break-out but NOT a dangerous scheme — "javascript:…" survives it intact.
 // Every URL rendered as an href comes from a third party (apply_url, scraped hrefs, ATS tenant slugs,
 // the admin job editor), and this dashboard can reach the whole local API, so a clickable
@@ -2097,8 +2108,11 @@ function openJobDrawer(r) {
   const sal = fmtSalary(r); if (!sal.includes("—")) facts.push(["Salary", sal]);
   if (r.yoe != null) facts.push(["Experience", `${esc(String(r.yoe))}+ yrs`]);
   if (r.employees != null) facts.push(["Company size", `${Number(r.employees).toLocaleString()} employees`]);
-  if (r.seniority) facts.push(["Seniority", esc(r.seniority)]);
-  if (r.industry) facts.push(["Industry", esc(r.industry)]);
+  if (r.seniority) facts.push(["Seniority", esc(listish(r.seniority))]);
+  // 97 of 100 sampled jobs store industry as a JSON ARRAY STRING, so this printed
+  // ["Accounting","Management Consulting"] — brackets, quotes and all — in the panel users open most.
+  // esc() escaped it faithfully; nothing ever parsed it.
+  if (r.industry) facts.push(["Industry", esc(listish(r.industry))]);
   if (r.state) facts.push(["State", esc(r.state)]);
   facts.push(["Remote", r.remote ? "Yes" : "No"]);
   facts.push(["Status", r.status === "closed" ? "Closed" : "Open"]);

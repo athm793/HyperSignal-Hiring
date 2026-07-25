@@ -5,7 +5,13 @@
     --muted-on-tint: #5b6472; /* --muted is 4.84:1 on white but only 4.24:1 on the tinted panels */
     --line: #e7e9ee; --line2: #eef0f4; --line-strong: #d1d5db;
     --accent: #0f766e; --accent-soft: #f0fdfa; --accent-strong: #115e59; --accent-line: #99f6e4;
-    --good: #0f9d6b; --good-soft: #e7f6ef; --warn: #b45309;
+    /* --good was #0f9d6b: 3.47:1 on white, 3.11:1 on --good-soft, 3.24:1 on the page background —
+       all under the 4.5:1 AA floor, at 11-13px where the large-text allowance does not apply. It is
+       used as TEXT in 8 of its 9 places (.ago.fresh "1d ago", .chip.open, .why-fresh, toasts), so
+       recency and status — the things this product exists to convey — were its least legible text,
+       on ~105 nodes across 7 views. Measured after: 5.36:1 on white, 4.80:1 on --good-soft,
+       5.00:1 on the page background. */
+    --good: #0a7a52; --good-soft: #e7f6ef; --warn: #b45309;
     --danger: #b91c1c; --danger-soft: #fef2f2; --danger-line: #fecaca;
     --row-hover: #f4f8f7;
     /* spacing + radius + density scale (one rhythm across every surface) */
@@ -23,12 +29,17 @@
     --dur-fast: .12s; --dur: .18s; --dur-slow: .32s;
   }
   * { box-sizing: border-box; }
+  /* The app hides 16 elements with the `hidden` attribute, but a class-level `display` outranks the
+     UA's [hidden]{display:none} — so .adv-badge (display:inline-grid) and .btn (display:inline-flex)
+     rendered anyway. Every Advanced filter button therefore showed a permanent "0" badge, making the
+     real count indistinguishable from the empty state. */
+  [hidden] { display: none !important; }
   html, body { margin: 0; background: var(--bg); color: var(--ink);
     font: 13px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1;
     -webkit-font-smoothing: antialiased; }
   /* Keyboard focus ring on every interactive surface (was inputs-only) */
-  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], .tlb-row, .tech-res-row, .co-row, .job-row):focus-visible {
+  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], .tlb-row, .tech-res-row, .co-row, .job-row, .sig-row):focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
   /* App shell: viewport-locked so the page chrome (tabs, stats, filters) stays put and
      only the results region scrolls. Falls back to normal page scroll on narrow screens. */
@@ -97,6 +108,13 @@
   .pill { background: #fff; border: 1px solid var(--line); border-radius: var(--r-md); padding: 6px 11px; font-size: 12.5px; font-family: inherit; cursor: pointer; color: var(--ink); transition: background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast); }
   .pill:hover { border-color: var(--line-strong); background: var(--bg); }
   .pill:active:not(:disabled), .btn:active:not(:disabled), .pager button:active:not(:disabled), .seg button:active { transform: translateY(1px); }
+  /* The stylesheet defined 7 :active selectors against 68 :hover ones, so 142 controls on a single
+     view — including every .od-btn dropdown trigger and the entire sidebar — lit up on hover and then
+     felt dead on click. Press feedback is clearly the app's norm; these were the ones it missed.
+     Deliberately NOT inside the reduced-motion guard: that rule kills `animation` and `transition`,
+     and this is neither — it is an instant 1px offset held only while the pointer is down, exactly
+     like the .btn:active rule above it. There is nothing here for reduced-motion to neutralize. */
+  :where(.side-item, .od-btn, .ms-btn, .tri-btn, .linklike, .jd-toggle, .tip, .adm-act, .dom-auto, .co-addom):active:not(:disabled) { transform: translateY(1px); }
   .pill.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
 
   /* ── One-line control bar: picker + quick filters + actions ── */
@@ -225,8 +243,15 @@
   .field { margin-bottom: 16px; }
   .field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 5px; }
   .field .hint { font-weight: 400; color: var(--faint); font-size: 11.5px; }
-  .field input[type=text], .field input[type=url], .field textarea, .field select, .field .od-btn {
+  /* input[type=number] and [type=search] were missing here, so 14 of the app's 15 number inputs
+     rendered as raw native controls — 2px inset bevel, Arial 13.3px, 21px tall — sitting beside
+     31px rounded on-design controls on the main data-entry form. */
+  .field input[type=text], .field input[type=url], .field input[type=number], .field input[type=search],
+  .field textarea, .field select, .field .od-btn {
     width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 13px; color: var(--ink); outline: none; }
+  /* A number input holds 4-6 characters. Letting it stretch to a 557px grid track is the dead-space
+     violation the project's density rule calls out first: shrink to content instead of filling. */
+  .field input[type=number] { width: auto; max-width: 108px; }
   .field textarea { resize: vertical; min-height: 60px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.5; }
   .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   /* Notion-style in-place title for the task-creation drawers — borderless, transparent, heading-sized;
@@ -282,7 +307,7 @@
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .jd-prev.open { -webkit-line-clamp: unset; line-clamp: unset; display: block; overflow-y: auto; max-height: 320px;
     background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; padding: 9px 11px; color: var(--ink); }
-  .jd-toggle { margin-top: 5px; background: none; border: none; padding: 0; cursor: pointer; font-size: 11.5px; font-weight: 600; color: var(--accent); }
+  .jd-toggle { margin-top: 5px; background: none; border: none; padding: 0; cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--accent); }
   .jd-toggle:hover { text-decoration: underline; }
 
   /* toast notifications */
@@ -352,12 +377,16 @@
   .heat-hot { background: #dc2626; }
   .heat-warm { background: #f59e0b; }
   .heat-cool { background: #94a3b8; }
-  th[data-sort] { cursor: pointer; user-select: none; }
-  th[data-sort]:hover { color: var(--ink); }
-  th[data-sort].sorted { color: var(--accent); }
-  th[data-sort].sorted::after { content: ""; }
-  th[data-sort][aria-sort="descending"]::after { content: " ▾"; }
-  th[data-sort][aria-sort="ascending"]::after { content: " ▴"; }
+  /* The app sorts on SIX attributes but this affordance was scoped to one, so 28 of 41 sortable
+     columns had no pointer, no hover and no direction caret. Clicking them genuinely reordered the
+     rows — the header even took .sorted and aria-sort — while nothing on screen said so, which reads
+     as the table shuffling itself. The focus-ring rule at the top of this file already lists all six;
+     these four now match it. */
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort]) { cursor: pointer; user-select: none; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort]):hover { color: var(--ink); }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort]).sorted { color: var(--accent); }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort])[aria-sort="descending"]::after { content: " ▾"; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort])[aria-sort="ascending"]::after { content: " ▴"; }
 
   /* Triage: star / hide / NEW */
   .col-triage { width: 52px; white-space: nowrap; }
@@ -387,7 +416,9 @@
     border-radius: 10px; overflow: hidden; margin-bottom: 6px; }
   .jd-fact { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--card); padding: 8px 11px; }
   .jd-fk { font-size: 11.5px; color: var(--muted); }
-  .jd-fv { font-size: 12.5px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+  .jd-fv { font-size: 12.5px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; text-align: right;
+    /* truncate, do not wrap: a longer value used to add a second line and change the row height */
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .jd-sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); margin: 16px 0 8px; }
   .jd-tools { display: flex; flex-wrap: wrap; gap: 5px; }
   .chip.tool { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -696,7 +727,10 @@
   .qb-ghint { font-size: 11.5px; color: var(--faint); }
   .qb-kids { display: flex; flex-direction: column; gap: 8px; }
   .qb-cond { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .qb-cond select, .qb-cond .qb-val { font-size: 12.5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+  /* `font: inherit` first — these set font-size but never font-family, so they fell back to the
+     browser default (Arial) beside the app's own stack. Radius 9px and min-height match the .od-btn
+     siblings sitting in the same row, which were 30px/9px against this control's 28px/8px. */
+  .qb-cond select, .qb-cond .qb-val { font: inherit; font-size: 12.5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); color: var(--ink); min-height: 30px; }
   .qb-cond .qb-field { min-width: 130px; } .qb-cond .qb-op { min-width: 120px; } .qb-cond .qb-val { flex: 1; min-width: 120px; }
   .qb-msval { flex: 1; min-width: 140px; } .qb-msval .ms-btn { width: 100%; justify-content: space-between; }
   .qb-rm { margin-left: auto; background: none; border: none; color: var(--faint); cursor: pointer; font-size: 14px; font-weight: 700; padding: 2px 6px; border-radius: 6px; }
