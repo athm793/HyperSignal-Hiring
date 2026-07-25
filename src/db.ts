@@ -1281,6 +1281,14 @@ const SIGNAL_SORTS: Record<string, string> = sortMap({
 /** Paginated signal list. Scope by watchlist client(s)/check, filter by type/text/domain, and — for
  * historical reference ("was this company funded in the past year?") — by an event-date range and
  * whether to include dismissed rows. Ordered by event date when a range is set, else newest-recorded. */
+/** Fall back to the company name we already know for a domain when the signal itself carries none.
+ *  Velocity (and any other producer derived from our own data rather than a named third-party
+ *  record) never sets `company`, so those rows showed a bare domain with an empty Company cell
+ *  while every other type showed the name. Same lookup dbListCurrentSignals already uses:
+ *  the manual/auto domain override first, then the most-seen employer name on that domain. */
+const SIGNAL_COMPANY_SQL = `COALESCE(company,
+      (SELECT cd.company FROM company_domains cd WHERE cd.domain = signals.domain LIMIT 1),
+      (SELECT j.company FROM raw_jobs j WHERE j.domain = signals.domain AND j.company IS NOT NULL AND j.company <> '' LIMIT 1))`;
 export function dbListSignals(f: SignalFilter): { total: number; items: Array<Record<string, unknown>> } {
   const w: string[] = []; const p: (string | number)[] = [];
   if (!f.history) w.push("dismissed = 0"); // default feed hides dismissed; history mode keeps them
@@ -1303,7 +1311,7 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   const order = signalOrder(f, "");
   const total = (db.prepare(`SELECT COUNT(*) c FROM signals ${clause}`).get(...p) as { c: number }).c;
   const items = db.prepare(
-    `SELECT id, domain, company, type, category, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
+    `SELECT id, domain, ${SIGNAL_COMPANY_SQL} AS company, type, category, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
      FROM signals ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`,
   ).all(...p, lim, off) as Array<Record<string, unknown>>;
   for (const it of items) { it.groupCount = 1; it.sources = []; } // same shape as the collapsed path
@@ -1330,7 +1338,7 @@ function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilte
 ): { total: number; items: Array<Record<string, unknown>> } {
   const core = `
     WITH base AS (
-      SELECT id, domain, company, type, category, evidence_rank, title, detail, url, client,
+      SELECT id, domain, ${SIGNAL_COMPANY_SQL} AS company, type, category, evidence_rank, title, detail, url, client,
              check_id, observed_at, created_at,
              julianday(${SIGNAL_EVENT_DATE}) AS jd, ${collapseGroupCaseSql()} AS cg, ${collapseWindowCaseSql()} AS win
         FROM signals ${clause}),

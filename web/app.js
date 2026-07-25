@@ -1570,9 +1570,22 @@ async function scOpenNew() {
   // first meant "+ New signal check" looked dead until both requests resolved, so it got clicked
   // again — firing duplicate work at an already-busy single-threaded server.
   scShow("new");
-  const [items, regions] = await Promise.all([sigProducers(), adRegions()]);
+  // Ask whether a Companies House key exists, so its checkbox can default off when it cannot run.
+  // Failing soft to "a key is set" keeps the old behaviour if /api/settings is unreachable.
+  const [items, regions, chSet] = await Promise.all([
+    sigProducers(), adRegions(),
+    fetch("/api/settings").then((r) => r.json()).then((s) => !!s.companiesHouseKeySet).catch(() => true),
+  ]);
   $("scSignals").innerHTML = items.length
-    ? items.map((p) => `<label data-tip="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" checked/> ${esc(p.label)}</label>`).join("")
+    // Companies House needs an API key. Pre-ticking it with no key saved means every run spends a
+    // whole grid column on "no API key — add one in Settings" for every domain. Off by default
+    // until a key exists, and the label says why rather than leaving a dead checkbox unexplained.
+    ? items.map((p) => {
+        const needsKey = p.key === "companieshouse" && !chSet;
+        return `<label data-tip="${esc(needsKey ? p.description + " — needs a free API key, add one in Settings." : p.description)}">`
+          + `<input type="checkbox" data-sig="${esc(p.key)}" ${needsKey ? "" : "checked"}/> ${esc(p.label)}`
+          + `${needsKey ? ' <span class="meta">(needs a key)</span>' : ""}</label>`;
+      }).join("")
     : '<span class="hint">No signal types available.</span>';
   // The ad region belongs next to the signal it changes, not in Settings — it's a per-run choice
   // ("check these UK accounts for UK ads"). Shown only while "Meta ad activity" is ticked; starts
@@ -2086,7 +2099,9 @@ async function homeEnrichSignals(items, rowsElId = "homeRows") {
     // Date the chips. A "raised" chip with no date is indistinguishable from one found 18 months ago.
     cell.insertAdjacentHTML("beforeend", hits.slice(0, 3).map(h => {
       const ago = h.checkedAt ? fmtAgo(h.checkedAt) : "";
-      return `<span class="why-chip why-sig" data-tip="${esc(h.producer)}${ago ? " · last checked " + esc(ago) : ""}">${esc(h.summary || h.producer)}${ago ? ` <span class="why-when">${esc(ago)}</span>` : ""}</span>`;
+      // PRODUCER_LABELS, not the raw key — hovering used to show "edgar" / "ph" / "gdelt".
+      const who = PRODUCER_LABELS[h.producer] || h.producer;
+      return `<span class="why-chip why-sig" data-tip="${esc(who)}${ago ? " · last checked " + esc(ago) : ""}">${esc(h.summary || who)}${ago ? ` <span class="why-when">${esc(ago)}</span>` : ""}</span>`;
     }).join(""));
   });
 }
@@ -2372,9 +2387,12 @@ async function refreshUnseenBadges() {
   try {
     const sSince = localStorage.getItem("se_seen:k:search") || "";
     const wSince = localStorage.getItem("se_seen:k:watchlist") || "";
+    // The awaits were INSIDE the array literal, so both were resolved before Promise.all ever saw
+    // them — the two requests ran strictly one after the other. Hand it promises, not values.
+    const unseen = (since) => fetch("/api/matches/unseen?since=" + encodeURIComponent(since)).then((r) => r.json());
     const [s, w] = await Promise.all([
-      sSince ? (await fetch("/api/matches/unseen?since=" + encodeURIComponent(sSince))).json() : { search: 0 },
-      wSince ? (await fetch("/api/matches/unseen?since=" + encodeURIComponent(wSince))).json() : { watchlist: 0 },
+      sSince ? unseen(sSince) : Promise.resolve({ search: 0 }),
+      wSince ? unseen(wSince) : Promise.resolve({ watchlist: 0 }),
     ]);
     badge("clients", s.search || 0); badge("accounts", w.watchlist || 0);
   } catch { /* leave badges as-is */ }
@@ -2494,6 +2512,19 @@ function jdCell(desc) {
 }
 function wireJdCells(root) {
   if (!root) return;
+  // scrollHeight and clientHeight are BOTH 0 inside a display:none container, so a render that
+  // happens while the postings table is hidden (a background fetch completing on the Companies
+  // sub-tab) measured every cell as unclamped and never showed a Show-more button — for that whole
+  // render, until something re-rendered the rows. Defer the measurement until it can be taken.
+  if (!root.checkVisibility?.() && !root.offsetParent) {
+    if (root._jdPending) return;                 // already waiting on this container
+    root._jdPending = new IntersectionObserver((entries, obs) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      obs.disconnect(); root._jdPending = null; wireJdCells(root);
+    });
+    root._jdPending.observe(root);
+    return;
+  }
   root.querySelectorAll(".jd-col").forEach((cell) => {
     const prev = cell.querySelector(".jd-prev"), btn = cell.querySelector(".jd-toggle");
     if (!prev || !btn) return;
@@ -2837,7 +2868,10 @@ function buildTechFilter(panelId, btnId, sel, onChange) {
     // Technology dropdown still opened, occupied layout and took clicks, while being completely
     // invisible. One open/close path per component class is the fix; it also picks up the exit
     // animation, edge-flip and close-on-Escape that this copy never had.
-    const wasOpen = panel.classList.contains("open");
+    // A panel mid-exit still carries `open`, so msToggle correctly REOPENS it — but wasOpen was
+    // true, which skipped both the viewport clamp and the search focus. On a narrow window that
+    // left the panel hanging off-screen. `closing` is what tells the two apart.
+    const wasOpen = panel.classList.contains("open") && !panel.classList.contains("closing");
     msToggle(panel, btn);
     panel.style.marginLeft = "";                       // reset any prior horizontal nudge
     if (!wasOpen) {
