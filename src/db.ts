@@ -17,13 +17,37 @@ export const db = new DatabaseSync(DB_PATH);
 // Free throughput: WAL lets reads run concurrently with the writer; NORMAL sync keeps writes fast (safe
 // under WAL); a busy timeout rides out brief lock contention under higher fetch concurrency. Batched
 // transactions (backfill/dedupe/bulk ops) already avoid per-row fsyncs.
-db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+// auto_vacuum MUST be set before the first table exists — it is ignored on a database that already
+// has one, and cannot be turned on later without a full VACUUM. Set here, at module load, ahead of
+// dbMigrate(). INCREMENTAL rather than FULL so reclaiming is a cheap explicit step (dbCheckpoint on
+// graceful shutdown) instead of extra work on every delete.
+db.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
 // Fold the WAL back into the main file on boot — an app killed mid-run (or long-lived readers) can
 // leave the -wal sidecar growing into the hundreds of MB; TRUNCATE reclaims it. Cheap when small.
 try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* another connection holds it — harmless */ }
 
 /** Checkpoint + truncate the WAL (called on graceful shutdown so the sidecar doesn't accumulate). */
+/** Reclaim free pages, if this file was created with auto_vacuum on.
+ *
+ *  The production database is 1.09 GB of which 683 MB (63%) is freelist — pages that deleting and
+ *  re-ingesting jobs released and that SQLite will reuse but never hand back. Live data is ~406 MB.
+ *  wal_checkpoint(TRUNCATE) below only truncates the -wal sidecar; it reclaims none of this.
+ *
+ *  auto_vacuum cannot be switched on for an EXISTING file by setting the pragma — it only takes
+ *  effect on a database created with it, or after a full VACUUM. So this is a no-op on today's
+ *  production file and a real reclaim on any database created from here on. Shrinking the existing
+ *  one needs a one-off `VACUUM;` run offline, which wants roughly the live size in spare disk and
+ *  an exclusive lock — deliberately NOT done automatically at shutdown, where it could take minutes
+ *  and be interrupted. */
+export function dbIncrementalVacuum(): void {
+  try {
+    const mode = (db.prepare("PRAGMA auto_vacuum").get() as Record<string, number>);
+    if (Number(Object.values(mode)[0] ?? 0) === 2) db.exec("PRAGMA incremental_vacuum;");
+  } catch { /* best-effort */ }
+}
+
 export function dbCheckpoint(): void {
+  dbIncrementalVacuum();
   try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* best-effort */ }
 }
 
