@@ -20,11 +20,35 @@ const serial = <T>(task: () => Promise<T>): Promise<T> => {
   return r as Promise<T>;
 };
 
-/** The Ad Library region we search. "ALL" = worldwide, which is the default: the old hardcoded US
- *  scope recorded a real "no ads" verdict for every company advertising only in its own market
- *  (a German advertiser looked like a non-advertiser, and could never fire ads-started). Probed
- *  live: country=ALL is accepted and returns the worldwide count (Zalando ~5,100 vs ~84 under US). */
-const adScope = (): string => (dbGetSettings().adCountry || "ALL").toUpperCase();
+// The Ad Library region we search. "ALL" = worldwide, which is the default: the old hardcoded US
+// scope recorded a real "no ads" verdict for every company advertising only in its own market (a
+// German advertiser looked like a non-advertiser, and could never fire ads-started). Probed live:
+// country=ALL is accepted and returns the worldwide count (Zalando ~5,100 vs ~84 under US).
+
+/** The regions offered in the UI. ONE list, served to the browser via /api/signals/ad-regions, so
+ *  the Settings default and the per-check picker can never drift apart. */
+export const AD_REGIONS: Array<{ code: string; label: string }> = [
+  { code: "ALL", label: "Worldwide (recommended)" },
+  { code: "US", label: "United States only" }, { code: "GB", label: "United Kingdom only" },
+  { code: "CA", label: "Canada only" }, { code: "AU", label: "Australia only" },
+  { code: "DE", label: "Germany only" }, { code: "FR", label: "France only" },
+  { code: "NL", label: "Netherlands only" }, { code: "ES", label: "Spain only" },
+  { code: "IT", label: "Italy only" }, { code: "SE", label: "Sweden only" },
+  { code: "PL", label: "Poland only" }, { code: "IE", label: "Ireland only" },
+  { code: "IN", label: "India only" }, { code: "SG", label: "Singapore only" },
+  { code: "AE", label: "United Arab Emirates only" }, { code: "BR", label: "Brazil only" },
+  { code: "MX", label: "Mexico only" }, { code: "JP", label: "Japan only" },
+  { code: "ZA", label: "South Africa only" },
+];
+/** A region code we're willing to send to the Ad Library, or null. Anything unrecognised is dropped
+ *  rather than passed through — a bad code would silently narrow the search to nothing. */
+export function normalizeAdRegion(v: unknown): string | null {
+  const s = String(v ?? "").trim().toUpperCase();
+  return AD_REGIONS.some((r) => r.code === s) ? s : null;
+}
+/** Region for THIS run: the per-check override when given, else the saved Settings default. */
+const adScope = (override?: string): string =>
+  normalizeAdRegion(override) ?? (dbGetSettings().adCountry || "ALL").toUpperCase();
 const scopeLabel = (cc: string) => (cc === "ALL" ? "worldwide" : cc);
 
 /** Public Ad Library search URL for a company — also emitted as each signal's source link. */
@@ -60,7 +84,7 @@ export const adActivityProducer: SignalProducer = {
     if (!company) return { facts: { "Meta ads": "no company name resolved" }, signals: [] };
     if (ctx.stop?.()) return { facts: {}, signals: [] };
 
-    const cc = adScope();
+    const cc = adScope(ctx.adCountry);
     const prior = dbGetDomainState(domain, "ads");
     // A reading only compares against a reading taken under the SAME region. If the scope changed
     // (default flipped US → worldwide, or the user picked a country), the stored history describes a
@@ -117,13 +141,13 @@ export const adActivityProducer: SignalProducer = {
         signals.push({
           dedupKey: `ads-started:${domain}:${month}`, type: "ads-started",
           title: `Now running Meta ads (${result.count} active) — none at the previous checks`, company,
-          url: adLibraryUrl(company), detail: { active: result.count },
+          url: adLibraryUrl(company, cc), detail: { active: result.count },
         });
       } else {
         signals.push({
           dedupKey: `ads-stopped:${domain}:${month}`, type: "ads-stopped",
           title: `No active Meta ads — was running some at the previous checks`, company,
-          url: adLibraryUrl(company), detail: { active: 0 },
+          url: adLibraryUrl(company, cc), detail: { active: 0 },
         });
       }
     }

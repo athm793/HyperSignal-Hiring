@@ -651,6 +651,9 @@
 
         <div class="sec">Signals to check <span class="hint">all selected signals run per domain</span></div>
         <div class="field"><div class="chkrow" id="scSignals"><span class="hint">Loading signal types…</span></div></div>
+        <!-- Per-run Meta Ad Library region, rendered by app.js and shown only while "Meta ad
+             activity" is ticked. Sits with the signal it belongs to; Settings holds the default. -->
+        <div class="field sc-adregion" id="scAdRegion" style="display:none"></div>
 
         <div class="sec">Deliver <span class="hint">optional — POST every signal found to a webhook (Slack/Zapier/CRM)</span></div>
         <div class="field"><input type="url" id="scWebhook" placeholder="https://hooks.example.com/… (blank = dashboard + CSV only)" style="width:100%" /></div>
@@ -826,23 +829,10 @@
     <div class="sec">Meta ads region</div>
     <div class="field">
       <label>Where to look for ads <span class="tip" data-tip="Which region of the Meta Ad Library the 'Running Meta ads' signal searches. Worldwide finds ads no matter which country they run in — a German or Indian advertiser looks like an advertiser. Pick a single country only if you specifically care about ads in that market; a company with no ads there will then be reported as 'not checked elsewhere' rather than 'no ads', because we can't see the rest of the world.">i</span></label>
-      <select id="setAdCountry">
-        <option value="ALL">Worldwide (recommended)</option>
-        <option value="US">United States only</option>
-        <option value="GB">United Kingdom only</option>
-        <option value="CA">Canada only</option>
-        <option value="AU">Australia only</option>
-        <option value="DE">Germany only</option>
-        <option value="FR">France only</option>
-        <option value="NL">Netherlands only</option>
-        <option value="ES">Spain only</option>
-        <option value="IT">Italy only</option>
-        <option value="IN">India only</option>
-        <option value="SG">Singapore only</option>
-        <option value="AE">United Arab Emirates only</option>
-        <option value="BR">Brazil only</option>
-      </select>
-      <div class="guide">Changing this re-baselines each company's ad history — the first check after a change records the new picture and reports no change, so you never get a false "just started advertising".</div>
+      <!-- Options are filled from /api/signals/ad-regions so this and the per-check picker on the
+           Signal Checks screen always offer exactly the same list. -->
+      <select id="setAdCountry"></select>
+      <div class="guide">This is the <b>default</b> — any single Signal Check can pick its own region on the check screen. Changing it re-baselines each company's ad history: the first check afterwards records the new picture and reports no change, so you never get a false "just started advertising".</div>
     </div>
 
     <div class="sec">UK filings (Companies House)</div>

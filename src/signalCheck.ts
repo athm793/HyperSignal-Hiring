@@ -28,6 +28,9 @@ export interface SignalCheckOptions {
   checkId: string;
   control?: { stopped: boolean };
   onProgress?: (p: SignalCheckProgress) => void;
+  /** Meta Ad Library region picked on the check screen ("ALL" or an ISO country). Overrides the
+   *  Settings default for this run only; unset = use the default. */
+  adCountry?: string;
 }
 
 export async function runSignalCheck(
@@ -63,7 +66,9 @@ export async function runSignalCheck(
         // shared domain_state baseline — that snapshot is owned by continuous monitoring, and consuming
         // it here would make a watchlist watching the same domain miss its next diff. (A first-ever probe
         // has no prior baseline to diff against anyway, so state-diff signals were never meaningful here.)
-        const { facts, signals, flag } = await producer.check(domain, { stop: () => !!control?.stopped, company, readonly: true, snapshot: true });
+        const { facts, signals, flag } = await producer.check(domain, {
+          stop: () => !!control?.stopped, company, readonly: true, snapshot: true, adCountry: opts.adCountry,
+        });
         r.facts[producer.key] = facts;
         if (flag) dbSetDomainFlag(domain, producer.key, flag.hit, flag.summary); // populate the current-state filter flag
 

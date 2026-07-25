@@ -14,6 +14,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
+import { AD_REGIONS, normalizeAdRegion } from "./signals/adActivity.ts";
 import { SIGNAL_CATEGORIES, SIGNAL_TYPE_META, isCategory } from "./signals/taxonomy.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
 import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
@@ -193,6 +194,11 @@ export function startServer(port: number): void {
   app.get("/api/signals/producers", (_req, res) => {
     res.json({ items: SIGNAL_PRODUCERS.map((p) => ({ key: p.key, label: p.label, description: p.description })) });
   });
+  // Meta Ad Library regions, from the ONE list in src/signals/adActivity.ts. Both the Settings
+  // default and the per-check picker are built from this, so they can't drift.
+  app.get("/api/signals/ad-regions", (_req, res) => {
+    res.json({ items: AD_REGIONS, default: dbGetSettings().adCountry });
+  });
   // What every signal type MEANS — labels, plain-English explanations, categories, evidence ranks.
   // One source of truth (src/signals/taxonomy.ts) shared by the feed, the Guide and webhook routing.
   app.get("/api/signals/taxonomy", (_req, res) => {
@@ -256,7 +262,8 @@ export function startServer(port: number): void {
     const domain = req.body?.domain ? String(req.body.domain) : "";
     if (!domain) return res.status(400).json({ error: "domain required" });
     const keys = Array.isArray(req.body?.signals) ? req.body.signals.map(String) : undefined;
-    try { res.json(await checkDomainNow(domain, keys)); }
+    const adCountry = normalizeAdRegion(req.body?.adCountry) ?? undefined; // unrecognised → Settings default
+    try { res.json(await checkDomainNow(domain, keys, { adCountry })); }
     catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
   app.post("/api/signals/:id/dismiss", (req, res) => {
@@ -486,10 +493,9 @@ export function startServer(port: number): void {
       companiesHouseKey = typed;
     }
     const autoResolveDomains = typeof b.autoResolveDomains === "boolean" ? b.autoResolveDomains : cur.autoResolveDomains;
-    // Ad Library region: "ALL" (worldwide) or a 2-letter country. Anything else falls back to ALL
-    // rather than silently narrowing the search to a scope the user didn't pick.
-    const adCountry = typeof b.adCountry === "string" && /^([A-Za-z]{2}|ALL)$/.test(b.adCountry.trim())
-      ? b.adCountry.trim().toUpperCase() : cur.adCountry;
+    // Ad Library region — validated against the one offered list, so an unrecognised code keeps the
+    // current value rather than silently narrowing the search to a scope the user never picked.
+    const adCountry = normalizeAdRegion(b.adCountry) ?? cur.adCountry;
     const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey, autoResolveDomains, adCountry };
     dbSaveSettings(next);
     setGateProfile(next.fetchSpeed); // apply the speed dial to the live gate immediately
@@ -925,9 +931,11 @@ export function startServer(port: number): void {
   interface ScRun { control: { stopped: boolean; paused?: boolean }; results: SignalCheckDomainResult[]; listeners: Set<(e: string, d: unknown) => void> }
   const scRuns = new Map<string, ScRun>();
 
-  function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false, webhook?: string) {
+  function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false, webhook?: string, adCountry?: string) {
     const uniqueTotal = new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean)).size;
-    if (resume) dbFinishSignalCheck(id, "running"); else dbCreateSignalCheck(id, name, { domains, signals: signalKeys, webhook: webhook || "" }, uniqueTotal);
+    // adCountry is stored in params so the detail screen can show which region the run used — a result
+    // grid that says "no ads" is only meaningful next to the region it was measured in.
+    if (resume) dbFinishSignalCheck(id, "running"); else dbCreateSignalCheck(id, name, { domains, signals: signalKeys, webhook: webhook || "", adCountry: adCountry || "" }, uniqueTotal);
     const run: ScRun = { control: { stopped: false }, results: [], listeners: new Set() };
     scRuns.set(id, run);
     const scKey = "sc:" + id;
@@ -939,7 +947,7 @@ export function startServer(port: number): void {
     (async () => {
       try {
         await runSignalCheck(domains, signalKeys, {
-          checkId: id, control: run.control,
+          checkId: id, control: run.control, adCountry,
           onProgress: (p) => {
             run.results.push(...p.newResults);
             lastP = p;
@@ -996,11 +1004,13 @@ export function startServer(port: number): void {
     for (const s of dbListSignalChecks()) {
       if (s.status !== "paused") continue;
       const full = dbGetSignalCheck(s.id);
-      const p = (full?.params ?? {}) as { domains?: string[]; signals?: string[] };
+      const p = (full?.params ?? {}) as { domains?: string[]; signals?: string[]; webhook?: string; adCountry?: string };
       const domains = (p.domains ?? []).map(String).filter(Boolean);
       if (!domains.length || !(p.signals ?? []).length) { dbFinishSignalCheck(s.id, "done"); continue; }
       console.log(`[resume] signal check "${s.name}" — ${domains.length} domain(s)`);
-      startSignalCheckRun(s.id, s.name, domains, p.signals!, true);
+      // Carry the run's own webhook + ad region across the restart — resuming under different
+      // settings would silently finish the run with a different region than it started in.
+      startSignalCheckRun(s.id, s.name, domains, p.signals!, true, p.webhook, normalizeAdRegion(p.adCountry) ?? undefined);
     }
   };
 
@@ -1080,8 +1090,11 @@ export function startServer(port: number): void {
       try { const u = new URL(webhook); okUrl = u.protocol === "http:" || u.protocol === "https:"; } catch { okUrl = false; }
       if (!okUrl) return res.status(400).json({ error: "That webhook isn't a valid URL — it must start with https:// (or http://)." });
     }
+    // Ad Library region for THIS run, picked next to the "Meta ad activity" checkbox. Only meaningful
+    // when that producer is selected; anything unrecognised falls back to the Settings default.
+    const adCountry = signalKeys.includes("ads") ? (normalizeAdRegion(req.body?.adCountry) ?? undefined) : undefined;
     const id = randomUUID();
-    startSignalCheckRun(id, name, list, signalKeys, false, webhook);
+    startSignalCheckRun(id, name, list, signalKeys, false, webhook, adCountry);
     res.json({ id, name, count: list.length, submitted: all.length, capped: all.length > ACCOUNT_CAP, cap: ACCOUNT_CAP });
   });
   app.get("/api/signal-checks", (req, res) => {

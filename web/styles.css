@@ -804,6 +804,12 @@
   .chkrow { display: flex; flex-wrap: wrap; gap: 8px 14px; }
   .chkrow label { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; font-size: 12.5px; color: var(--ink); margin: 0; }
   .chkrow input { width: 14px; height: 14px; accent-color: var(--accent); }
+  /* Per-run ad-region row under the signal checkboxes: label + control on ONE line, and the control
+     shrinks to its content instead of stretching the full field width and leaving a dead gap. */
+  .sc-adregion { display: flex; align-items: center; gap: 10px; margin-top: -2px; }
+  .sc-adregion label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+  .sc-adregion .od { flex: 0 0 auto; width: max-content; min-width: 220px; }
+  @media (max-width: 560px) { .sc-adregion { flex-wrap: wrap; gap: 6px; } .sc-adregion .od { width: 100%; } }
   .ats-row { display: flex; gap: 6px; margin-bottom: 6px; }
   .ats-row select { width: 120px; flex: none; } .ats-row input { flex: 1; }
   .ats-row .rm { border: none; background: none; color: #b91c1c; cursor: pointer; font-size: 16px; }

@@ -1062,12 +1062,33 @@ async function scOpenNew() {
   $("scName").value = ""; $("scDomains").value = ""; $("scMsg").textContent = "";
   $("scDrop").innerHTML = dropDefaultHtml('we auto-pick the domain/website column');
   scUpdateCount();
-  const items = await sigProducers();
+  const [items, regions] = await Promise.all([sigProducers(), adRegions()]);
   $("scSignals").innerHTML = items.length
     ? items.map((p) => `<label data-tip="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" checked/> ${esc(p.label)}</label>`).join("")
     : '<span class="hint">No signal types available.</span>';
+  // The ad region belongs next to the signal it changes, not in Settings — it's a per-run choice
+  // ("check these UK accounts for UK ads"). Shown only while "Meta ad activity" is ticked; starts
+  // from the saved Settings default, and leaving it alone changes nothing.
+  const adRow = $("scAdRegion");
+  if (adRow) {
+    const hasAds = items.some((p) => p.key === "ads");
+    adRow.innerHTML = hasAds
+      ? `<label for="scAdCountry">Look for ads in
+           <span class="tip" data-tip="Which region of the Meta Ad Library to search for THIS check. Worldwide finds ads wherever they run. Pick one country and a company with no ads there is reported as 'not checked elsewhere' rather than 'no ads' — we can't see the rest of the world. This choice applies to this check only; the default lives in Settings.">i</span>
+         </label>
+         <select id="scAdCountry">${adRegionOptions(regions.default || "ALL")}</select>`
+      : "";
+    scSyncAdRegion();
+  }
   scShow("new");
 }
+/** Show the ad-region row only when the Meta-ads producer is actually selected. */
+function scSyncAdRegion() {
+  const row = $("scAdRegion"); if (!row || !row.firstChild) return;
+  const on = !!document.querySelector('#scSignals input[data-sig="ads"]:checked');
+  row.style.display = on ? "" : "none";
+}
+$("scSignals")?.addEventListener("change", (e) => { if (e.target?.dataset?.sig === "ads") scSyncAdRegion(); });
 $("scNewBtn").onclick = scOpenNew;
 $("scNewBack").onclick = () => { scShow("list"); scLoadList(); };
 $("scRun").onclick = async () => {
@@ -1079,7 +1100,8 @@ $("scRun").onclick = async () => {
   setBtnLoading("scRun", true, "Starting…");
   try {
     const res = await fetch("/api/signal-checks", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: $("scName").value.trim(), domains, signals, webhook: ($("scWebhook")?.value || "").trim() }) });
+      body: JSON.stringify({ name: $("scName").value.trim(), domains, signals, webhook: ($("scWebhook")?.value || "").trim(),
+        adCountry: signals.includes("ads") ? ($("scAdCountry")?.value || "") : "" }) });
     const d = await res.json();
     if (!res.ok) return msg(d.error || "Couldn't start", true);
     toast(`Checking ${fmtNum(d.count)} domain${d.count === 1 ? "" : "s"} for ${signals.length} signal type${signals.length === 1 ? "" : "s"}…`);
@@ -1097,11 +1119,15 @@ function scRenderDetail(s) {
   $("scStop").style.display = s.status === "running" ? "" : "none";
   $("scDownload").style.display = (s.results || []).length ? "" : "none";
   const keys = (s.params?.signals) || [];
+  // The ad region is part of what a result MEANS ("no ads" in Germany ≠ "no ads"), so it's shown
+  // beside the run's other parameters rather than left implicit.
+  const adCc = keys.includes("ads") ? (s.params?.adCountry || "") : "";
   $("scParams").innerHTML = [
     `<span class="ac-pchip"><b>${fmtNum((s.params?.domains || []).length)}</b> domains submitted</span>`,
     `<span class="ac-pchip">Signals: <b>${esc(keys.join(", ") || "—")}</b></span>`,
+    adCc ? `<span class="ac-pchip">Ads region: <b>${esc(adRegionLabel(adCc))}</b></span>` : "",
     `<span class="ac-pchip">Created <b>${fmtTime(s.createdAt)}</b></span>`,
-  ].join("");
+  ].filter(Boolean).join("");
   const running = s.status === "running";
   $("scProgWrap").style.display = running ? "block" : "none";
   if (running) {
@@ -1172,7 +1198,7 @@ async function scOpenDetail(id) {
   scCloseStream();
   scGridPage = 0; // fresh detail starts on page 1
   scId = id; scShow("detail");
-  await sigProducers(); // grid column labels
+  await Promise.all([sigProducers(), adRegions()]); // grid column labels + the ads-region chip label
   scEs = new EventSource("/api/signal-checks/" + encodeURIComponent(id) + "/stream");
   scEs.addEventListener("snapshot", (e) => scRenderDetail(JSON.parse(e.data)));
   scEs.addEventListener("progress", (e) => {
@@ -2812,6 +2838,21 @@ async function sigProducers() {
   }
   return SIG_PRODUCERS;
 }
+// Meta Ad Library regions — fetched once from the server so Settings and the check screen share ONE
+// list (the codes live in src/signals/adActivity.ts). `default` is the saved Settings value.
+let AD_REGIONS = null;
+async function adRegions() {
+  if (!AD_REGIONS) {
+    try { AD_REGIONS = await fjson("/api/signals/ad-regions"); }
+    catch { return { items: [{ code: "ALL", label: "Worldwide (recommended)" }], default: "ALL" }; }
+  }
+  return AD_REGIONS;
+}
+const adRegionOptions = (sel) => (AD_REGIONS?.items || [])
+  .map((r) => `<option value="${esc(r.code)}"${r.code === sel ? " selected" : ""}>${esc(r.label)}</option>`).join("");
+/** Human label for a stored region code ("DE" → "Germany only"). */
+const adRegionLabel = (code) => (AD_REGIONS?.items || []).find((r) => r.code === code)?.label || code;
+
 async function renderWlSignals(selected) {
   const box = $("wlSignals"); if (!box) return;
   const items = await sigProducers();
@@ -3012,6 +3053,8 @@ async function openSettings() {
   $("setAutoQuit").checked = !!s.autoShutdown; paintAutoQuitGuide();
   $("setChKey").value = s.companiesHouseKey || "";
   $("setAutoResolve").checked = s.autoResolveDomains !== false;
+  await adRegions();
+  $("setAdCountry").innerHTML = adRegionOptions(s.adCountry || "ALL");
   $("setAdCountry").value = s.adCountry || "ALL";
   $("settingsMsg").textContent = "";
   refreshTechCount();

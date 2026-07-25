@@ -41,6 +41,11 @@ export interface ProducerCtx {
   // emit their current interesting items as signals even with no baseline — under a check-scoped
   // dedupKey so they can never ON CONFLICT-block a later watchlist diff of the same story.
   snapshot?: boolean;
+  // Per-run Meta Ad Library region ("ALL" = worldwide, or one ISO country), chosen on the check
+  // screen. Overrides the Settings default for THIS run only. Safe because every path that sets it
+  // is also `readonly` — a one-off run under a different region can never rewrite the stored
+  // baseline that continuous monitoring diffs against.
+  adCountry?: string;
 }
 
 export interface SignalProducer {

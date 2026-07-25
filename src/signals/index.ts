@@ -75,7 +75,7 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
 /** On-demand check of ONE domain across the given producers (default: all). Runs synchronously, returns
  *  per-producer facts + the current-state flag, and persists flags + any new signals — so a "Check
  *  signals" button from a job/company view both shows results now and populates the filters. */
-export async function checkDomainNow(rawDomain: string, keys?: string[]): Promise<{
+export async function checkDomainNow(rawDomain: string, keys?: string[], opts: { adCountry?: string } = {}): Promise<{
   domain: string; company: string | null;
   results: Array<{ key: string; label: string; facts: Record<string, string>; hit: boolean | null; summary: string | null; error?: string }>;
 }> {
@@ -92,7 +92,7 @@ export async function checkDomainNow(rawDomain: string, keys?: string[]): Promis
       // attribution, so inserting its diffs (with the raw dedup_key) would create client=NULL rows that
       // ON CONFLICT-block a later watchlist delivery of the same event. The drawer surfaces the current
       // state via `facts`; monitoring + saved checks own the attributed feed.
-      const { facts, flag } = await p.check(domain, { company, readonly: true });
+      const { facts, flag } = await p.check(domain, { company, readonly: true, adCountry: opts.adCountry });
       if (flag) dbSetDomainFlag(domain, p.key, flag.hit, flag.summary);
       return { key: p.key, label: p.label, facts, hit: flag ? flag.hit : null as boolean | null, summary: flag?.summary ?? null as string | null };
     } catch (e) {
