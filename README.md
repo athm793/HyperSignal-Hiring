@@ -9,23 +9,31 @@ POST to per-monitor webhooks. No logins, no API keys, no proxies.
 
 ## The multi-signal engine (v3)
 
-Beyond job posts, **11 signal producers** answer "what changed at this company?" — each works in
+Beyond job posts, **13 signal producers** answer "what changed at this company?" — each works in
 **two modes**: a **one-off Signal Check** on an uploaded CSV of domains (current-state facts grid,
 enrichment-style, exportable) and **continuous watchlist monitoring** (diff vs the last scan →
-signals feed + `signals.new` webhooks). First scan of a domain is baseline-only — history never
-floods a webhook; every emission is idempotent by dedup key.
+signals feed + `signals.new` webhooks). Every emission is idempotent by dedup key.
+
+**On first scan:** for *continuous monitoring*, the first scan of a domain is baseline-only — it
+records the current state and emits nothing, so history never floods a webhook. A *one-off Signal
+Check* is different by design: it reports what it finds on that single run, and if the check has a
+webhook URL set it delivers those findings (`src/server.ts` — "One-off checks can POST too"). A
+check also runs `readonly` and never advances the shared monitoring baseline, so a watchlist
+watching the same domain does not miss its next diff.
 
 | Producer | Source (all free, no keys) | Signals |
 |---|---|---|
-| Hiring velocity | your own jobs DB (no fetching) | first hire in a function, posting spike, new location, chronic repost |
+| Hiring velocity | your own jobs DB (no fetching) | posting spike, new location, chronic repost |
 | DNS / email tools | plain DNS (MX + SPF + DMARC) | provider switch, sending tool added/removed (Klaviyo, Outreach, HubSpot…) |
 | ATS in use | existing Greenhouse/Lever/Ashby/SmartRecruiters/Personio/Workable/Recruitee probes | ATS switched |
 | Website tech stack | homepage + webappanalyzer fingerprints | tech added / removed |
 | New subdomains | certificate transparency (crt.sh → Cert Spotter fallback) | new product surfaces |
 | SEC filings | official EDGAR full-text search API | Form D raise, 8-K, S-1 (IPO prep) |
+| UK filings | Companies House API (**needs a free key** — the producer is off until one is saved in Settings) | share allotment (SH01) — a UK company issuing new shares, i.e. a raise |
 | Mobile apps | official iTunes Search API + public Play probe | app published, app gone stale |
 | Company news | Google News RSS (4 English editions + up to 3 local-language ones), keyword-classified in ~15 languages | leadership, funding, layoffs, expansion, partnership, launch |
-| WARN notices | state layoff filings (NY today, pluggable) | warn-layoff |
+| Global news wire | GDELT DOC 2.0 API (tokenless, worldwide, multilingual) | funding only (`gdelt-funding`) — a second, non-Google read on raises |
+| WARN notices | US state layoff filings — an aggregate of **~43 states + DC** (~88k notices), plus a live scrape of NY's own page because NY lags ~7 weeks in the aggregate | warn-layoff |
 | Product Hunt | tokenless public feed | ph-launch |
 | Meta ad activity | the public Ad Library page, worldwide by default (fingerprinted browser, no account) | ads started / stopped |
 
@@ -201,10 +209,18 @@ ceiling); each adapter stops early when a query is exhausted. Lower it for faste
 
 ```bash
 npm install
-npm run cycle     # run one ingest cycle and exit (verification)
-npm run start     # run a cycle, then schedule all sources + serve dashboard on :4000
-npm run probe     # re-probe every candidate source live
+npm run cycle             # run one ingest cycle and exit (verification)
+npm run start             # serve the dashboard on :4000 and schedule all sources — does NOT
+                          #   run a cycle at boot; the first fetch happens on its schedule
+INITIAL_FETCH=1 npm run start   # …and run one cycle immediately at boot as well
+npm test                  # unit tests (geo, company matching, news/GDELT classification)
+npm run typecheck         # tsc --noEmit
+npm run probe             # re-probe every candidate source live
 ```
+
+**Configuration:** `.env.example` lists all **31** environment variables the code actually reads,
+each commented out and showing its real built-in default — so an untouched copy changes nothing.
+Copy it to `.env` and uncomment only what you want to override.
 
 Dashboard: http://localhost:4000 — filter matches by client / source / state /
 remote / recency, search, and see top hiring companies by velocity.
@@ -351,9 +367,10 @@ normalized to the bare registrable domain (`normalizeOrgDomain` strips scheme, `
 job/careers subdomains; ccTLD-safe), so `https://www.stripe.com/careers` and `jobs.stripe.com` both
 resolve to `stripe.com`. Upload **normalized bare domains** for the most accurate results. All of that
 company's openings are pulled, then filtered **locally** by your role keywords / date / location.
-Optionally tick **"Also scrape full job descriptions"** to pull each matched role's full description
-(one extra page fetch per matched role; capped per run via `ACCOUNT_DESC_MAX`, default 200) — it rides
-along in the live table (expand a role) and the CSV export's `description` column.
+Full job descriptions are scraped for **every** matched role — there is no opt-in checkbox any more
+(one extra page fetch per matched role). The description rides along in the live table (expand a
+role) and in the CSV export's `description` column. There is **no cap by default**: set
+`ACCOUNT_DESC_MAX=<n>` if you want to bound the fetches per run.
 
 1. **+ New check** → name it, upload a CSV of **company domains** (one bare domain per line, or a
    `domain`/`website` column), and set role keywords + filters (**country** dropdown, remote,
@@ -441,7 +458,17 @@ one standardized search → materialize onto each source → adapters
   the tab shows — one search/watchlist, or every monitor of the active kind — never silently spanning
   both Client and Account Monitoring.
 
-## Webhook payload
+## Webhook payloads
+
+There are **two** payloads, versioned independently. Branch on the `event` field (also sent as the
+`X-HyperSignal-Event` header):
+
+| Event | Schema | What it is |
+|---|---|---|
+| `matches.new` | `schema_version: 2` | new job matches from a client search / watchlist / account check |
+| `signals.new` | `schema_version: 1` | new company signals from the 13 producers |
+
+### `matches.new` — new job matches
 
 Payload **schema v2** (`schema_version: 2`, also sent as the `X-HyperSignal-Schema` header).
 Each signal carries the rich hiring.cafe data when available — company domain, salary, seniority,
@@ -482,8 +509,88 @@ the results payload). Enrichment fields are `null` for local-source (Craigslist/
 
 `count` is signals in this batch; `total_count` is the whole delivery. `posted_at` can be
 null (some sources don't expose it), so each signal also carries **`first_seen_at`** — when
-we first ingested it — as a reliable fallback timestamp. `source` is `hiringcafe`,
-`craigslist`, or `simplyhired`; `status` is `open`/`closed`.
+we first ingested it — as a reliable fallback timestamp. `status` is `open`/`closed`.
+
+**Nullable fields to handle.** `compensation.currency` **can be `null`** — we deliver the currency
+the source actually stated and never substitute `"USD"`, because an invented currency writes a wrong
+number into a CRM and nobody catches it. Treat a null currency as "amount known, unit unknown".
+`compensation` itself is null when no pay was published, and `posted_at`, `company_domain`,
+`description` and every enrichment field can be null too.
+
+**`source` values.** Two of them are **prefixes, not fixed strings** — match those with
+`startsWith`, never equality:
+
+| Value | Meaning |
+|---|---|
+| `hiringcafe` | a keyword search on hiring.cafe |
+| `hcorg` | a company pulled directly by domain via hiring.cafe `/org/<domain>` |
+| `simplyhired` | SimplyHired (a "Local" source) |
+| `remoteok` | the free RemoteOK feed |
+| `weworkremotely` | the free WeWorkRemotely feed |
+| `manual` | added by hand |
+| **`craigslist:<city>`** | Craigslist, e.g. `craigslist:newyork` — **prefix** |
+| **`ats:<vendor>:<slug>`** | a direct ATS board, e.g. `ats:greenhouse:stripe` — **prefix**. Vendors: `greenhouse`, `lever`, `ashby`, `workable`, `recruitee`, `smartrecruiters`, `personio` |
+
+### `signals.new` — new company signals
+
+Payload **schema v1** (`schema_version: 1`, `X-HyperSignal-Event: signals.new`). This is what all 13
+producers emit, delivered per client/watchlist and batched the same way as `matches.new`.
+
+```json
+{
+  "event": "signals.new",
+  "schema_version": 1,
+  "client": "target-accounts",
+  "delivery_id": "8ad2…",
+  "batch": { "index": 1, "total": 1, "size": 100 },
+  "count": 3,
+  "total_count": 3,
+  "signals": [
+    {
+      "signal_type": "funding-form-d",
+      "signal_category": "funding",
+      "evidence_rank": 100,
+      "title": "Form D — raised capital",
+      "company": "Globex", "company_domain": "globex.com",
+      "url": "https://www.sec.gov/Archives/edgar/data/…",
+      "detail": { "amount": 12000000, "filed": "2026-07-15" },
+      "observed_at": "2026-07-15T00:00:00.000Z",
+      "first_seen_at": "2026-07-16T04:12:08.551Z"
+    }
+  ]
+}
+```
+
+- **`signal_type`** is the exact producer-specific type and never changes value — branch on it
+  safely. All **27** current types:
+
+  | | | |
+  |---|---|---|
+  | `velocity-spike` | `velocity-location` | `velocity-repost` |
+  | `dns-mx-changed` | `dns-tool-added` | `dns-tool-removed` |
+  | `ats-switched` | `tech-added` | `tech-removed` |
+  | `subdomain-new` | `funding-form-d` | `filing-8k` |
+  | `filing-s1` | `ch-share-allotment` | `app-published` |
+  | `app-stale` | `news-funding` | `news-layoffs` |
+  | `news-leadership` | `news-expansion` | `news-partnership` |
+  | `news-launch` | `gdelt-funding` | `warn-layoff` |
+  | `ph-launch` | `ads-started` | `ads-stopped` |
+
+  The authoritative list — every type with its label, category and evidence rank — lives in
+  `src/signals/taxonomy.ts` and is served live at **`GET /api/signals/taxonomy`**. Read it from
+  there rather than hard-coding this table if you want to stay current.
+- **`signal_category`** is the cross-source *meaning*, so one branch handles a raise however it was
+  found: a US Form D, a UK SH01 and a press report all carry `"funding"`. Categories: `funding`,
+  `corporate`, `layoffs`, `launch`, `expansion`, `hiring`, `leadership`, `partnership`, `tooling`,
+  `marketing`, `quiet`, `other`.
+- **`evidence_rank`** says how hard the evidence is: official filing `100` > our own direct
+  observation `70` > curated feed `40` > press `20` > unknown `10`. Use it to decide whether to act
+  or wait for confirmation.
+- `detail` is producer-specific JSON (or `null`); `url`, `company`, `company_domain` and
+  `observed_at` can be null. `first_seen_at` is always present.
+- **Additive-only under v1:** new fields may appear without a version bump. Renaming or removing one
+  requires `schema_version: 2`. The feed's on-screen grouping of duplicate reports is a *display*
+  feature only — webhooks always deliver every signal individually.
 
 Point `delivery.webhook_url` at a Slack incoming webhook, an LGM/Sendkit inbox
 webhook, or Zapier/Make — no code change.
