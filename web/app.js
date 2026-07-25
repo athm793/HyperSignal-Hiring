@@ -1699,7 +1699,9 @@ function fmtSalary(r) {
   if (!lo && !hi) return '<span style="color:var(--faint)">—</span>';
   // Unmapped codes (SGD/BRL/MXN and any scraped value) fall through to the raw string, which is
   // inserted via innerHTML by every caller — escape it so a hostile currency field can't inject markup.
-  const cur = ({ USD: "$", EUR: "€", GBP: "£", CAD: "$", AUD: "$", INR: "₹" })[r.currency] || (r.currency ? esc(r.currency) + " " : "$");
+  // No currency stated → show the bare number rather than assuming "$": most of these postings are
+  // not US ones, and a "$" in front of a euro figure is simply a wrong number on screen.
+  const cur = ({ USD: "$", EUR: "€", GBP: "£", CAD: "$", AUD: "$", INR: "₹" })[r.currency] || (r.currency ? esc(r.currency) + " " : "");
   const k = (n) => n >= 1000 ? (n % 1000 === 0 ? (n / 1000) + "k" : (n / 1000).toFixed(0) + "k") : String(n);
   const body = (lo && hi) ? `${k(lo)}–${k(hi)}` : (lo ? `${k(lo)}+` : `≤${k(hi)}`);
   return `${cur}${body}`;
@@ -3010,6 +3012,7 @@ async function openSettings() {
   $("setAutoQuit").checked = !!s.autoShutdown; paintAutoQuitGuide();
   $("setChKey").value = s.companiesHouseKey || "";
   $("setAutoResolve").checked = s.autoResolveDomains !== false;
+  $("setAdCountry").value = s.adCountry || "ALL";
   $("settingsMsg").textContent = "";
   refreshTechCount();
   $("settingsBg").classList.add("open"); $("settingsDrawer").classList.add("open");
@@ -3042,7 +3045,7 @@ $("settingsBtn").onclick = openSettings;
 $("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
 $("settingsSave").onclick = async () => {
   setMsg("Saving…", false);
-  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, companiesHouseKey: $("setChKey").value.trim(), autoResolveDomains: $("setAutoResolve").checked };
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, companiesHouseKey: $("setChKey").value.trim(), autoResolveDomains: $("setAutoResolve").checked, adCountry: $("setAdCountry").value };
   const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json();
   if (!res.ok) { // e.g. a rejected API key — show the reason on the field too, not just the footer

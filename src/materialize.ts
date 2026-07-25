@@ -3,6 +3,7 @@
 //   Corporate + Local   → hiring.cafe + Craigslist + SimplyHired (local-SMB reach; best-effort filters)
 import type { ClientConfig, SourceConfig } from "./types.ts";
 import { buildSearchState, locationLabel } from "./hiringcafeFilters.ts";
+import { countryFromLocation } from "./geo.ts";
 
 const DUMMY_INTERVAL = "0 * * * *"; // per-client cron drives timing; adapters ignore this
 
@@ -13,6 +14,19 @@ const CITY_MAP: Record<string, string> = {
   seattle: "seattle", boston: "boston", denver: "denver", phoenix: "phoenix", austin: "austin",
   philadelphia: "philadelphia", "san diego": "sandiego", portland: "portland", "washington": "washingtondc",
   "las vegas": "lasvegas", nashville: "nashville", charlotte: "charlotte", orlando: "orlando", detroit: "detroit",
+  // Craigslist runs city sites outside the US too — without these, a search for London or Berlin
+  // silently fell back to scraping five US cities and returned irrelevant local ads.
+  london: "london", manchester: "manchester", birmingham: "birmingham", glasgow: "glasgow", dublin: "dublin",
+  berlin: "berlin", munich: "munich", hamburg: "hamburg", frankfurt: "frankfurt",
+  paris: "paris", amsterdam: "amsterdam", brussels: "brussels", zurich: "zurich", geneva: "geneva",
+  madrid: "madrid", barcelona: "barcelona", rome: "rome", milan: "milan", lisbon: "lisbon",
+  stockholm: "stockholm", copenhagen: "copenhagen", oslo: "oslo", helsinki: "helsinki", warsaw: "warsaw", prague: "prague", vienna: "vienna",
+  toronto: "toronto", vancouver: "vancouver", montreal: "montreal", calgary: "calgary", ottawa: "ottawa",
+  sydney: "sydney", melbourne: "melbourne", brisbane: "brisbane", perth: "perth", auckland: "auckland",
+  tokyo: "tokyo", singapore: "singapore", "hong kong": "hongkong", seoul: "seoul", bangkok: "bangkok",
+  mumbai: "mumbai", delhi: "delhi", bangalore: "bangalore", chennai: "chennai", pune: "pune",
+  "mexico city": "mexicocity", "sao paulo": "saopaulo", "são paulo": "saopaulo", "buenos aires": "buenosaires",
+  "tel aviv": "telaviv", dubai: "dubai", "cape town": "capetown", johannesburg: "johannesburg",
 };
 const DEFAULT_CL_CITIES = ["newyork", "losangeles", "chicago", "houston", "miami"];
 
@@ -31,6 +45,14 @@ function deriveCities(label?: string): string[] {
   if (!label) return DEFAULT_CL_CITIES;
   const low = label.toLowerCase();
   for (const [k, v] of Object.entries(CITY_MAP)) if (low.includes(k)) return [v];
+  // A location we KNOW is outside the US and can't map to a Craigslist city gets NO Craigslist
+  // source. The US-cities fallback would otherwise scrape New York for a search about Lisbon and
+  // present the results as local matches.
+  const cc = countryFromLocation(label);
+  if (cc && cc !== "US") {
+    console.log(`[craigslist] no city site for "${label}" (${cc}) — skipping Craigslist for this search`);
+    return [];
+  }
   return DEFAULT_CL_CITIES;
 }
 
@@ -89,8 +111,11 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
 
   // Local tier — Craigslist + SimplyHired (keyword + location only; the matcher refines).
   if (local) {
-    out.push({ type: "craigslist", interval: DUMMY_INTERVAL, cities: deriveCities(label),
-      category: "jjj", queries: kws.length ? kws : ["jobs"], maxPages: d.cl } as SourceConfig);
+    const clCities = deriveCities(label);
+    if (clCities.length) {
+      out.push({ type: "craigslist", interval: DUMMY_INTERVAL, cities: clCities,
+        category: "jjj", queries: kws.length ? kws : ["jobs"], maxPages: d.cl } as SourceConfig);
+    }
     for (const kw of queryKws) {
       out.push({ type: "simplyhired", interval: DUMMY_INTERVAL, query: kw, location: label ?? "",
         datePostedDays: s.datePostedDays || undefined, maxPages: d.sh } as SourceConfig);

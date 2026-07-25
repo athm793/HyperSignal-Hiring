@@ -5,7 +5,7 @@
 // residential IP, strictly serial, fail-soft — any failure reports "unavailable" and never breaks
 // a run or touches stored state. Diffs → ads-started / ads-stopped.
 import { runPage } from "../sources/browser.ts";
-import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
+import { dbGetDomainState, dbReplaceDomainState, dbGetSettings } from "../db.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const TTL_HOURS = 12;        // a browser session per domain is heavy — don't re-check within the window
@@ -20,13 +20,20 @@ const serial = <T>(task: () => Promise<T>): Promise<T> => {
   return r as Promise<T>;
 };
 
+/** The Ad Library region we search. "ALL" = worldwide, which is the default: the old hardcoded US
+ *  scope recorded a real "no ads" verdict for every company advertising only in its own market
+ *  (a German advertiser looked like a non-advertiser, and could never fire ads-started). Probed
+ *  live: country=ALL is accepted and returns the worldwide count (Zalando ~5,100 vs ~84 under US). */
+const adScope = (): string => (dbGetSettings().adCountry || "ALL").toUpperCase();
+const scopeLabel = (cc: string) => (cc === "ALL" ? "worldwide" : cc);
+
 /** Public Ad Library search URL for a company — also emitted as each signal's source link. */
-const adLibraryUrl = (company: string) =>
-  `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&q=${encodeURIComponent(`"${company}"`)}&search_type=keyword_unordered&media_type=all`;
+const adLibraryUrl = (company: string, cc = adScope()) =>
+  `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${encodeURIComponent(cc)}&q=${encodeURIComponent(`"${company}"`)}&search_type=keyword_unordered&media_type=all`;
 
 /** Load the public search page for the company and read the active-ad picture from the rendered DOM. */
-async function adLibraryCount(company: string): Promise<{ count: number | null; note: string }> {
-  const url = adLibraryUrl(company);
+async function adLibraryCount(company: string, cc: string): Promise<{ count: number | null; note: string }> {
+  const url = adLibraryUrl(company, cc);
   return runPage({ site: "metaads", timeoutMs: PAGE_TIMEOUT }, async (page) => {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: PAGE_TIMEOUT });
     await page.waitForTimeout(4500); // results hydrate client-side
@@ -53,25 +60,38 @@ export const adActivityProducer: SignalProducer = {
     if (!company) return { facts: { "Meta ads": "no company name resolved" }, signals: [] };
     if (ctx.stop?.()) return { facts: {}, signals: [] };
 
+    const cc = adScope();
     const prior = dbGetDomainState(domain, "ads");
+    // A reading only compares against a reading taken under the SAME region. If the scope changed
+    // (default flipped US → worldwide, or the user picked a country), the stored history describes a
+    // different question, so we re-baseline: measure, store, emit nothing this round.
+    const priorScope = prior.get("scope") ?? "US"; // rows written before this setting existed were US
+    const sameScope = priorScope === cc;
     const checkedAt = prior.get("_checked");
-    if (checkedAt && Date.now() - new Date(checkedAt).getTime() < TTL_HOURS * 3600e3) {
+    if (sameScope && checkedAt && Date.now() - new Date(checkedAt).getTime() < TTL_HOURS * 3600e3) {
       const n = Number(prior.get("active") ?? 0);
-      return { facts: { "Meta ads": `${n} active (checked <${TTL_HOURS}h ago)` }, signals: [],
+      return { facts: { "Meta ads": `${n} active (${scopeLabel(cc)}, checked <${TTL_HOURS}h ago)` }, signals: [],
         flag: { hit: n > 0, summary: n > 0 ? `${n} active Meta ads` : "no active Meta ads" } };
     }
 
     let result: { count: number | null; note: string };
-    try { result = await serial(() => adLibraryCount(company)); }
+    try { result = await serial(() => adLibraryCount(company, cc)); }
     catch (e) { return { facts: { "Meta ads": `unavailable (${(e as Error).message.split("\n")[0]!.slice(0, 40)})` }, signals: [] }; }
     if (result.count == null) {
       // Page shape changed / wall — report honestly, leave state untouched (no fake stop signals).
       return { facts: { "Meta ads": `unavailable (${result.note})` }, signals: [] };
     }
 
+    // A zero under a COUNTRY-SCOPED search is not a verdict: the company may advertise heavily
+    // elsewhere. Report it as undetermined — no flag (the indeterminate contract in ./types.ts) and
+    // no baseline write, so a later worldwide reading can't look like "they just started".
+    if (result.count === 0 && cc !== "ALL") {
+      return { facts: { "Meta ads": `none active in ${cc} — other regions not checked` }, signals: [] };
+    }
+
     // The current active-ad count is a real measurement — that's the reliable value, shown as a fact.
     const facts: Record<string, string> = {
-      "Meta ads": result.count > 0 ? `${result.count} active (US)` : "none active (US)",
+      "Meta ads": result.count > 0 ? `${result.count} active (${scopeLabel(cc)})` : "none active (worldwide)",
     };
 
     // Transition signals only fire on a CONFIRMED change of on/off state — never on a single reading.
@@ -79,13 +99,15 @@ export const adActivityProducer: SignalProducer = {
     // render (or the very first scan) can never masquerade as "they had none, now they started". We
     // track the ESTABLISHED status and emit only when it genuinely flips.
     const curStatus = result.count > 0 ? "on" : "off";
-    const priorStatus = prior.get("status");
-    const priorConfirm = Number(prior.get("confirm") ?? 0);
-    const priorEstablished = prior.get("established"); // "on" | "off" | undefined (not yet established)
+    const priorStatus = sameScope ? prior.get("status") : undefined;
+    const priorConfirm = sameScope ? Number(prior.get("confirm") ?? 0) : 0;
+    // "" on a scope change: the old established verdict was measured under a different region, so it
+    // must not be compared against this one (that is exactly what would fire a bogus ads-started).
+    const priorEstablished = sameScope ? prior.get("established") : ""; // "on" | "off" | undefined (not yet established)
     const confirm = curStatus === priorStatus ? priorConfirm + 1 : 1;
     const established = confirm >= 2 ? curStatus : (priorEstablished ?? "");
     const state: Record<string, string> = {
-      _checked: new Date().toISOString(), active: String(result.count),
+      _checked: new Date().toISOString(), active: String(result.count), scope: cc,
       status: curStatus, confirm: String(confirm), established,
     };
     const signals: SignalDraft[] = [];
@@ -107,6 +129,6 @@ export const adActivityProducer: SignalProducer = {
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "ads", state); // readonly probe: don't consume the diff baseline
     return { facts, signals,
-      flag: { hit: result.count > 0, summary: result.count > 0 ? `${result.count} active Meta ads (US)` : "no active Meta ads" } };
+      flag: { hit: result.count > 0, summary: result.count > 0 ? `${result.count} active Meta ads (${scopeLabel(cc)})` : "no active Meta ads worldwide" } };
   },
 };

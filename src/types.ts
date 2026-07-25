@@ -33,13 +33,6 @@ export interface Match {
 
 // ---- Client config (validated by src/config.ts) ----
 
-export interface ClientFilters {
-  include_keywords?: string[];
-  exclude_keywords?: string[];
-  geos?: { country?: string; states?: string[]; cities?: string[] };
-  remote_only?: boolean;
-}
-
 export interface CompanySignalRules {
   min_open_roles?: number;
   flag_repeat_postings?: boolean;

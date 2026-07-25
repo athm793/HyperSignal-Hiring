@@ -823,6 +823,28 @@
       <div class="guide">Websites unlock signal checks and the "why now" chips. You can also run <b>Resolve domains</b> on Home at any time — it works through every company missing one.</div>
     </div>
 
+    <div class="sec">Meta ads region</div>
+    <div class="field">
+      <label>Where to look for ads <span class="tip" data-tip="Which region of the Meta Ad Library the 'Running Meta ads' signal searches. Worldwide finds ads no matter which country they run in — a German or Indian advertiser looks like an advertiser. Pick a single country only if you specifically care about ads in that market; a company with no ads there will then be reported as 'not checked elsewhere' rather than 'no ads', because we can't see the rest of the world.">i</span></label>
+      <select id="setAdCountry">
+        <option value="ALL">Worldwide (recommended)</option>
+        <option value="US">United States only</option>
+        <option value="GB">United Kingdom only</option>
+        <option value="CA">Canada only</option>
+        <option value="AU">Australia only</option>
+        <option value="DE">Germany only</option>
+        <option value="FR">France only</option>
+        <option value="NL">Netherlands only</option>
+        <option value="ES">Spain only</option>
+        <option value="IT">Italy only</option>
+        <option value="IN">India only</option>
+        <option value="SG">Singapore only</option>
+        <option value="AE">United Arab Emirates only</option>
+        <option value="BR">Brazil only</option>
+      </select>
+      <div class="guide">Changing this re-baselines each company's ad history — the first check after a change records the new picture and reports no change, so you never get a false "just started advertising".</div>
+    </div>
+
     <div class="sec">UK filings (Companies House)</div>
     <div class="field">
       <label>API key <span class="tip" data-tip="Powers the 'Raised (UK filing)' signal — new share-issue filings at UK Companies House, the UK equivalent of SEC filings. Get a free key at developer.company-information.service.gov.uk: create an application in the LIVE environment (not Sandbox) of type REST API (not Stream), then copy its key. Leave empty and this signal simply stays off — nothing breaks.">i</span></label>

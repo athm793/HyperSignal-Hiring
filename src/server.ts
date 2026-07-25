@@ -486,7 +486,11 @@ export function startServer(port: number): void {
       companiesHouseKey = typed;
     }
     const autoResolveDomains = typeof b.autoResolveDomains === "boolean" ? b.autoResolveDomains : cur.autoResolveDomains;
-    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey, autoResolveDomains };
+    // Ad Library region: "ALL" (worldwide) or a 2-letter country. Anything else falls back to ALL
+    // rather than silently narrowing the search to a scope the user didn't pick.
+    const adCountry = typeof b.adCountry === "string" && /^([A-Za-z]{2}|ALL)$/.test(b.adCountry.trim())
+      ? b.adCountry.trim().toUpperCase() : cur.adCountry;
+    const next: AppSettings = { retentionMode: mode, retentionDays: days, webhookBatchSize: batch, fetchSpeed: speed, autoShutdown, companiesHouseKey, autoResolveDomains, adCountry };
     dbSaveSettings(next);
     setGateProfile(next.fetchSpeed); // apply the speed dial to the live gate immediately
     res.json({ ok: true, ...next, oldJobCount: dbCountOldJobs(days) });

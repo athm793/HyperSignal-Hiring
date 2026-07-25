@@ -28,7 +28,11 @@ const CLASSES: Array<[string, RegExp]> = [
   ["news-leadership", /\b(appoints?|names?( \w+)? as|hires?|joins as|new (ceo|cfo|cmo|cro|coo|cto|chief \w+|vp |president)|promotes?|steps? down|departs?|resigns?)\b/i],
   ["news-layoffs", /\b(lay ?offs?|job cuts?|cuts \d+|restructur\w+|downsiz\w+|workforce reduction)\b/i],
   ["news-funding", /\b(raises? \$|raises? \d+|series [a-e]\b|seed round|funding round|secures? \$|valuation)\b/i],
-  ["news-expansion", /\b(expands?|expansion|opens? (a )?(new )?(office|hq|headquarters|facility|plant)|enters? the \w+ market|launches? in [A-Z])\b/],
+  // Two regexes, not one: everything here is case-INSENSITIVE except "launches in <Country>", whose
+  // capital letter is the whole heuristic (it separates "launches in Germany" from "launches in beta").
+  // They used to share one case-sensitive class, so "Expands" at the start of a headline never matched.
+  ["news-expansion", /\b(expands?|expansion|opens? (a )?(new )?(office|hq|headquarters|facility|plant)|enters? the \w+ market)\b/i],
+  ["news-expansion", /\blaunches? in [A-Z]/],
   ["news-partnership", /\b(partners? with|partnership|teams? up with|collaborat\w+|integrat(es|ion) with|joint venture)\b/i],
   ["news-launch", /\b(launches?|unveils?|introduces?|releases?|debuts?|announces? (its |the )?(new )?\w+ (product|platform|feature|app|tool))\b/i],
 ];

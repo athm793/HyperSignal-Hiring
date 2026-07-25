@@ -17,7 +17,9 @@ function toSignal(r: Record<string, unknown>) {
   try { const p = r.raw ? JSON.parse(String(r.raw)) : null; if (p && typeof p === "object") raw = p as Record<string, unknown>; } catch { /* non-JSON / "null" → keep {} */ }
   const num = (v: unknown) => (typeof v === "number" ? v : null);
   const compensation = (raw.comp_min != null || raw.comp_max != null)
-    ? { min: num(raw.comp_min), max: num(raw.comp_max), currency: (raw.currency as string) ?? "USD", period: "yearly" }
+    // currency is null when the source didn't state one — NEVER defaulted to USD. A webhook consumer
+    // that receives an invented currency writes a wrong number into a CRM and nobody catches it.
+    ? { min: num(raw.comp_min), max: num(raw.comp_max), currency: (typeof raw.currency === "string" && raw.currency.trim()) ? raw.currency.trim() : null, period: "yearly" }
     : null;
   return {
     id: r.id, title: r.title,

@@ -5,7 +5,7 @@ import { mkdirSync, statSync } from "node:fs";
 const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
 import { extractDomain, deriveCountry } from "./normalize.ts";
-import { countryFromLocation } from "./geo.ts";
+import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
 
@@ -365,8 +365,9 @@ export interface AppSettings {
   autoShutdown: boolean;                      // true = quit the server shortly after the last dashboard tab closes
   companiesHouseKey: string;                  // UK Companies House API key ("" = the UK-filings signal stays off)
   autoResolveDomains: boolean;                // true = auto-find missing company websites after each fetch
+  adCountry: string;                          // Meta Ad Library region: "ALL" (worldwide, default) or one ISO code
 }
-export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100, fetchSpeed: "normal", autoShutdown: false, companiesHouseKey: "", autoResolveDomains: true };
+export const DEFAULT_SETTINGS: AppSettings = { retentionMode: "off", retentionDays: 30, webhookBatchSize: 100, fetchSpeed: "normal", autoShutdown: false, companiesHouseKey: "", autoResolveDomains: true, adCountry: "ALL" };
 
 export function dbGetSettings(): AppSettings {
   const rows = db.prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -380,6 +381,7 @@ export function dbGetSettings(): AppSettings {
     autoShutdown: map.get("autoShutdown") === "true",
     companiesHouseKey: map.get("companiesHouseKey") ?? "",
     autoResolveDomains: map.get("autoResolveDomains") !== "false", // default ON
+    adCountry: (map.get("adCountry") || "ALL").toUpperCase(),      // default worldwide, not US
   };
 }
 const setSetting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
@@ -391,6 +393,7 @@ export function dbSaveSettings(s: AppSettings): void {
   setSetting.run("autoShutdown", String(s.autoShutdown));
   setSetting.run("companiesHouseKey", s.companiesHouseKey ?? "");
   setSetting.run("autoResolveDomains", String(s.autoResolveDomains));
+  setSetting.run("adCountry", (s.adCountry || "ALL").toUpperCase());
 }
 // Generic meta key/value (reuses the settings table) — e.g. the match-backfill config fingerprint that
 // lets boot skip the full match reconcile when no search/watchlist config has changed.
@@ -1017,6 +1020,23 @@ export function dbCompaniesMissingDomain(limit: number, retryDays = 7): { items:
   const rows = db.prepare(`SELECT j.company AS company ${base} ORDER BY MAX(j.seen_at) DESC LIMIT ${Math.max(1, limit)}`).all(win) as { company: string }[];
   return { items: rows.map((r) => r.company), total };
 }
+/** Countries this company operates in, strongest evidence first: its domain's ccTLD, then the
+ *  countries of its stored job postings (most postings first). Empty = we genuinely don't know —
+ *  callers must treat that as "unknown", never as "US". Used to pick which app storefronts, news
+ *  editions and ccTLD guesses are worth trying for a company. */
+export function dbDomainCountries(domain: string, companyName?: string | null): string[] {
+  const out: string[] = [];
+  const fromTld = countryFromDomain(domain);
+  if (fromTld) out.push(fromTld);
+  const rows = db.prepare(
+    `SELECT country, COUNT(*) c FROM raw_jobs
+     WHERE country IS NOT NULL AND country <> '' AND (domain = ? ${companyName ? "OR LOWER(company) = ?" : ""})
+     GROUP BY country ORDER BY c DESC LIMIT 5`,
+  ).all(...(companyName ? [domain, companyName.toLowerCase()] : [domain])) as { country: string }[];
+  for (const r of rows) if (!out.includes(r.country)) out.push(r.country);
+  return out;
+}
+
 const markResolveAttempt = db.prepare("INSERT INTO resolve_attempts (company_key, attempted_at) VALUES (?, datetime('now')) ON CONFLICT(company_key) DO UPDATE SET attempted_at = datetime('now')");
 export function dbMarkResolveFailed(company: string): void {
   const key = company.trim().toLowerCase();
@@ -1518,10 +1538,12 @@ export function rawDescription(raw: unknown): string | null {
   const langs = arr(r.languages).filter((l) => !/^english$/i.test(l)); if (langs.length) req.push("Languages: " + langs.join(", "));
   if (req.length) out.push("Requirements:\n" + req.map((x) => "• " + x).join("\n"));
   if (typeof r.comp_min === "number" || typeof r.comp_max === "number") {
-    const cur = typeof r.currency === "string" ? r.currency : "USD";
+    // No invented currency: a number with no currency is shown as a bare number. Labelling a
+    // €70,000 salary "USD 70,000" is a wrong figure, and it read as one for every non-US source.
+    const cur = typeof r.currency === "string" && r.currency.trim() ? r.currency.trim() : "";
     const n = (v: any) => typeof v === "number" ? v.toLocaleString("en-US") : null; // server locale may be non-US → pin grouping
     const range = (n(r.comp_min) && n(r.comp_max)) ? `${n(r.comp_min)}–${n(r.comp_max)}` : (n(r.comp_min) || n(r.comp_max));
-    if (range) out.push(`Compensation: ${cur} ${range}/year`);
+    if (range) out.push(`Compensation: ${cur ? cur + " " : ""}${range}/year`);
   }
   const benefits = arr(r.benefits); if (benefits.length) out.push("Benefits: " + benefits.join(", "));
   return out.length ? out.join("\n\n") : null;

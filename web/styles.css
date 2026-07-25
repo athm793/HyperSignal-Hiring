@@ -698,7 +698,10 @@
         so every existing .value read and change listener keeps working. ── */
   .od { position: relative; display: inline-flex; vertical-align: middle; max-width: 100%; min-width: 0; }
   .od.od-full { display: flex; flex: 1 1 auto; width: 100%; }
-  .od-native { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; clip: rect(0 0 0 0); overflow: hidden; }
+  /* Two class selectors (0,2,0) on purpose: container rules like `.field select` / `.src-fields select`
+     / `.qb-cond select` are (0,1,1) and would otherwise re-inflate the hidden native control to a full
+     19px box sitting behind the on-design trigger. Keep both classes when editing this rule. */
+  .od .od-native { position: absolute; width: 1px; height: 1px; min-width: 0; margin: -1px; padding: 0; border: 0; clip: rect(0 0 0 0); overflow: hidden; }
   .od-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; cursor: pointer; }
   .od-btn .od-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .od-btn .od-caret { flex: none; display: inline-flex; color: var(--faint); transition: transform var(--dur-fast); }
