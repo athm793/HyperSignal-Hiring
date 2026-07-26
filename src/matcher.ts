@@ -8,7 +8,21 @@ import { detectedTechNames } from "./techDetect.ts";
 // caller provides it). Including the description makes local keyword refinement behave like the
 // server-side search (which matches on full posting text), so multi-tenant re-evaluation doesn't
 // drop legitimate matches whose keyword only appears in the body.
-const hay = (job: RawJob) => `${job.title} ${job.company ?? ""} ${job.location ?? ""} ${job.description ?? ""}`.toLowerCase();
+//
+// Cached per job object, because evaluate() runs once per (job × client) and descriptions average
+// 2.6 KB — building the same string N times per job was measurably the single most expensive thing in
+// a backfill (73ms of the 218ms match loop at 2 clients, and it grows linearly with client count).
+// One entry per job, collected as soon as the job is. The `desc` guard is not paranoia:
+// enrichJobDescriptions() fills job.description in AFTER that job has already been evaluated once
+// (ingest.ts), so a cache keyed on identity alone would hand back a haystack missing the body.
+const hayCache = new WeakMap<object, { desc: string | null | undefined; text: string }>();
+const hay = (job: RawJob): string => {
+  const hit = hayCache.get(job);
+  if (hit && hit.desc === job.description) return hit.text;
+  const text = `${job.title} ${job.company ?? ""} ${job.location ?? ""} ${job.description ?? ""}`.toLowerCase();
+  hayCache.set(job, { desc: job.description, text });
+  return text;
+};
 
 // A client's watched org-domains as a normalized Set, computed ONCE per client (cached by object
 // identity). evaluate() runs per (job, client), so without this a watchlist with N domains re-normalized

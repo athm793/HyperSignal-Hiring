@@ -41,6 +41,8 @@ async function enrichJobDescriptions(jobs: RawJob[]): Promise<number> {
   return done;
 }
 
+const JOB_COLS = "id, source, external_id, title, company, location, state, remote, url, posted_at, domain, description";
+
 function rowToJob(r: Record<string, unknown>): RawJob {
   return {
     id: String(r.id), source: String(r.source), externalId: String(r.external_id),
@@ -60,53 +62,114 @@ function rowToJob(r: Record<string, unknown>): RawJob {
  *              includeOrgJobs turned off) — so tightening a filter actually clears stale matches
  *              instead of leaving them stuck on the dashboard. Idempotent.
  * (Matches for deleted clients are removed separately by dbPurgeOrphans.)
+ *
+ * Runs as a GENERATOR that yields between bounded chunks, so the caller can hand the event loop back
+ * between them. node:sqlite is synchronous: whatever this does blocks the whole server, not one route.
+ *
+ * The previous version loaded every raw_job into a Map — 90.4 MB retained for the whole run at 16,275
+ * jobs, measured, and unbounded: it grows with the table. Chunked, the live set is 4 MB over baseline
+ * whatever the table size. It also did the entire add + prune inside ONE transaction. That single
+ * transaction was there for a real reason: without it node:sqlite autocommits every write separately
+ * (an fsync each), and a first backfill of tens of thousands of matches takes MINUTES. One transaction
+ * PER CHUNK keeps that win — commits are still hundreds of times rarer than autocommit — while capping
+ * both the freeze and peak memory at one chunk's worth, whatever the table size.
+ *
+ * Chunked commits are safe here specifically because engine.reconcileSteps writes the config
+ * fingerprint only AFTER this returns: an interrupted run leaves the fingerprint stale, so the next
+ * reload simply redoes it, and the work is idempotent (upsertMatch is INSERT-OR-IGNORE-shaped). All
+ * adds run before any prune, so a request landing mid-run sees a SUPERSET of the final state — it may
+ * briefly show a match that is about to be pruned, never miss one that should be there.
  */
-export function backfillMatches(clients: ClientConfig[]): number {
-  const rows = db.prepare("SELECT id, source, external_id, title, company, location, state, remote, url, posted_at, domain, description FROM raw_jobs").all() as Record<string, unknown>[];
-  const jobById = new Map<string, RawJob>();
-  for (const row of rows) jobById.set(String(row.id), rowToJob(row));
+// Measured on the 16,275-job production snapshot, sweeping chunk size against identical fresh copies:
+// total time is FLAT (~750ms) from 200 to 100,000 rows per chunk, so a smaller chunk costs nothing —
+// it only shortens the longest uninterrupted block. worst-block by chunk size: 100,000 → 556ms (i.e.
+// the old monolithic behaviour), 4,000 → 144ms, 1,000 → 46ms, 400 → 31ms, 200 → 17ms. 250 sits just
+// under one 60fps frame, which is the point: the block no longer scales with the table.
+export function* backfillMatchesSteps(clients: ClientConfig[], chunkSize = 250): Generator<void, number, void> {
   const active = clients.filter((c) => c.active);
+  if (!active.length) return 0; // nothing to add, and prune only ever touches an ACTIVE client's rows
+  const byName = new Map(active.map((c) => [c.name, c]));
   let added = 0, removed = 0;
   const touched = new Set<string>();
 
-  const byName = new Map(active.map((c) => [c.name, c]));
-  const existing = db.prepare("SELECT id, job_id, client FROM matches").all() as { id: number; job_id: string; client: string }[];
-  const delMatch = db.prepare("DELETE FROM matches WHERE id = ?");
+  // Bound the prune pass to matches that already existed, which reproduces exactly what the old
+  // one-shot `existing` snapshot did: rows inserted by THIS run are never re-examined below.
+  const highWater = (db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM matches").get() as { m: number }).m;
 
-  // ALL the match writes below go in ONE transaction. Without it, node:sqlite autocommits every
-  // INSERT/UPDATE/DELETE individually (an fsync each) — so a first backfill of tens of thousands of
-  // matches takes MINUTES of disk syncs before the server can even start listening. One commit →
-  // seconds. (dbBackfillDomains / dbDedupeJobs / bulk admin ops already batch the same way.)
-  db.exec("BEGIN");
-  try {
-    // ADD: any (job, client) that matches now but isn't recorded yet. serverFiltered is NOT set here:
-    // a hiringcafe row must pass the client's own keyword refinement to gain a NEW match — the
-    // server-side filtering only vouched for whichever client originally fetched the row.
-    for (const job of jobById.values()) {
-      for (const client of active) {
-        const m = evaluate(job, client);
-        if (m && upsertMatch(m)) {
-          added++; touched.add(client.name);
-          markMatchDeliveredByJobClient(job.id, client.name); // historical → don't fire webhooks
+  // ADD: any (job, client) that matches now but isn't recorded yet. serverFiltered is NOT set here:
+  // a hiringcafe row must pass the client's own keyword refinement to gain a NEW match — the
+  // server-side filtering only vouched for whichever client originally fetched the row.
+  // Keyset pagination on the primary key, so each chunk is an index seek, not a growing OFFSET scan.
+  const selJobs = db.prepare(`SELECT ${JOB_COLS} FROM raw_jobs WHERE id > ? ORDER BY id LIMIT ?`);
+  let jobCursor = "";
+  for (;;) {
+    const rows = selJobs.all(jobCursor, chunkSize) as Record<string, unknown>[];
+    if (!rows.length) break;
+    jobCursor = String(rows[rows.length - 1]!.id);
+    db.exec("BEGIN");
+    try {
+      for (const row of rows) {
+        const job = rowToJob(row);
+        for (const client of active) {
+          const m = evaluate(job, client);
+          if (m && upsertMatch(m)) {
+            added++; touched.add(client.name);
+            markMatchDeliveredByJobClient(job.id, client.name); // historical → don't fire webhooks
+          }
         }
       }
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+    yield;
+  }
+
+  // PRUNE: recorded matches that no longer satisfy the client's current config. Inactive/deleted
+  // clients are skipped here (left to dbPurgeOrphans / their own delete path). serverFiltered IS
+  // set: an EXISTING hiringcafe match was either created by this client's own server-filtered fetch
+  // or already passed keyword refinement when added — re-running the (phrase-based, best-effort)
+  // local keyword check here would wrongly prune legitimate server-semantic matches. Excludes,
+  // domain scoping, and watchlist rules still apply in full.
+  // Each chunk pulls only the jobs that chunk actually references, instead of the whole table.
+  const selMatches = db.prepare("SELECT id, job_id, client FROM matches WHERE id > ? AND id <= ? ORDER BY id LIMIT ?");
+  const delMatch = db.prepare("DELETE FROM matches WHERE id = ?");
+  let matchCursor = 0;
+  for (;;) {
+    const batch = selMatches.all(matchCursor, highWater, chunkSize) as { id: number; job_id: string; client: string }[];
+    if (!batch.length) break;
+    matchCursor = batch[batch.length - 1]!.id;
+
+    const wanted = [...new Set(batch.filter((e) => byName.has(e.client)).map((e) => e.job_id))];
+    const jobs = new Map<string, RawJob>();
+    if (wanted.length) {
+      const rows = db.prepare(`SELECT ${JOB_COLS} FROM raw_jobs WHERE id IN (${wanted.map(() => "?").join(",")})`)
+        .all(...wanted) as Record<string, unknown>[];
+      for (const r of rows) jobs.set(String(r.id), rowToJob(r));
     }
-    // PRUNE: recorded matches that no longer satisfy the client's current config. Inactive/deleted
-    // clients are skipped here (left to dbPurgeOrphans / their own delete path). serverFiltered IS
-    // set: an EXISTING hiringcafe match was either created by this client's own server-filtered fetch
-    // or already passed keyword refinement when added — re-running the (phrase-based, best-effort)
-    // local keyword check here would wrongly prune legitimate server-semantic matches. Excludes,
-    // domain scoping, and watchlist rules still apply in full.
-    for (const e of existing) {
-      const client = byName.get(e.client);
-      if (!client) continue;
-      const job = jobById.get(e.job_id);
-      if (!job || !evaluate(job, client, { serverFiltered: true })) { delMatch.run(e.id); removed++; touched.add(e.client); }
-    }
-    db.exec("COMMIT");
-  } catch (e) { db.exec("ROLLBACK"); throw e; }
+
+    db.exec("BEGIN");
+    try {
+      for (const e of batch) {
+        const client = byName.get(e.client);
+        if (!client) continue;
+        const job = jobs.get(e.job_id);
+        if (!job || !evaluate(job, client, { serverFiltered: true })) { delMatch.run(e.id); removed++; touched.add(e.client); }
+      }
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+    yield;
+  }
+
   if (added || removed) console.log(`[backfill] +${added} matched, -${removed} pruned across ${touched.size} client(s)`);
   return added;
+}
+
+/** Straight-through driver, for boot and the CLI — nothing is being served yet, so there is nothing
+ *  to yield to. The dashboard path uses backfillMatchesSteps via engine.reloadAsync instead. */
+export function backfillMatches(clients: ClientConfig[]): number {
+  const run = backfillMatchesSteps(clients);
+  let step = run.next();
+  while (!step.done) step = run.next();
+  return step.value;
 }
 
 export interface SourceStats { type: string; owner: string; fetched: number; fresh: number; matched: number; error?: string; }

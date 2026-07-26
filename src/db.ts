@@ -330,6 +330,14 @@ db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now
   // turns the steady-state no-op into an empty index probe.
   db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_last_seen_null ON raw_jobs(last_seen_at) WHERE last_seen_at IS NULL");
   db.exec("UPDATE raw_jobs SET last_seen_at = COALESCE(last_seen_at, seen_at, datetime('now')) WHERE last_seen_at IS NULL");
+  // Same trick for dbSweepClosed's two UPDATEs, which run on EVERY reload. idx_jobs_status can't help
+  // them — every row is 'open', so it has no selectivity and the planner picks a full scan of the
+  // widest table. Measured on the 16,275-job production copy that scan cost 154ms per reload while
+  // closing zero rows, and after the match backfill was chunked it became the LONGEST remaining block
+  // of a config save. Indexing the date column with status folded into the partial WHERE turns each
+  // one into a range seek that stops at the first non-matching entry.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_sweep_expires ON raw_jobs(expires_at) WHERE status = 'open' AND expires_at IS NOT NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_sweep_stale ON raw_jobs(last_seen_at) WHERE status = 'open' AND last_seen_at IS NOT NULL");
   // strip the legacy "· src:<source>" suffix from stored match reasons (we no longer surface sources)
   db.exec("UPDATE matches SET match_reason = rtrim(substr(match_reason, 1, instr(match_reason, ' · src:') - 1)) WHERE match_reason LIKE '% · src:%'");
   // Denormalized `description` column — composed at write time by rawDescription() so the dashboard/admin

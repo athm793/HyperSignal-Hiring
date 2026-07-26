@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { loadClients, seedFromYaml } from "./config.ts";
 import { startSchedules, stopSchedules } from "./scheduler.ts";
-import { backfillMatches } from "./ingest.ts";
+import { backfillMatchesSteps } from "./ingest.ts";
 import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed, dbGetSettings, dbGetMeta, dbSetMeta } from "./db.ts";
 import { setGateProfile } from "./sources/hcGate.ts";
 import type { ClientConfig } from "./types.ts";
@@ -27,68 +27,98 @@ function matchFingerprint(cs: ClientConfig[]): string {
   return createHash("sha1").update(JSON.stringify(rel)).digest("hex");
 }
 
-/** Reload config from the DB, restart all schedules, and (when the match config changed) backfill matches.
- *  `opts.force` runs the reconcile regardless of the fingerprint; `opts.backfill:false` skips it entirely. */
-/** Reload configs and reconcile the DB to them. SYNCHRONOUS — every step blocks the event loop for
+/** Reload configs and reconcile the DB to them: restart all schedules, and (when the match config
+ *  changed) backfill matches. `opts.force` runs the reconcile regardless of the fingerprint;
+ *  `opts.backfill:false` skips it entirely.
+ *
+ *  SYNCHRONOUS — every step blocks the event loop for
  *  its whole duration, and because node:sqlite is synchronous that is the whole server, not one
  *  route. Use it at boot (nothing is being served yet); everywhere else prefer reloadAsync. */
 export function reload(opts: { backfill?: boolean; force?: boolean } = {}): ClientConfig[] {
   clients = loadClients();
-  for (const step of reconcileSteps(opts)) step();
-  return clients;
-}
-
-/** Same reconcile, yielding to the event loop between steps, so a config save does not freeze the
- *  dashboard for the whole sequence.
- *
- *  This SPLITS the freeze, it does not remove it. Measured on 24,563 jobs / 39,169 matches, one
- *  save produced spikes of 928 / 648 / 616 ms; the yields let health checks, page loads and SSE
- *  ticks through in between, but the longest single step is still a hard block. Removing that
- *  needs backfillMatches to commit in chunks, which means holding a write transaction across
- *  ticks — and with a synchronous driver another request CAN land mid-transaction, so it is a
- *  bigger change than it looks. Two of the three spikes are gone anyway: dbBackfillDomains now
- *  converges instead of rewriting 3,567 rows every time, and the match backfill is already gated
- *  on a config fingerprint. */
-export async function reloadAsync(opts: { backfill?: boolean; force?: boolean } = {}): Promise<ClientConfig[]> {
-  clients = loadClients();
-  for (const step of reconcileSteps(opts)) {
-    await new Promise((r) => setImmediate(r));
-    const t = Date.now();
-    step();
-    const ms = Date.now() - t;
-    if (ms > 250) console.log(`[engine] reconcile step blocked the loop for ${ms}ms`);
+  for (const [, step] of reconcileSteps(opts)) {
+    const sub = step();
+    if (sub) while (!sub.next().done) { /* drain: no yielding at boot, nothing is being served yet */ }
   }
   return clients;
 }
 
-/** The reconcile, as discrete steps so both entry points run exactly the same work in the same
- *  order — the async one just breathes between them. */
-function reconcileSteps(opts: { backfill?: boolean; force?: boolean }): Array<() => void> {
+/** Same reconcile, yielding to the event loop between steps — AND, for the long ones, between chunks
+ *  inside a step — so a config save does not freeze the dashboard.
+ *
+ *  A step may return a generator; each `yield` is a point where all its work so far is committed and
+ *  the loop can be handed back, so a long step costs one chunk instead of the whole run.
+ *
+ *  Measured end to end on a copy of the 16,275-job production DB, polling the server throughout a
+ *  real config save: the worst request stall was 722ms before (the match backfill alone logged a
+ *  516ms block) and 23ms after — below this machine's 34ms idle jitter. Two changes got there:
+ *  chunking the match backfill, which took it to 129ms, and then indexing dbSweepClosed's two
+ *  full-table scans, which had quietly become the longest remaining block. Anything over 250ms is
+ *  still logged BY NAME, so a regression shows up in the log rather than only being felt. */
+export async function reloadAsync(opts: { backfill?: boolean; force?: boolean } = {}): Promise<ClientConfig[]> {
+  clients = loadClients();
+  // Anything blocking longer than this gets named in the log, so a regression is visible rather than
+  // just felt. Lower it via RECONCILE_LOG_MS when hunting a stall.
+  const limit = Number(process.env.RECONCILE_LOG_MS ?? 250);
+  let worst = 0, worstName = "";
+  const note = (name: string, ms: number, kind: string) => {
+    if (ms > worst) { worst = ms; worstName = name; }
+    if (ms > limit) console.log(`[engine] reconcile ${kind} "${name}" blocked the loop for ${ms}ms`);
+  };
+  for (const [name, step] of reconcileSteps(opts)) {
+    await new Promise((r) => setImmediate(r));
+    const t = Date.now();
+    const sub = step(); // a generator function returns without running its body — no work happens here
+    if (!sub) { note(name, Date.now() - t, "step"); continue; }
+    // A chunked step: run one chunk, breathe, repeat. Each next() is one uninterrupted block of the
+    // loop, so that — not the step as a whole — is what we time.
+    for (;;) {
+      const t0 = Date.now();
+      const done = sub.next().done;
+      note(name, Date.now() - t0, "chunk of");
+      if (done) break;
+      await new Promise((res) => setImmediate(res));
+    }
+  }
+  if (worst > limit) console.log(`[engine] reconcile done — worst single block ${worst}ms ("${worstName}")`);
+  return clients;
+}
+
+/** The reconcile, as discrete steps so both entry points run exactly the same work in the same order
+ *  — the async one just breathes between them. A step that returns a generator is asking to be run in
+ *  chunks, with a breath allowed at every yield. */
+function reconcileSteps(opts: { backfill?: boolean; force?: boolean }): Array<[string, () => Generator<void> | void]> {
   return [
-    () => {
+    ["purge-orphans", () => {
       const purged = dbPurgeOrphans(); // drop matches for clients that no longer exist
       if (purged) console.log(`[engine] purged ${purged} orphaned match(es) from deleted client(s)`);
-    },
-    () => {
+    }],
+    ["backfill-domains", () => {
       const filled = dbBackfillDomains(); // compute employer domain for any rows missing it
       if (filled) console.log(`[engine] backfilled domain on ${filled} job(s)`);
-    },
-    () => {
+    }],
+    ["sweep-closed", () => {
       const swept = dbSweepClosed(); // close expired / long-unseen jobs
       if (swept.expired || swept.stale) console.log(`[engine] closed ${swept.expired} expired + ${swept.stale} stale job(s)`);
-    },
-    () => { stopSchedules(); startSchedules(clients); },
-    () => {
-      if (opts.backfill === false) return;
-      const fp = matchFingerprint(clients);
-      if (opts.force || fp !== dbGetMeta(FP_KEY)) {
-        backfillMatches(clients);
-        dbSetMeta(FP_KEY, fp);
-      } else {
-        console.log("[engine] match config unchanged — skipping match backfill (nothing to reconcile)");
-      }
-    },
+    }],
+    ["restart-schedules", () => { stopSchedules(); startSchedules(clients); }],
+    ["match-backfill", () => reconcileMatches(opts)],
   ];
+}
+
+/** The match backfill, chunked. The fingerprint is written only AFTER the backfill completes, which is
+ *  exactly what makes committing in chunks safe: if the process dies (or a chunk throws) partway
+ *  through, the stored fingerprint still refers to the old config, so the next reload runs the whole
+ *  reconcile again over an idempotent operation. */
+function* reconcileMatches(opts: { backfill?: boolean; force?: boolean }): Generator<void> {
+  if (opts.backfill === false) return;
+  const fp = matchFingerprint(clients);
+  if (!opts.force && fp === dbGetMeta(FP_KEY)) {
+    console.log("[engine] match config unchanged — skipping match backfill (nothing to reconcile)");
+    return;
+  }
+  yield* backfillMatchesSteps(clients);
+  dbSetMeta(FP_KEY, fp);
 }
 
 /** First boot: seed YAML → DB (for new clients), then reload. */

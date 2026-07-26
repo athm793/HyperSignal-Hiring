@@ -127,9 +127,12 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
 /** Filters the matcher applies. hiring.cafe results are already filtered server-side, so only the
  *  local-only filters (exclude words/companies) apply to them; the keyword/date refinement is used
  *  for Craigslist/SimplyHired results (see src/matcher.ts, which switches on the job source). */
-export function getFilters(client: ClientConfig): {
-  include_keywords: string[]; exclude_keywords: string[]; excludeCompanies: string[]; technologies: string[]; datePostedDays: number;
-} {
+/*  Cached by client identity (same pattern as watchedDomainSet in matcher.ts). The matcher calls this
+ *  once per (job × client), and every call allocated four fresh arrays and ran three filters — pure
+ *  garbage on a backfill of tens of thousands of jobs. A config reload builds new client objects, so
+ *  entries can never go stale. */
+const filtersCache = new WeakMap<object, ReturnType<typeof buildFilters>>();
+function buildFilters(client: ClientConfig) {
   const s = client.search ?? { keywords: [] };
   return {
     include_keywords: (s.keywords ?? []).filter(Boolean),
@@ -138,4 +141,11 @@ export function getFilters(client: ClientConfig): {
     technologies: (s.technologies ?? []).filter(Boolean),
     datePostedDays: s.datePostedDays || 0,
   };
+}
+export function getFilters(client: ClientConfig): {
+  include_keywords: string[]; exclude_keywords: string[]; excludeCompanies: string[]; technologies: string[]; datePostedDays: number;
+} {
+  let f = filtersCache.get(client);
+  if (!f) { f = buildFilters(client); filtersCache.set(client, f); }
+  return f;
 }
