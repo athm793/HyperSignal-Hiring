@@ -92,21 +92,46 @@ function migrateIfLegacy(raw: any): any {
   const keywords = s.keywords ?? f.include_keywords ?? [];
   const hadLocalSrc = Array.isArray(raw.sources) && raw.sources.some((x: any) => (typeof x === "string" ? x : x?.type) === "craigslist" || (typeof x === "string" ? x : x?.type) === "simplyhired");
 
+  // Same rule as the outer object: keep everything, override only what is actually being translated.
+  // Listing the fields explicitly dropped ORG DOMAINS — the entire point of a watchlist — along with
+  // technologies, useAts, extraBoards, industries, funding stages, company sizes, YOE and salary
+  // bounds. A config carrying one legacy key (`search.remote` is enough) lost all of them on load.
+  const { remote: _r, category: _c, jobTypes: _j, seniority: _sn, location: _l, ...restSearch } = s;
   const search: any = {
+    ...restSearch,
     keywords,
     exclude: s.exclude ?? f.exclude_keywords ?? [],
     excludeCompanies: s.excludeCompanies ?? [],
-    sourceMode: hadLocalSrc ? "corporate_local" : "corporate",
-    locations: [], // legacy free-text location can't be geocoded here; user re-picks in the UI
-    workplaceTypes: s.remote && REMOTE_TO_WP[s.remote] ? REMOTE_TO_WP[s.remote] : [],
-    commitmentTypes: s.jobTypes ?? [],
-    seniorityLevels: s.seniority && SENIORITY_TO_LEVELS[s.seniority] ? SENIORITY_TO_LEVELS[s.seniority] : [],
-    departments: s.category && CATEGORY_TO_DEPTS[s.category] ? CATEGORY_TO_DEPTS[s.category] : [],
+    sourceMode: s.sourceMode ?? (hadLocalSrc ? "corporate_local" : "corporate"),
+    // A legacy free-text location cannot be geocoded here, so it is dropped and the user re-picks in
+    // the UI — but a config that already has real placeDetail objects keeps them.
+    locations: Array.isArray(s.locations) ? s.locations : [],
+    workplaceTypes: s.remote && REMOTE_TO_WP[s.remote] ? REMOTE_TO_WP[s.remote] : (s.workplaceTypes ?? []),
+    commitmentTypes: s.jobTypes ?? s.commitmentTypes ?? [],
+    seniorityLevels: s.seniority && SENIORITY_TO_LEVELS[s.seniority] ? SENIORITY_TO_LEVELS[s.seniority] : (s.seniorityLevels ?? []),
+    departments: s.category && CATEGORY_TO_DEPTS[s.category] ? CATEGORY_TO_DEPTS[s.category] : (s.departments ?? []),
     datePostedDays: s.datePostedDays ?? 0,
     searchDepth: s.searchDepth ?? "deep",
-    sortBy: "default",
+    sortBy: s.sortBy ?? "default",
   };
+  // Spread `raw` FIRST and override only what the migration actually rewrites. This used to build a
+  // fresh object listing six fields, which silently DROPPED every field added since it was written:
+  // kind, signals, signal_webhooks and schedule.
+  //
+  // Losing `kind` is the dangerous one. A watchlist that came through here would come out as a
+  // SEARCH, and the two are not variations of one thing — materializeSources gives a watchlist one
+  // domain-scoped /org/ source per company and gives a search a market-wide hiring.cafe query per
+  // keyword. So the watchlist would stop monitoring its accounts and start crawling the whole job
+  // market under the same name, with its signal producers switched off (signals dropped) and its
+  // schedule gone. Nothing would report an error; it would just quietly be a different product.
+  //
+  // Not currently reachable — neither stored config trips the `legacy` test above — but this runs on
+  // EVERY load, the test includes `"remote" in s` which is true for a merely PRESENT key, and the
+  // migration output is used by loadClients() without re-validation. A latent silent-conversion bug
+  // in a path that runs constantly is worth closing even at zero current incidence.
+  const { sources: _s, filters: _f, ...rest } = raw;   // the legacy carriers, now folded into `search`
   return {
+    ...rest,
     name: raw.name, active: raw.active ?? true, search,
     refreshCron: raw.refreshCron ?? "0 * * * *",
     company_signals: raw.company_signals, delivery: raw.delivery,

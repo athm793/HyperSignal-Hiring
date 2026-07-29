@@ -25,6 +25,7 @@ const files = [
   "src/payload.test.ts",
   "src/domainBackfill.test.ts",
   "src/matcher.test.ts",
+  "src/config.test.ts",
   "src/sources/ats.test.ts",
   "src/techDetect.test.ts",
   "src/signals/velocity.test.ts",
