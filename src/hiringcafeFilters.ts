@@ -76,6 +76,19 @@ export function buildSearchState(s: SearchSpec, extra: Record<string, unknown> =
   if (s.salaryMin != null) st.minCompensationLowEnd = s.salaryMin;
   if (s.salaryMax != null) st.maxCompensationHighEnd = s.salaryMax;
   if (s.salaryMin != null || s.salaryMax != null) {
+    // hiring.cafe requires both objects once a bound is set, so these fallbacks have to exist — but
+    // they are ASSUMPTIONS, and a wrong one silently changes what the search means rather than
+    // failing. "salaryMin: 40000" with no currency asks for USD 40,000, which is the wrong question
+    // for a UK watchlist; "salaryMin: 25" with no frequency asks for 25 per YEAR, which is not a
+    // filter at all. The dashboard always sends both (the form has explicit selects), so this only
+    // reaches a hand-written clients/*.yaml or a direct API call — exactly the authors with no
+    // on-screen default to notice. Say so in the log rather than assuming quietly.
+    if (s.salaryCurrency == null || s.salaryFrequency == null) {
+      console.warn(`[search] salary bound set without ${s.salaryCurrency == null ? "a currency" : ""}`
+        + `${s.salaryCurrency == null && s.salaryFrequency == null ? " or " : ""}`
+        + `${s.salaryFrequency == null ? "a pay period" : ""} — assuming `
+        + `${s.salaryCurrency ?? "USD"}/${s.salaryFrequency ?? "Yearly"}. Set salaryCurrency and salaryFrequency to filter on what you mean.`);
+    }
     const cur = s.salaryCurrency || "USD";
     const freq = s.salaryFrequency || "Yearly";
     st.currency = { label: cur, value: cur };
