@@ -135,6 +135,18 @@ export const techStackProducer: SignalProducer = {
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "tech", state); // readonly probe: don't consume the diff baseline
-    return { facts, signals };
+    // This producer returned no `flag` from any of its five exits, so dbSetDomainFlag was never called
+    // for "tech" (index.ts:77 and :118 both write only `if (out.flag)`). Measured: 912 domains had a
+    // tech baseline and ZERO had a tech flag. That made two surfaces permanently blank —
+    // PRODUCER_LABELS.tech ("Website tech") in the Companies "Why now" chips and in the current-signals
+    // fallback feed. The label existed, promising a chip that could not physically render.
+    //
+    // Honest caveat, stated rather than buried: `hit` is true for essentially any reachable site, so
+    // this flag is weak as a FILTER — it is carried for its summary, which is the useful part
+    // ("Website tech: Cloudflare, HubSpot, Segment" beside a company). The producers whose hit rate is
+    // discriminating (ats 25/1324, ads 629/1283) are the ones worth filtering on.
+    return { facts, signals,
+      flag: { hit: found.length > 0,
+        summary: `${found.slice(0, 3).map((f) => f.name).join(", ")}${found.length > 3 ? ` +${found.length - 3} more` : ""}` } };
   },
 };

@@ -9,7 +9,39 @@ import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
 
-const DB_PATH = process.env.SIGNAL_DB ?? "data/signals.db";
+const DEFAULT_DB = "data/signals.db";
+
+// FAIL-CLOSED IN TESTS. This module opens the database and migrates it at IMPORT time, so merely
+// importing anything that transitively reaches db.ts is enough to touch whatever DB_PATH points at.
+// Combined with a default of the real database, that makes `npx tsx --test src/anything.test.ts` a
+// live write against production — the runner is not doing anything unusual, the default is.
+//
+// This is not hypothetical and it is not once. It has fired three times in this repo:
+//   • `npm test` silently added two indexes to the 1.1GB production database;
+//   • a one-off `npx tsx some.ts` opened and migrated it;
+//   • worst, running src/domainBackfill.test.ts directly — including a MUTATION run with the safety
+//     guard deliberately removed to prove the test catches the bug — executed the destructive
+//     re-derive against production and blanked 7,492 employer domains (12,249 -> 4,757; ups.com,
+//     fedex.com, expeditors.com all to zero). Restored from the Round-0 snapshot, verified row by
+//     row, but only because a snapshot happened to exist.
+//
+// scripts/test.mjs sets SIGNAL_DB before any import and remains the supported way to run the suite.
+// It is not sufficient on its own: it only protects the paths that go through it, and the failure
+// mode of forgetting is silent and destructive. So the default itself now refuses in a test context.
+const inTestRun = process.env.NODE_ENV === "test"
+  || !!process.env.NODE_TEST_CONTEXT
+  || process.argv.some((a) => a === "--test" || /\.test\.[cm]?[jt]s$/.test(a));
+if (inTestRun && !process.env.SIGNAL_DB) {
+  throw new Error(
+    "REFUSING to open the production database from a test run.\n"
+    + `  src/db.ts defaults SIGNAL_DB to "${DEFAULT_DB}" and migrates at import time, so this would\n`
+    + "  have written to real data. Run the suite with:  npm test\n"
+    + "  (scripts/test.mjs points SIGNAL_DB at a throwaway file first). To run one file directly:\n"
+    + "  SIGNAL_DB=$(mktemp -d)/t.db npx tsx --test src/your.test.ts",
+  );
+}
+
+const DB_PATH = process.env.SIGNAL_DB ?? DEFAULT_DB;
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);
