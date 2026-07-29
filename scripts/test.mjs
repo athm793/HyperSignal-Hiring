@@ -16,12 +16,15 @@ import { join } from "node:path";
 const dir = mkdtempSync(join(tmpdir(), "signal-engine-test-"));
 process.env.SIGNAL_DB = join(dir, "test.db");
 process.env.CLIENTS_DIR = join(dir, "clients-none");   // never the real watchlists either
+process.env.GDELT_GAP_MS = "0";   // the producer's real 5.2s politeness gap, against a stubbed fetch,
+                                  // is 21s of the suite spent asleep. No network is touched here.
 
 const files = [
   "src/geo.test.ts",
   "src/normalize.test.ts",
   "src/signals/company.test.ts",
   "src/signals/classify.test.ts",
+  "src/signals/gdelt.test.ts",
 ];
 
 // --test-concurrency=1: node --test runs each file in its own process, in parallel by default, and

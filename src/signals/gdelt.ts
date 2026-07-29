@@ -11,15 +11,20 @@ import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
 const MAX_SIGNALS = 5;
+const STATE_CAP = 400;   // bounds the carried-forward article memory (see the `_v` note below)
 const hash = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 
 // GDELT allows ONE request per ~5s per IP (a 200 text page otherwise). Serialize all calls through a
 // promise chain with a 5.2s gap so bulk checks across many domains queue instead of getting limited.
+// Overridable ONLY so the test suite doesn't pay a real 5.2s per stubbed call (four calls = 21s of
+// sleeping for nothing). Never lower it against the live API — GDELT answers with a 200 HTML limiter
+// page, not a 429, so over-calling looks like success and silently returns no articles.
+const GAP_MS = Number(process.env.GDELT_GAP_MS ?? 5200);
 let gdeltQueue: Promise<unknown> = Promise.resolve();
 let gdeltLastCall = 0;
 function gdeltSerial<T>(task: () => Promise<T>): Promise<T> {
   const run = async () => {
-    const wait = gdeltLastCall + 5200 - Date.now();
+    const wait = gdeltLastCall + GAP_MS - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     gdeltLastCall = Date.now();
     return task();
@@ -89,8 +94,14 @@ export const gdeltProducer: SignalProducer = {
         return Array.isArray(data?.articles) ? data.articles : [];
       });
     } catch (e) {
-      const limited = (e as Error).message === "rate-limited";
-      return { facts: { GDELT: limited ? "rate-limited by GDELT — backing off a minute, will retry" : "feed unavailable — will retry next scan" }, signals: [] }; // state untouched
+      // This catch swallows EVERYTHING — HTTP errors, the 12s timeout, DNS failures, malformed JSON —
+      // and returns normally, so the caller's own catch (index.ts / signalCheck.ts) never fires and
+      // nothing reaches the log. A GDELT outage was therefore invisible from the server side: the only
+      // trace was one cell in a check grid. Log it here, since nobody downstream can.
+      const msg = (e as Error).message;
+      const limited = msg === "rate-limited";
+      console.warn(`[gdelt] ${domain} (${company}): ${msg}`);
+      return { facts: { GDELT: limited ? "rate-limited by GDELT — backing off a minute, will retry" : `feed unavailable (${msg}) — will retry next scan` }, signals: [] }; // state untouched
     }
 
     // Precision filter + in-batch dedupe (GDELT is heavily syndicated — same wire story on 20 domains).
@@ -112,9 +123,24 @@ export const gdeltProducer: SignalProducer = {
       facts[`${n + 1}. Funding${where}`] = `${String(a.title).slice(0, 110)} ${String(a.url)}`;
     });
 
-    const state: Record<string, string> = {};
+    // `_v` is a SENTINEL, and it is what makes this producer work at all. Without it, a scan that
+    // matched no funding story wrote an EMPTY state — and dbReplaceDomainState deletes every key for
+    // the (domain, producer) when handed an empty object. Funding news is rare, so almost every scan
+    // is a zero-match scan, so the baseline was wiped almost every time, so `prior.size > 0` below was
+    // almost never true, so the diff branch never ran and GDELT emitted a feed signal for essentially
+    // no domain ever. It was not "GDELT has no data": it was this producer erasing its own memory.
+    // (Measured on a 953-domain watchlist: news held a baseline for 953 domains, GDELT for 1.)
+    // news.ts already carries `_v`/`_ed` for the same reason; this is the same contract.
+    const state: Record<string, string> = { _v: "1" };
     for (const a of matched) { state[`seen:${hash(String(a.url))}`] = "1"; state[`t:${hash(normTitleKey(String(a.title)))}`] = "1"; }
     const prior = dbGetDomainState(domain, "gdelt");
+    // Carry prior article keys forward (newest wins, capped). The API window is 45 days, so a story we
+    // already reported drops out of `matched` once it ages out — and would then re-fire as "new" if
+    // GDELT re-indexed it, or if a syndicated copy surfaced later under a different URL.
+    for (const [k, v] of prior) {
+      if (Object.keys(state).length >= STATE_CAP) break;
+      if ((k.startsWith("seen:") || k.startsWith("t:")) && !(k in state)) state[k] = v;
+    }
     const signals: SignalDraft[] = [];
     const draft = (a: GdeltArticle, dedupKey: string): SignalDraft => ({
       dedupKey, type: "gdelt-funding",
