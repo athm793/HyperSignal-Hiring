@@ -31,7 +31,7 @@ import { closeBrowsers } from "./sources/browser.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { asIso, publicSource } from "./payload.ts";
+import { asIso, publicSource, csvCell as cell } from "./payload.ts";
 import { safeFetch, ownerFetch } from "./safeFetch.ts";
 import { resolveCompanyBatch, resolveMissingDomains, autoResolveAfterFetch } from "./domainResolver.ts";
 import { randomUUID } from "node:crypto";
@@ -355,7 +355,6 @@ export function startServer(port: number): void {
     catch (e) { return res.status(400).json({ error: (e as Error).message }); }
     const cols = ["company", "domain", "role", "location", "state", "remote", "salary_max", "status",
                   "posted_at", "matched_at", "monitors", "source", "url"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => [
       r.company, r.domain, r.title, r.location, r.state, r.remote ? "yes" : "no",
       r.compMax ?? "", r.status, asIso(r.postedAt), asIso(r.matchedAt), r.clients ?? r.client, publicSource(r.source), r.url,
@@ -435,15 +434,20 @@ export function startServer(port: number): void {
 
   // CSV of the CURRENT feed — same filters, same grouping, no pagination. The daily working surface
   // had no export, no copy and no bulk action, so the only way anything left it was opening rows one
-  // at a time. Capped, and the cap is stated in the response headers rather than silently applied.
-  const SIGNAL_EXPORT_MAX = 20000;
+  // at a time.
+  //
+  // The 20,000-row cap is gone. It was declared in an X-HyperSignal-Truncated response header, which
+  // is honest in principle and invisible in practice: this endpoint is reached by clicking a download
+  // link, and a browser shows the file, never the headers. The user got a CSV that looked complete.
+  // The matched-postings export next door is already uncapped and streams 16k rows carrying full job
+  // descriptions; a signal row is a fraction of that, and the response is written in 2,000-row chunks,
+  // so the cap was bounding the wrong thing anyway.
   app.get("/api/signals/export", (req, res) => {
     const f = signalFilterFrom(req.query as Record<string, unknown>);
-    const { total, items } = dbListSignals({ ...f, limit: SIGNAL_EXPORT_MAX, offset: 0 });
+    const { items } = dbListSignals({ ...f, limit: -1, offset: 0 });
     const cols = ["when", "company", "domain", "signal", "category", "matched_by", "title", "detail", "url", "monitor", "reports_grouped"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = items.map((s) => [
-      s.observedAt ?? s.createdAt, s.company ?? "", s.domain ?? "", s.type,
+      asIso(s.observedAt ?? s.createdAt), s.company ?? "", s.domain ?? "", s.type,
       s.category ?? "other", attributionOf(String(s.type)), s.title,
       // A null detail is an EMPTY cell. JSON.stringify(s.detail ?? "") turned it into the two-character
       // string `""`, which the CSV writer then escaped to `""""` — a quote mark in every empty cell.
@@ -452,7 +456,6 @@ export function startServer(port: number): void {
     ].map(cell).join(","));
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="signals-${new Date().toISOString().slice(0, 10)}.csv"`);
-    if (total > items.length) res.setHeader("X-HyperSignal-Truncated", `${items.length} of ${total}`);
     res.write(cols.join(",") + "\n");
     for (let k = 0; k < rows.length; k += 2000) res.write(rows.slice(k, k + 2000).join("\n") + "\n");
     res.end();
@@ -587,7 +590,6 @@ export function startServer(port: number): void {
   app.get("/api/companies/export", (req, res) => {
     const rows = dbCompaniesForExport(companyFilterOf(req.query as Record<string, unknown>));
     const cols = ["company", "domain", "open_roles", "roles", "score", "monitors", "max_salary", "last_seen"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => cell(r.company) + "," + cell((String(r.domains ?? "").split(",")[0]) || "") + "," +
       cell(r.openRoles) + "," + cell(r.roles) + "," + cell(r.score) + "," + cell(r.monitors) + "," + cell(r.maxSalary) + "," + cell(asIso(r.lastSeen)));
     const csv = [cols.join(","), ...lines].join("\n");
@@ -1031,7 +1033,6 @@ export function startServer(port: number): void {
     try { rows = dbAdminJobsForExport(adminFilter(req.query as Record<string, unknown>)); }
     catch (e) { return res.status(400).json({ error: (e as Error).message }); } // bad filter → 400, not 500
     const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "technologies", "posted_at", "first_seen_at", "url", "description"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => {
       // The stored description column (scraped JD, or composed from hiring.cafe's structured fields)
       // — the same text the dashboard shows. raw.description alone is blank for keyword-search jobs.
@@ -1414,7 +1415,6 @@ export function startServer(port: number): void {
     const s = dbGetAccountSearch(req.params.id);
     if (!s) return res.status(404).send("not found");
     const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "url", "description"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = (s.hits as Record<string, unknown>[]).map((h) => cols.map((c) => cell(h[c])).join(","));
     const csv = [cols.join(","), ...rows].join("\n");
     const fname = (s.name || "account-check").replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") || "account-check";
@@ -1475,7 +1475,6 @@ export function startServer(port: number): void {
       const col = `${pk}.${fk}`; if (!factCols.includes(col)) factCols.push(col);
     }
     const cols = ["domain", "signals", "signal_types", ...factCols];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = results.map((r) => [
       r.domain, r.signals, (r.types ?? []).join("; "),
       ...factCols.map((c) => { const [pk, ...rest] = c.split("."); return r.facts?.[pk!]?.[rest.join(".")] ?? ""; }),

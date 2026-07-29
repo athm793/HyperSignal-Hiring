@@ -26,6 +26,18 @@ export function asIso(v: unknown): string | null {
   return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s) ? s.replace(" ", "T") + ".000Z" : s;
 }
 
+/** Escape one value as a CSV cell (RFC 4180: quote when it contains a comma, quote or newline).
+ *
+ *  Shared for the same reason as the two above: this was copy-pasted into all SIX export endpoints,
+ *  and a bug in one copy does not get fixed in the others. There is already a comment in the signals
+ *  export recording exactly that — `JSON.stringify(detail ?? "")` turned a null into the two-character
+ *  string `""`, which the escaper then doubled into `""""`, putting quote marks in every empty cell.
+ *  Null and undefined are an EMPTY cell, never the text "null". */
+export function csvCell(v: unknown): string {
+  const t = v == null ? "" : String(v);
+  return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+}
+
 /** Internal source → the public label. "hcorg" is hiring.cafe data fetched via an /org/<domain> scan,
  *  so it is presented as hiringcafe; "ats:greenhouse:acme-corp" becomes "ats" rather than leaking the
  *  vendor's board slug to a downstream system. */
