@@ -28,6 +28,7 @@ const files = [
   "src/domainBackfill.test.ts",
   "src/backfillMatches.test.ts",
   "src/scheduler.test.ts",
+  "src/server.test.ts",
   "src/matcher.test.ts",
   "src/config.test.ts",
   "src/sources/ats.test.ts",

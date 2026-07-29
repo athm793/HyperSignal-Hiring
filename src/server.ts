@@ -93,7 +93,10 @@ export async function gracefulShutdown(reason: string): Promise<void> {
   process.exit(0);
 }
 
-export function startServer(port: number): void {
+/** Starts the dashboard. Returns the http.Server so a caller can close it — gracefulShutdown ends
+ *  in process.exit(0), which is right for the app and unusable from a test. Pass port 0 for an
+ *  ephemeral port and read it back from srv.address(). */
+export function startServer(port: number): import("node:http").Server {
   const app = express();
 
   // ---- Local-only guard ------------------------------------------------------------------------
@@ -1626,4 +1629,5 @@ export function startServer(port: number): void {
     else console.error("[server] listen error:", e.message);
     process.exit(1);
   });
+  return srv;
 }
