@@ -1464,7 +1464,11 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   const order = signalOrder(f, "");
   const total = (db.prepare(`SELECT COUNT(*) c FROM signals ${clause}`).get(...p) as { c: number }).c;
   const items = db.prepare(
-    `SELECT id, domain, ${SIGNAL_COMPANY_SQL} AS company, type, category, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
+    // evidenceRank must appear in BOTH projections. dbListSignals has two query paths — this
+    // uncollapsed one and the windowed collapse below — and adding a column to only one gives the
+    // caller a field that is present or undefined depending on a setting it never asked about. The
+    // signals CSV reads it; with it missing here every row exported as rank 0.
+    `SELECT id, domain, ${SIGNAL_COMPANY_SQL} AS company, type, category, evidence_rank AS evidenceRank, title, detail, url, client, check_id AS checkId, observed_at AS observedAt, created_at AS createdAt
      FROM signals ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`,
   ).all(...p, lim, off) as Array<Record<string, unknown>>;
   for (const it of items) { it.groupCount = 1; it.sources = []; } // same shape as the collapsed path
@@ -1521,7 +1525,7 @@ function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilte
   // the count doubled that. Measured at 30k signals: 611ms per page, of which half was the count.
   const rows = db.prepare(
     `${core}
-     SELECT id, domain, company, type, category, title, detail, url, client,
+     SELECT id, domain, company, type, category, evidence_rank AS evidenceRank, title, detail, url, client,
             check_id AS checkId, observed_at AS observedAt, created_at AS createdAt,
             group_count AS groupCount, sources,
             COUNT(*) OVER () AS collapsed_total

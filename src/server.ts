@@ -455,10 +455,18 @@ export function startServer(port: number): void {
   app.get("/api/signals/export", (req, res) => {
     const f = signalFilterFrom(req.query as Record<string, unknown>);
     const { items } = dbListSignals({ ...f, limit: -1, offset: 0 });
-    const cols = ["when", "company", "domain", "signal", "category", "matched_by", "title", "detail", "url", "monitor", "reports_grouped"];
+    // Channel parity with the webhook (src/delivery.ts). The two were drifting in BOTH directions:
+    // the webhook carried evidence_rank and a separate first_seen_at that this CSV did not, while
+    // this CSV carried matched_by and reports_grouped the webhook did not. `when` collapses
+    // observed_at and created_at into one column, so a signal we learned about late was
+    // indistinguishable from one that happened late — first_seen tells them apart. evidence_rank
+    // says how hard the evidence is (an official filing outranks a press mention), which is what a
+    // reader needs to decide whether to act on a row.
+    const cols = ["when", "first_seen", "company", "domain", "signal", "category", "evidence_rank",
+      "matched_by", "title", "detail", "url", "monitor", "reports_grouped"];
     const rows = items.map((s) => [
-      asIso(s.observedAt ?? s.createdAt), s.company ?? "", s.domain ?? "", s.type,
-      s.category ?? "other", attributionOf(String(s.type)), s.title,
+      asIso(s.observedAt ?? s.createdAt), asIso(s.createdAt), s.company ?? "", s.domain ?? "", s.type,
+      s.category ?? "other", s.evidenceRank ?? 0, attributionOf(String(s.type)), s.title,
       // A null detail is an EMPTY cell. JSON.stringify(s.detail ?? "") turned it into the two-character
       // string `""`, which the CSV writer then escaped to `""""` — a quote mark in every empty cell.
       s.detail == null ? "" : typeof s.detail === "string" ? s.detail : JSON.stringify(s.detail),

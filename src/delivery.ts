@@ -199,6 +199,15 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
         // ("funding" for a US Form D, a UK SH01 or a press report) and evidence_rank says how hard
         // the evidence is (official filing 100 > our own observation 70 > press 20). Renaming or
         // removing a field here requires schema_version: 2.
+        // signal_id is THE field that makes at-least-once delivery safe, and it was the one field
+        // missing. This delivery re-sends a batch whenever the process dies between the receiver
+        // accepting it and the mark landing (documented above as the deliberate trade), and the
+        // payload's own answer to that was `delivery_id` + `batch` — which identifies the ENVELOPE,
+        // not the signal. A receiver could only dedupe by remembering every delivery id it had ever
+        // seen; two different batches carrying the same signal were indistinguishable. The row's
+        // primary key was already being SELECTed (SIGNAL_COLS) and then dropped here. It is stable
+        // for the life of the row, so a consumer can upsert on it and stop caring how often we send.
+        signal_id: r.id,
         signal_type: r.type, signal_category: r.category ?? "other", evidence_rank: r.evidence_rank ?? 0,
         title: r.title, company: r.company ?? null, company_domain: r.domain || null,
         url: r.url ?? null, detail, observed_at: asIso(r.observed_at), first_seen_at: asIso(r.created_at),

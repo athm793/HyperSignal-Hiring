@@ -24,6 +24,7 @@ const files = [
   "src/safeFetch.test.ts",
   "src/normalize.test.ts",
   "src/payload.test.ts",
+  "src/channelParity.test.ts",
   "src/domainBackfill.test.ts",
   "src/matcher.test.ts",
   "src/config.test.ts",
