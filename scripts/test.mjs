@@ -26,6 +26,7 @@ const files = [
   "src/signals/classify.test.ts",
   "src/signals/gdelt.test.ts",
   "src/signals/slowQueue.test.ts",
+  "src/signals/dedupKeys.test.ts",
 ];
 
 // --test-concurrency=1: node --test runs each file in its own process, in parallel by default, and

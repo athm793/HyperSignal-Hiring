@@ -117,7 +117,12 @@ export const appPresenceProducer: SignalProducer = {
         // read lands after an earlier scan where only the OTHER platform was measurable.
         if (state[plat] && prior.has(`_ck:${plat}`) && !prior.has(plat) && sameScope) {
           signals.push({
-            dedupKey: `app-published:${domain}:${plat}`, type: "app-published",
+            // Month suffix: an app that is delisted and later republished is a real event, and keyed
+            // on (domain, platform) alone it could only ever fire once in the app's lifetime (dedup is
+            // permanent, signals are never purged). Same trap atsSwitch.ts:41 documents; `app-stale`
+            // below already carried a month. Gated by the presence diff above, so a listed app that
+            // stays listed cannot re-fire.
+            dedupKey: `app-published:${domain}:${plat}:${new Date().toISOString().slice(0, 7)}`, type: "app-published",
             title: `Published ${plat === "ios" ? "an iOS" : "an Android"} app${plat === "ios" && facts["iOS app"] ? `: ${facts["iOS app"]}` : ""}`,
             company, url: state["iosUrl"] ?? null, detail: { platform: plat },
           });

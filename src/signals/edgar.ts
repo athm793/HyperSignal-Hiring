@@ -84,7 +84,21 @@ export const edgarProducer: SignalProducer = {
     if (lastD) facts["Last raise (Form D)"] = lastD.date;
 
     // State = the accession numbers we've seen; NEW recent ones (post-baseline) become signals.
-    const state: Record<string, string> = { ...(filer.cik ? { cik: filer.cik } : {}) };
+    //
+    // `_v` is a SENTINEL and it is load-bearing, for the same reason it is in news.ts and gdelt.ts:
+    // dbReplaceDomainState DELETES every key for the (domain, producer) when handed an empty object.
+    // This state was `{cik?} + filed:<accession> for RECENT filings only`, so it is empty whenever a
+    // company has no filing of interest inside the 365-day window AND the CIK regex at :44 missed —
+    // and cik is parsed out of a display string with `?? ""`, so a format change makes it miss.
+    // An empty write wipes the baseline; the next scan then sees prior.size === 0, treats itself as a
+    // first scan, and silently swallows the company's next real filing. It would keep doing that on
+    // every subsequent scan, because the conditions that emptied the state do not change.
+    //
+    // Measured on the audit snapshot: 31 of 45 EDGAR-covered companies (69%) currently hold a
+    // cik-ONLY baseline — nothing but that regex standing between them and a permanently silent
+    // producer. CIK parses for all 45 today, so this is latent, not firing. The sentinel removes the
+    // dependency entirely rather than leaving it to a regex.
+    const state: Record<string, string> = { _v: "1", ...(filer.cik ? { cik: filer.cik } : {}) };
     for (const f of recent) state[`filed:${f.accession}`] = f.form;
     const prior = dbGetDomainState(domain, "edgar");
     const signals: SignalDraft[] = [];
