@@ -22,10 +22,27 @@ function toSignal(r: Record<string, unknown>) {
   let raw: Record<string, unknown> = {};
   try { const p = r.raw ? JSON.parse(String(r.raw)) : null; if (p && typeof p === "object") raw = p as Record<string, unknown>; } catch { /* non-JSON / "null" → keep {} */ }
   const num = (v: unknown) => (typeof v === "number" ? v : null);
+  // `period` follows the same rule this file already applies to `currency`, one line down: state what
+  // the data supports and NOTHING else. It was hardcoded "yearly" because the upstream field is named
+  // yearly_min_compensation — but the values in that field are demonstrably not all annual:
+  //   "Class A Driver"            27–27 USD    → an hourly wage
+  //   "Electronics Technician"    20–24 USD    → an hourly wage
+  //   "Field Sales Consultant"    24–30 INR    → Indian listings quote LAKHS per annum (₹2.4M–3M)
+  // 35 rows in the live data are below 1,000. Asserting "yearly" over those tells a CRM that a truck
+  // driver earns $27 a year, in a field that looks authoritative and that nobody re-checks.
+  //
+  // The app cannot know WHICH of hourly / lakhs / upstream error applies, and guessing would just be
+  // a nicer-looking invention. So below the plausibility floor it reports the figure and says the
+  // period is unknown. A consumer can then skip or flag it; today it silently stores nonsense.
+  const compMin = num(raw.comp_min), compMax = num(raw.comp_max);
+  const headline = compMax ?? compMin;
+  // 1,000 is safe in every currency present in the data (USD/EUR/GBP/CAD/INR/JPY/HUF/…): no real
+  // annual salary is below it, and no hourly rate or lakh figure is above it.
+  const plausiblyAnnual = headline != null && headline >= 1000;
   const compensation = (raw.comp_min != null || raw.comp_max != null)
     // currency is null when the source didn't state one — NEVER defaulted to USD. A webhook consumer
     // that receives an invented currency writes a wrong number into a CRM and nobody catches it.
-    ? { min: num(raw.comp_min), max: num(raw.comp_max), currency: (typeof raw.currency === "string" && raw.currency.trim()) ? raw.currency.trim() : null, period: "yearly" }
+    ? { min: compMin, max: compMax, currency: (typeof raw.currency === "string" && raw.currency.trim()) ? raw.currency.trim() : null, period: plausiblyAnnual ? "yearly" : null }
     : null;
   return {
     id: r.id, title: r.title,

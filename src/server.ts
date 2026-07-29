@@ -353,11 +353,21 @@ export function startServer(port: number): void {
     let rows: Array<Record<string, unknown>>;
     try { rows = queryMatches({ ...matchFilterOf(req.query as Record<string, unknown>), limit: -1, offset: 0 }); }
     catch (e) { return res.status(400).json({ error: (e as Error).message }); }
-    const cols = ["company", "domain", "role", "location", "state", "remote", "salary_max", "status",
+    // salary_currency and salary_period are not decoration. The webhook has always carried both; the
+    // CSV shipped a bare number, so a reader could not tell 3,500,000 INR (about USD 42k) from
+    // 3,500,000 USD — an 80x difference in a column literally named salary_max. The currency was
+    // already being SELECTed for this query and simply never emitted.
+    // salary_period is blank rather than "yearly" when the figure is too small to be an annual salary:
+    // 35 rows in the live data are hourly wages ("Class A Driver 27-27 USD") or Indian lakh figures
+    // ("Field Sales Consultant 24-30 INR" = ₹2.4M-3M). Same rule as delivery.ts — state what the data
+    // supports, and nothing else.
+    const cols = ["company", "domain", "role", "location", "state", "remote",
+                  "salary_max", "salary_currency", "salary_period", "status",
                   "posted_at", "matched_at", "monitors", "source", "url"];
     const lines = rows.map((r) => [
       r.company, r.domain, r.title, r.location, r.state, r.remote ? "yes" : "no",
-      r.compMax ?? "", r.status, asIso(r.postedAt), asIso(r.matchedAt), r.clients ?? r.client, publicSource(r.source), r.url,
+      r.compMax ?? "", r.currency ?? "", (typeof r.compMax === "number" && r.compMax >= 1000) ? "yearly" : "",
+      r.status, asIso(r.postedAt), asIso(r.matchedAt), r.clients ?? r.client, publicSource(r.source), r.url,
     ].map(cell).join(","));
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="postings-${new Date().toISOString().slice(0, 10)}.csv"`);
