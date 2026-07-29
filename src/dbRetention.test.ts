@@ -64,6 +64,22 @@ test("purge with nothing old enough deletes nothing and returns 0", () => {
   reset();
 });
 
+test("the cutoff compares instants, not text — the boundary day is not silently spared", () => {
+  // The cutoff `datetime('now','-30 days')` renders "2026-06-29 12:00:00" with a SPACE, while stored
+  // dates are ISO with a T. 'T' (0x54) sorts above ' ' (0x20), so under plain text comparison EVERY
+  // row on the cutoff day counted as newer than the cutoff regardless of its actual time — the
+  // retention window was silently a day wider than the setting said. 704 rows on production.
+  //
+  // This job is one hour PAST the cutoff instant but lands on the cutoff calendar day, which is the
+  // only shape where text comparison and instant comparison disagree.
+  reset();
+  const pastCutoff = new Date(Date.now() - (30 * 86_400_000 + 3_600_000)).toISOString();
+  insAged.run("ret-boundary", "ret-boundary", "https://example.com/ret-boundary", "open", "-1 days", "-1 days", "-1 days", null);
+  db.prepare("UPDATE raw_jobs SET posted_at = ? WHERE id = 'ret-boundary'").run(pastCutoff);
+  assert.equal(dbPurgeOldJobs(30), 1, "a job an hour past the cutoff must be deleted, not spared by its T");
+  reset();
+});
+
 test("the sweep closes jobs not seen for the stale window, and stamps closed_at", () => {
   reset();
   seedAged("ret-stale", 60);   // last_seen_at 60 days ago

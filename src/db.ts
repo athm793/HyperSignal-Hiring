@@ -1003,7 +1003,7 @@ export function dbDeleteAccountSearch(id: string): void {
 /** How many jobs are older than `days` (by posted_at, falling back to seen_at). */
 export function dbCountOldJobs(days: number): number {
   const row = db.prepare(
-    "SELECT COUNT(*) c FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)",
+    "SELECT COUNT(*) c FROM raw_jobs WHERE julianday(COALESCE(posted_at, seen_at)) < julianday(datetime('now', ?))",
   ).get(`-${days} days`) as { c: number };
   return row.c;
 }
@@ -1016,7 +1016,7 @@ export function dbCountOldJobs(days: number): number {
  *  straddling a day boundary could delete a child row whose parent the last statement then spared. */
 export function dbPurgeOldJobs(days: number): number {
   const ids = (db.prepare(
-    "SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?)",
+    "SELECT id FROM raw_jobs WHERE julianday(COALESCE(posted_at, seen_at)) < julianday(datetime('now', ?))",
   ).all(`-${days} days`) as { id: string }[]).map((r) => r.id);
   if (!ids.length) return 0;
   let deleted = 0;
@@ -1058,14 +1058,14 @@ function scopeClause(s: MatchScope | undefined, col = "client"): { sql: string; 
 export function dbCountOldMatches(days: number, scope?: MatchScope): number {
   const sc = scopeClause(scope, "m.client");
   const sql = `SELECT COUNT(*) c FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-    WHERE m.dismissed = 0 AND COALESCE(j.posted_at, j.seen_at) < datetime('now', ?)${sc.sql}`;
+    WHERE m.dismissed = 0 AND julianday(COALESCE(j.posted_at, j.seen_at)) < julianday(datetime('now', ?))${sc.sql}`;
   return (db.prepare(sql).get(`-${days} days`, ...sc.params) as { c: number }).c;
 }
 /** Hide matches older than `days` in scope. Returns how many were hidden. */
 export function dbHideOldMatches(days: number, scope?: MatchScope): number {
   const sc = scopeClause(scope, "client");
   const sql = `UPDATE matches SET dismissed = 1
-    WHERE dismissed = 0 AND job_id IN (SELECT id FROM raw_jobs WHERE COALESCE(posted_at, seen_at) < datetime('now', ?))${sc.sql}`;
+    WHERE dismissed = 0 AND job_id IN (SELECT id FROM raw_jobs WHERE julianday(COALESCE(posted_at, seen_at)) < julianday(datetime('now', ?)))${sc.sql}`;
   return Number(db.prepare(sql).run(`-${days} days`, ...sc.params).changes);
 }
 /** How many hidden matches exist in scope (drives the Restore button). */
@@ -2280,8 +2280,8 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
     case "isnot": case "noneof": { const vs = arr(c.value); if (!vs.length) return "1=1"; for (const v of vs) out.push(v); return `(${E} IS NULL OR ${E} NOT IN (${vs.map(() => "?").join(",")}))`; }
     case "istrue": return `${E} = 1`;
     case "isfalse": return `${E} = 0`;
-    case "withindays": { out.push(`-${Math.max(0, Number(c.value) || 0)} days`); return `(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))`; }
-    case "olderdays": { out.push(`-${Math.max(0, Number(c.value) || 0)} days`); return `(j.posted_at IS NOT NULL AND j.posted_at < datetime('now', ?))`; }
+    case "withindays": { out.push(`-${Math.max(0, Number(c.value) || 0)} days`); return `(j.posted_at IS NULL OR julianday(j.posted_at) >= julianday(datetime('now', ?)))`; }
+    case "olderdays": { out.push(`-${Math.max(0, Number(c.value) || 0)} days`); return `(j.posted_at IS NOT NULL AND julianday(j.posted_at) < julianday(datetime('now', ?)))`; }
   }
   throw new Error(`unhandled op '${c.op}'`);
 }
@@ -2360,8 +2360,8 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   if (opts.state) { where.push("j.state = ?"); params.push(opts.state); }
   if (opts.remote !== undefined) { where.push("j.remote = ?"); params.push(opts.remote ? 1 : 0); }
   if (opts.sinceHours) { where.push("m.created_at >= datetime('now', ?)"); params.push(`-${opts.sinceHours} hours`); }
-  if (opts.postedWithinDays) { where.push("(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))"); params.push(`-${opts.postedWithinDays} days`); }
-  if (opts.hideOlderThanDays) { where.push("COALESCE(j.posted_at, j.seen_at) >= datetime('now', ?)"); params.push(`-${opts.hideOlderThanDays} days`); }
+  if (opts.postedWithinDays) { where.push("(j.posted_at IS NULL OR julianday(j.posted_at) >= julianday(datetime('now', ?)))"); params.push(`-${opts.postedWithinDays} days`); }
+  if (opts.hideOlderThanDays) { where.push("julianday(COALESCE(j.posted_at, j.seen_at)) >= julianday(datetime('now', ?))"); params.push(`-${opts.hideOlderThanDays} days`); }
   if (opts.status) { where.push("j.status = ?"); params.push(opts.status); }
   if (opts.q) {
     if (opts.fuzzy && ftsReady) { const fq = sanitizeFts(opts.q); if (fq) { where.push("j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)"); params.push(fq); } }
@@ -2566,7 +2566,7 @@ function companyRows(f: CompanyFilter, limit: number, offset: number): Array<Rec
            GROUP_CONCAT(DISTINCT m.client) AS monitors,
            COUNT(DISTINCT j.id) AS roles,
            SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) AS openRoles,
-           SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) AS recentRoles,
+           SUM(CASE WHEN julianday(j.posted_at) >= julianday(datetime('now','-14 days')) THEN 1 ELSE 0 END) AS recentRoles,
            MAX(j.comp_max) AS maxSalary,
            -- The group total, from the SAME pass. /api/companies used to call dbCompaniesCount as a
            -- second, independent full aggregation over the identical join (52-88ms on production) to
@@ -2574,7 +2574,7 @@ function companyRows(f: CompanyFilter, limit: number, offset: number): Array<Rec
            COUNT(*) OVER () AS _total,
            MAX(j.posted_at) AS lastSeen, MIN(j.seen_at) AS firstSeen,
            (SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) * 3
-            + SUM(CASE WHEN j.posted_at >= datetime('now','-14 days') THEN 1 ELSE 0 END) * 2
+            + SUM(CASE WHEN julianday(j.posted_at) >= julianday(datetime('now','-14 days')) THEN 1 ELSE 0 END) * 2
             + (COUNT(DISTINCT j.id) - COUNT(DISTINCT j.title)) * 2) AS score
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     LEFT JOIN company_domains cd ON cd.company_key = jslower(j.company)
@@ -2616,7 +2616,7 @@ function adminWhere(f: AdminJobFilter): { clause: string; params: (string | numb
   if (f.status) { w.push("j.status = ?"); p.push(f.status); }
   if (f.state) { w.push("j.state = ?"); p.push(f.state); }
   if (f.remote !== undefined) { w.push("j.remote = ?"); p.push(f.remote ? 1 : 0); }
-  if (f.postedWithinDays) { w.push("(j.posted_at IS NULL OR j.posted_at >= datetime('now', ?))"); p.push(`-${f.postedWithinDays} days`); }
+  if (f.postedWithinDays) { w.push("(j.posted_at IS NULL OR julianday(j.posted_at) >= julianday(datetime('now', ?)))"); p.push(`-${f.postedWithinDays} days`); }
   if (f.hasMatches === "yes") w.push("EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
   else if (f.hasMatches === "no") w.push("NOT EXISTS (SELECT 1 FROM matches m WHERE m.job_id = j.id)");
   if (f.seniority?.length) { w.push("json_extract(j.raw,'$.seniority') IN (" + f.seniority.map(() => "?").join(",") + ")"); for (const s of f.seniority) p.push(s); }

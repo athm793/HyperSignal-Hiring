@@ -221,6 +221,36 @@ export function fixMojibake(s: string | null | undefined): string | null {
   return decoded;
 }
 
+/**
+ * Force a posting date into UTC ISO ("2026-07-29T14:03:00.000Z"), or null if it is not a date at all.
+ *
+ * Every date comparison in this app is a plain SQLite string compare against `datetime('now', ?)` —
+ * there is no index on posted_at and no parsing on either side. That only works if every stored value
+ * has the SAME shape and the SAME timezone, so this is the one place that guarantees it. Two real
+ * failures came from not doing it:
+ *
+ *   • WeWorkRemotely's RSS pubDate is RFC-2822 ("Fri, 05 Dec 2025 10:37:40 +0000"). It begins with a
+ *     letter, and letters sort after digits, so all 282 rows compared as newer than every timestamp
+ *     the app could produce. They showed up in "posted in the last 7 days" forever and the 3am
+ *     retention purge could never delete a single one of them.
+ *   • Greenhouse and Ashby send local offsets ("2026-02-10T13:27:12-05:00"). Compared as text against
+ *     a UTC cutoff, a row is judged by its wall-clock reading rather than its actual instant.
+ *
+ * Rejecting an unparseable value rather than storing it is deliberate: a null means "date unknown",
+ * which every caller already handles, whereas a junk string silently poisons ordering and retention.
+ */
+export function toIsoInstant(v: string | number | null | undefined): string | null {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  // Bare "YYYY-MM-DD" has no time. Date.parse reads it as UTC midnight, which is what we want, but
+  // keep it verbatim — inventing a time on a date-only value would be a false precision.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const ms = Date.parse(s.replace(" UTC", "Z"));
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
 export function makeJob(input: {
   source: string; externalId: string; title: string;
   company?: string | null; location?: string | null;
@@ -245,7 +275,7 @@ export function makeJob(input: {
 
     remote: input.remote ?? looksRemote(location, input.title),
     url: input.url,
-    postedAt: input.postedAt ?? null,
+    postedAt: toIsoInstant(input.postedAt),
     domain: input.domain !== undefined ? input.domain : extractDomain(input.url),
     dedupKey,
     expiresAt: input.expiresAt ?? null,
