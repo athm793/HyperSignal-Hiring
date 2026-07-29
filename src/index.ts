@@ -10,7 +10,7 @@ import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from ".
 import { startSlowQueue } from "./signals/slowQueue.ts";
 import { registerTechTagger, dbMigrate } from "./db.ts";
 import { seedTechnologiesIfEmpty } from "./techSeed.ts";
-import { tagJobTech, backfillTech, techReady } from "./techDetect.ts";
+import { tagJobTech, backfillTech, techReady, techTagsStale } from "./techDetect.ts";
 import { db as _db } from "./db.ts";
 const dbJobTechCount = () => (_db.prepare("SELECT COUNT(*) c FROM job_technologies").get() as { c: number }).c;
 
@@ -52,7 +52,10 @@ setTimeout(async () => {
     // and backfill detections over existing jobs if none are recorded yet.
     seedTechnologiesIfEmpty();
     registerTechTagger(tagJobTech);
-    if (techReady() && (dbJobTechCount() === 0)) backfillTech();
+    // Re-detect when there are no tags OR when the matching rules changed since they were written —
+    // stored tags are a cache of those rules, and without the second test a rules fix never reaches
+    // the 24k jobs already tagged.
+    if (techReady() && (dbJobTechCount() === 0 || techTagsStale())) backfillTech();
 
     const clients = init(); // seed YAML → DB, load, schedule, backfill
     if (!clients.length) console.error("No client configs found. Add one via the dashboard or in clients/*.yaml.");

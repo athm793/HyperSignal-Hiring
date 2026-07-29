@@ -18,6 +18,68 @@ let ready = false;
 
 const isShortAlpha = (s: string) => s.length <= 2 && /^[A-Za-z]+$/.test(s);
 
+// ── the ambiguity problem ────────────────────────────────────────────────────────────────────────
+//
+// The dictionary is ~24k names from TheirStack + webappanalyzer, and a great many products are named
+// after ordinary English words. Matching them against JOB PROSE (not a website's markup, which is what
+// webappanalyzer was built for) means every warehouse posting that says "lift 50 lbs" was recorded as
+// using the Lift framework. Measured on the live 24,945-job table, the MOST-DETECTED technologies were
+// almost all English:
+//
+//   Lift 4687 · Qualified 4399 · Make 3656 · JOIN 3561 ("join our team") · Basic 3469 · Here 3191
+//   Base 2717 · Impact 2346 · Community 2294 · Control 2251 · JUST 1996 · Pallet 1063 · Visa 454
+//
+// Python (2261), Azure (1456) and Salesforce (1342) — the answers a user actually wants — sat BELOW
+// "Here" and "JUST". 140,723 tags across 21,161 jobs, and the Technologies page, the per-company tech
+// chips and the technology filter were all ranked by that noise.
+//
+// The cure is NOT to delete these names: Spring, Make, Flow, Box and Go are real technologies, and a
+// Java posting really does mean the Spring Framework. What separates the two cases is the REST of the
+// text. So an ambiguous name is a SOFT match, kept only when an UNAMBIGUOUS technology sits NEARBY.
+//
+// Nearby, not merely present in the document — that distinction was measured, not assumed. Requiring
+// only one hard hit anywhere in the text barely helped: "Lift" fell from 4,687 to 3,284 and "Spring"
+// attached itself to a Primo Brands WAREHOUSE posting. With 29,334 dictionary entries virtually every
+// job matches something unambiguous somewhere (a carrier, an Office app), so a document-level test is
+// satisfied by almost anything. Proximity is what actually discriminates, because a real stack is
+// written as a list — "Java, Spring Boot, Hibernate" — while "lift up to 50 lbs" and whatever tool
+// appears in the benefits section are paragraphs apart.
+const PROXIMITY_TOKENS = 6;
+
+// A third tier, for names so common that proximity cannot save them. "here" survived at 1,031 hits
+// after the proximity rule — more than Java — because "here at Acme" and "click here" land next to a
+// real technology often enough. HERE Technologies is a genuine mapping platform and genuinely
+// relevant to a logistics watchlist, but it is always written out ("HERE Maps", "HERE Technologies"),
+// and those multi-word names are unambiguous and still match. Only the bare adverb is refused.
+const NEVER_TECH = new Set(["here"]);
+//
+// Ambiguity is judged per NAME, not per technology id, so a tech reached through a distinctive alias
+// still counts as hard — "spring framework" is unambiguous even though "spring" is not.
+//
+// This list is EMPIRICAL: every entry was observed firing on the live data (the counts above are from
+// that scan), rather than guessed from a dictionary. Single letters are included for the same reason —
+// "C" is a real language and also the most common way to write a bullet marker.
+const AMBIGUOUS_TECH = new Set([
+  "a", "b", "c", "d", "e", "f", "g", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+  "lift", "qualified", "make", "join", "basic", "here", "base", "impact", "community", "control",
+  "just", "express", "clear", "enable", "together", "point", "processing", "optimize", "balance",
+  "thrive", "pallet", "spring", "route", "flow", "play", "mountain", "influence", "attribution",
+  "adapt", "ice", "primo", "interact", "splash", "line-up", "beyond", "adjust", "history", "branch",
+  "choices", "cargo", "unless", "twist", "merit", "retain", "forge", "capacity", "less", "visa",
+  "distributor", "sharing", "box", "courier", "cornerstone", "vessel", "clarity", "element", "studio",
+  "four", "circle", "fueled", "true", "motion", "component", "interactive", "dialogue", "nurture",
+  "pace", "divide", "convert", "ordering", "spread", "ramp", "workspace", "bridge", "send", "abstract",
+  "cursor", "turning", "vector", "fork", "signal", "signals", "ambassador", "fabric", "periodic",
+  // Added after the proximity rule was measured — these survived it because they sit inside technical
+  // sentences: "adopt" (the product AdOpt), "root cause" ("root cause analysis" is standard job prose),
+  // "streamline" (the verb, in every operations posting).
+  "adopt", "root cause", "streamline",
+  "notify", "clerk", "go", "chef", "puppet", "rust", "swift", "dart", "scratch", "processing",
+  "pipeline", "harvest", "compass", "atlas", "beacon", "anchor", "canvas", "prism", "origin", "summit",
+]);
+// Bump when AMBIGUOUS_TECH or the matching rules change, so stored tags are re-detected once.
+export const TECH_RULES_VERSION = "2";
+
 /** (Re)build the detection maps from the technologies table. Call after import + at boot. */
 export function rebuildTechIndex(): void {
   longMap = new Map(); shortMap = new Map(); idToCanonical = new Map(); maxWords = 1;
@@ -28,8 +90,10 @@ export function rebuildTechIndex(): void {
     if (r.aliases) { try { const a = JSON.parse(r.aliases); if (Array.isArray(a)) names = names.concat(a.filter((x) => typeof x === "string")); } catch { /* ignore */ } }
     for (const raw of names) {
       const n = raw.trim(); if (!n) continue;
+      const lowName = n.toLowerCase();
+      if (NEVER_TECH.has(lowName)) continue;   // this NAME never matches; other aliases of the same tech still can
       if (isShortAlpha(n)) { shortMap.set(n, r.id); continue; } // exact-case short names
-      const low = n.toLowerCase();
+      const low = lowName;
       if (!longMap.has(low)) longMap.set(low, r.id);
       const wc = low.split(/\s+/).length; if (wc > maxWords) maxWords = wc;
     }
@@ -51,7 +115,13 @@ const stripEdges = (s: string): string => s.replace(/[.\-]+$/, "");
 
 /** Detect technology ids mentioned in a text (title + description). Returns a de-duplicated id set. */
 export function detectTechIds(text: string): Set<number> {
-  const found = new Set<number>();
+  // Two buckets, not one: `hard` is matches on a distinctive name, `soft` is matches on a name that is
+  // also an ordinary English word (see AMBIGUOUS_TECH). Soft matches survive only if a hard one
+  // corroborates them, which is what stops "lift 50 lbs" from becoming the Lift framework.
+  const hard = new Set<number>();
+  const hardAt: number[] = [];                       // token indexes where a hard match started
+  const soft: Array<{ id: number; at: number }> = []; // ambiguous matches, with their token index
+  const found = hard;
   if (!ready || !text) return found;
   // Capture tokens WITH positions so short-name matches can inspect their neighbours in the raw text.
   const raws: string[] = []; const starts: number[] = [];
@@ -66,7 +136,10 @@ export function detectTechIds(text: string): Set<number> {
       // Guard the biggest false-positive source: a short name split off an abbreviation by & or /
       // ("R&D" → "R", "A/B" → "A"). If the token is immediately flanked by & or /, it's not the tech.
       const before = text[starts[i]! - 1]; const after = text[starts[i]! + raws[i]!.length];
-      if (before !== "&" && before !== "/" && after !== "&" && after !== "/") found.add(sid);
+      if (before !== "&" && before !== "/" && after !== "&" && after !== "/") {
+        if (AMBIGUOUS_TECH.has(shortTok.toLowerCase())) soft.push({ id: sid, at: i });
+        else { hard.add(sid); hardAt.push(i); }
+      }
     }
     // n-gram windows of 1..maxWords words. Try the raw-joined gram (keeps ".net"/"c++"), and — only when
     // it differs — the edge-stripped gram (catches "react." → "react"), so both recall paths are covered.
@@ -74,8 +147,22 @@ export function detectTechIds(text: string): Set<number> {
     for (let w = 0; w < maxWords && i + w < lower.length; w++) {
       gramRaw = w === 0 ? lower[i]! : gramRaw + " " + lower[i + w]!;
       gramCore = w === 0 ? core[i]! : gramCore + " " + core[i + w]!;
-      const id = longMap.get(gramRaw); if (id) found.add(id);
-      if (gramCore !== gramRaw) { const id2 = longMap.get(gramCore); if (id2) found.add(id2); }
+      const id = longMap.get(gramRaw);
+      if (id) { if (AMBIGUOUS_TECH.has(gramRaw)) soft.push({ id, at: i }); else { hard.add(id); hardAt.push(i); } }
+      if (gramCore !== gramRaw) {
+        const id2 = longMap.get(gramCore);
+        if (id2) { if (AMBIGUOUS_TECH.has(gramCore)) soft.push({ id: id2, at: i }); else { hard.add(id2); hardAt.push(i); } }
+      }
+    }
+  }
+  // An ambiguous name survives only with an unambiguous technology within PROXIMITY_TOKENS words of
+  // it. hardAt is built in ascending token order (the outer loop walks tokens left to right), so a
+  // linear scan with a moving lower bound is enough — no sort, no nested rescan per soft hit.
+  if (soft.length && hardAt.length) {
+    let lo = 0;
+    for (const s of soft) {
+      while (lo < hardAt.length && hardAt[lo]! < s.at - PROXIMITY_TOKENS) lo++;
+      if (lo < hardAt.length && hardAt[lo]! <= s.at + PROXIMITY_TOKENS) hard.add(s.id);
     }
   }
   return found;
@@ -103,6 +190,17 @@ export function tagJobTech(jobId: string, text: string): number {
 /** One-time (or post-import) backfill: detect technologies for every stored job. Transactional.
  *  Reads in rowid-ordered BATCHES so memory stays bounded even at hundreds of thousands of jobs with
  *  long descriptions (loading all rows at once would OOM a large DB). */
+// Stored tags are a CACHE of the matching rules, so changing the rules has to invalidate them —
+// otherwise the fix ships and every existing job keeps its old tags forever, because the boot backfill
+// only fires when there are no tags at all. meta is read through db directly (getMeta is private to
+// db.ts) with the same key shape the other one-shot backfills use.
+const metaGet = db.prepare("SELECT v FROM meta WHERE k = ?");
+const metaSet = db.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v");
+/** True when the stored job_technologies were produced by an older version of the matching rules. */
+export function techTagsStale(): boolean {
+  return ((metaGet.get("tech:rules") as { v: string } | undefined)?.v ?? null) !== TECH_RULES_VERSION;
+}
+
 export function backfillTech(): number {
   if (!ready) return 0;
   const total = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
@@ -117,6 +215,7 @@ export function backfillTech(): number {
       if (!rows.length) break;
       for (const r of rows) { const n = tagJobTech(r.id, `${r.title} ${r.description ?? ""}`); if (n) tagged++; cursor = r.rid; seen++; }
     }
+    metaSet.run("tech:rules", TECH_RULES_VERSION);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   console.log(`[tech] backfill tagged ${tagged}/${seen} job(s)${seen !== total ? ` (of ${total})` : ""}`);
