@@ -2728,11 +2728,15 @@ export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter
     const delT = db.prepare("DELETE FROM job_technologies WHERE job_id = ?");
     const delJ = db.prepare("DELETE FROM raw_jobs WHERE id = ?");
     db.exec("BEGIN");
+    let gone = 0;
     try {
-      for (const id of ids) { delM.run(id); delO.run(id); delT.run(id); if (ftsReady) ftsDel!.run(id); delJ.run(id); }
+      // Count what was actually REMOVED, not how many ids were handed in. Returning ids.length
+      // reported a deletion for an id that no longer existed (a stale multi-select, a double-click,
+      // a row another tab already deleted), and the UI shows that number back to the user as fact.
+      for (const id of ids) { delM.run(id); delO.run(id); delT.run(id); if (ftsReady) ftsDel!.run(id); gone += Number(delJ.run(id).changes); }
       db.exec("COMMIT");
     } catch (e) { db.exec("ROLLBACK"); throw e; }
-    return ids.length;
+    return gone;
   }
   if (!opts.filter) return 0;
   const { clause, params } = adminWhere(opts.filter);
@@ -2765,9 +2769,12 @@ export function dbBulkSetStatus(status: "open" | "closed", opts: { ids?: string[
     const ids = opts.ids;
     const upd = db.prepare(`UPDATE raw_jobs SET status = ?, ${setClose} WHERE id = ?`);
     db.exec("BEGIN");
-    try { for (const id of ids) upd.run(status, status, id); db.exec("COMMIT"); }
+    let changed = 0;
+    // Same honesty rule as dbBulkDeleteJobs: report rows actually updated, not ids submitted. An id
+    // that no longer exists changes nothing, and counting it tells the user work happened that did not.
+    try { for (const id of ids) changed += Number(upd.run(status, status, id).changes); db.exec("COMMIT"); }
     catch (e) { db.exec("ROLLBACK"); throw e; }
-    return ids.length;
+    return changed;
   }
   if (!opts.filter) return 0;
   const { clause, params } = adminWhere(opts.filter);
