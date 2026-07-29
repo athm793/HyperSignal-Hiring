@@ -220,8 +220,15 @@ export async function runAccountCheck(
     const { jobs, errors } = await fetchOrgJobs(it.norm, maxPages, () => !!control?.stopped);
     // Never cache a lookup that errored. Its job list is not "what this company has", it is "what we
     // managed to get before something broke" — writing that to the 12h cache would serve a short
-    // answer as a complete one on every re-run inside the window.
-    if (jobs.length > 0 && !errors.length) {
+    // answer as a complete one on every re-run inside the window. A STOPPED run is the same thing:
+    // both lanes of fetchOrgJobs return [] with no error when shouldStop fires, so cancelling a check
+    // would otherwise write "not hiring" for every domain it was part-way through.
+    //
+    // A genuine EMPTY result is cached, though. It used to be excluded by a `jobs.length > 0` test,
+    // which meant the one answer a watchlist gets most often — this company has no openings — was the
+    // one answer the cache never held, so re-running a large check re-fetched most of it from scratch.
+    // "No error and not stopped" is what makes the empty list trustworthy; the row count never was.
+    if (!errors.length && !control?.stopped) {
       await enrichDescriptions(jobs);   // optional full descriptions on matched jobs
       dbSetAccountCache(it.key, jobs);  // persist (incl. any scraped descriptions) so re-runs are free
     }

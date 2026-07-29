@@ -9,7 +9,8 @@
 // at low volume (a watchlist refresh), which is exactly what these public boards are built for. No
 // proxies, no keys, no cost — ever.
 import { load } from "cheerio";
-import { makeJob, normalizeOrgDomain } from "../normalize.ts";
+import { makeJob, normalizeOrgDomain, registrable } from "../normalize.ts";
+import { foldDiacritics, stripLegalSuffix } from "../geo.ts";
 import { dbGetAtsBoards, dbSaveAtsProbe } from "../db.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
@@ -135,11 +136,18 @@ export async function fetchAshby(slug: string, domain: string | null): Promise<R
  *  Descriptions live behind a per-posting call, so we don't fetch them: 1 request per board beats 200. */
 export async function fetchSmartRecruiters(slug: string, domain: string | null, opts?: AtsFetchOpts): Promise<RawJob[]> {
   const out: RawJob[] = [];
-  const LIMIT = 100, MAX_PAGES = 5; // 500 postings/board is far past any watchlist company's real board
-  // Discovery only asks "does this board exist?", which one posting answers. Walking all five pages
-  // for that meant up to 5 SERIAL round trips at ATS_TIMEOUT_MS each (75s) and 500 RawJob objects
-  // built via makeJob and then thrown away — and the EU wave's whole wall time is this walk.
-  const pages = opts?.existenceOnly ? 1 : MAX_PAGES;
+  const LIMIT = 100;
+  // This used to be a hardcoded 5 pages, commented as "500 postings/board is far past any watchlist
+  // company's real board" — in a docblock that names Bosch, Visa and Ubisoft as the reason to support
+  // SmartRecruiters at all. Those boards carry thousands of postings, so the cap silently truncated
+  // exactly the employers it was added for, and truncation was indistinguishable from a short board:
+  // the loop simply stopped and returned. maxPages now drives it (the caller's own depth setting) and
+  // hitting the ceiling is logged rather than swallowed.
+  // Discovery only asks "does this board exist?", which one posting answers. Walking every page for
+  // that meant up to 5 SERIAL round trips at ATS_TIMEOUT_MS each (75s) and 500 RawJob objects built
+  // via makeJob and then thrown away — and the EU wave's whole wall time is this walk.
+  const pages = opts?.existenceOnly ? 1 : Math.max(1, opts?.maxPages ?? 25);
+  let truncated = false;
   for (let page = 0; page < pages; page++) {
     const data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
     const items = Array.isArray(data?.content) ? data.content : [];
@@ -161,8 +169,12 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
         domain: domain ?? undefined, raw,
       }));
     }
-    if (items.length < LIMIT) break;
+    if (items.length < LIMIT) { truncated = false; break; }
+    truncated = page === pages - 1; // ran out of pages with a full page in hand → more postings exist
   }
+  // Not on a discovery probe: that deliberately reads one page, so "there is more" is the expected
+  // answer, not a truncation worth reporting.
+  if (truncated && !opts?.existenceOnly) console.warn(`[ats] smartrecruiters:${slug} hit the ${pages}-page ceiling at ${out.length} postings — the board has more`);
   return out;
 }
 
@@ -276,8 +288,9 @@ export async function fetchRecruitee(slug: string, domain: string | null): Promi
 }
 
 /** `existenceOnly` = the caller just needs to know whether the board has ANY posting (discovery),
- *  so a paginated fetcher may stop after the first page. Fetchers that make one request ignore it. */
-export interface AtsFetchOpts { existenceOnly?: boolean }
+ *  so a paginated fetcher may stop after the first page. `maxPages` is the caller's depth setting.
+ *  Fetchers that make a single request ignore both. */
+export interface AtsFetchOpts { existenceOnly?: boolean; maxPages?: number }
 const FETCHERS: Record<AtsVendor, (slug: string, domain: string | null, opts?: AtsFetchOpts) => Promise<RawJob[]>> = {
   greenhouse: fetchGreenhouse, lever: fetchLever, ashby: fetchAshby,
   smartrecruiters: fetchSmartRecruiters, personio: fetchPersonio,
@@ -296,11 +309,81 @@ export function candidateSlugs(domain: string): string[] {
   return [...slugs].filter(Boolean);
 }
 
-/** Probe one (vendor, slug) — resolves to the slug when the board exists AND lists jobs, else null. */
+// A slug is a GUESS derived from the domain name ("tcm.llc" → "tcm"), and ATS tenants are first-come
+// namespaces shared by every company in the world. So a board answering to that slug is not evidence
+// it belongs to this company — measured on the live install, 47 of 139 discovered boards came from a
+// slug of 6 characters or fewer, and three were provably the wrong company's board:
+//   nationalaircargo.com → personio:nationalaircargo  served Kolhorn AG's German driver vacancies
+//   tcm.llc              → personio:tcm               served TCM Systems GmbH (Austria)
+//   us.com               → greenhouse:us              served itel International's US roles
+// Those jobs were then stamped with the watched domain and counted as that company hiring — the same
+// wrong-employer attribution class as the "Home"/"Cloudflare" company-name bug, arriving by a
+// different door. Before a board is accepted it now has to survive verifyBoard below.
+// A slug shorter than this is not distinctive enough to attribute a board on its own. Every provably
+// wrong board found on the live install was one of these, and the length is what separates a namespace
+// a stranger plausibly already owns ("us", "abc", "eli", "cic") from one that is effectively unique.
+const MIN_UNCORROBORATED_SLUG = 5;
+
+/** Fold a company name and a domain stem onto one comparable form. The domain stem has no spaces
+ *  ("1021creative", "ginkgobioworks") and the company name does ("1021 Creative", "Ginkgo Bioworks
+ *  Inc."), so the two are compared with all separators removed — otherwise every multi-word company
+ *  on earth reads as a mismatch, which is exactly what a first cut of this gate did to 15 correct
+ *  boards. Legal suffixes go first, so "Delta Express Inc." reduces to "deltaexpress" and still
+ *  prefix-matches the domain stem "deltaexpressinc". */
+const nameKey = (s: string) => stripLegalSuffix(foldDiacritics(String(s ?? "")))
+  .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+/** Decide whether a probed board really belongs to `domain`, from the postings it just returned.
+ *
+ *  ACCEPT on any of:
+ *   1. SELF-HOSTED — a posting's apply URL is on the domain itself (Greenhouse and Lever embed into
+ *      the company's own careers page). Proof, and the only thing that can rescue a board whose label
+ *      is generic: trlm.com's tenant is "trillium" and every posting sits under "Open Roles", so no
+ *      name test could ever confirm it — but the URLs are on www.trlm.com.
+ *   2. NAMED — a stated company name and the domain stem share a prefix, either direction, with the
+ *      shorter side at least MIN_UNCORROBORATED_SLUG characters. "springfieldprep" ⊂
+ *      "springfieldprepcharterschool" passes; "ohio" ≡ "OH.io" is too short to mean anything.
+ *   3. UNNAMED but distinctive — Lever and Ashby return no company name at all, so there is nothing
+ *      to test; a long slug is accepted on its own.
+ *
+ *  REJECT only when the slug is short AND nothing corroborates it. A name mismatch alone is NOT a
+ *  rejection, deliberately: a company's board is often branded as its product (pingcap.com posts under
+ *  "TiDB") or as a group member, and killing those would cost more real postings than the collisions
+ *  it would prevent. Those cases are logged instead, so a wrong attribution is visible rather than
+ *  silent — which is the actual failure being fixed here.
+ */
+export function verifyBoard(domain: string, slug: string, jobs: RawJob[]): boolean {
+  const dom = normalizeOrgDomain(domain);
+  if (!dom) return false;
+  for (const j of jobs) {
+    try { if (j.url && registrable(new URL(j.url).hostname) === dom) return true; } catch { /* unparseable URL */ }
+  }
+  const stem = nameKey(dom.split(".")[0] ?? dom);
+  const names = [...new Set(jobs.map((j) => j.company).filter((c): c is string => !!c && !!c.trim()))];
+  const matches = (n: string) => {
+    const k = nameKey(n);
+    if (!k || !stem) return false;
+    const short = k.length < stem.length ? k : stem, long = k.length < stem.length ? stem : k;
+    return short.length >= MIN_UNCORROBORATED_SLUG && long.startsWith(short);
+  };
+  if (names.some(matches)) return true;
+  if (slug.length < MIN_UNCORROBORATED_SLUG) {
+    console.warn(`[ats] rejected ${slug} for ${dom}: slug too short to attribute${names.length ? `, and the board belongs to ${JSON.stringify(names.slice(0, 3))}` : " and the board states no company name"}`);
+    return false;
+  }
+  if (names.length) {
+    console.warn(`[ats] ${dom} → ${slug}: board posts under ${JSON.stringify(names.slice(0, 3))}, which does not match the domain — keeping it (often a product or group brand), but check if these jobs look wrong`);
+  }
+  return true;
+}
+
+/** Probe one (vendor, slug) — resolves to the slug when the board exists, lists jobs, AND those jobs
+ *  can be attributed to this domain (see verifyBoard). Otherwise null. */
 async function probe(vendor: AtsVendor, slug: string, domain: string): Promise<{ vendor: AtsVendor; slug: string } | null> {
   try {
     const jobs = await FETCHERS[vendor](slug, domain, { existenceOnly: true });
-    return jobs.length ? { vendor, slug } : null; // an empty board is indistinguishable from a wrong slug → treat as miss
+    if (!jobs.length) return null; // an empty board is indistinguishable from a wrong slug → treat as miss
+    return verifyBoard(domain, slug, jobs) ? { vendor, slug } : null;
   } catch { return null; }
 }
 
@@ -368,7 +451,7 @@ export async function atsAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (!fetcher || !slug) return [];
   const domain = cfg.domain != null ? normalizeOrgDomain(String(cfg.domain)) : null;
   try {
-    const jobs = await fetcher(slug, domain);
+    const jobs = await fetcher(slug, domain, { maxPages: Number(cfg.maxPages) || undefined });
     console.log(`[ats] ${vendor}:${slug} → ${jobs.length} jobs`);
     return jobs;
   } catch (e) {

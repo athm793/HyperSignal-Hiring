@@ -153,8 +153,14 @@ export const US_STATE_ABBRS = new Set(Object.values(US_STATES));
 export function usStateFromLocation(loc: string | null | undefined): string | null {
   const raw = (loc ?? "").trim();
   if (!raw) return null;
-  const m = raw.match(/\b([A-Z]{2})\b/);
-  if (m && US_STATE_ABBRS.has(m[1]!)) return m[1]!;
+  // EVERY two-letter token, not just the first. This tested `raw.match(...)` — a single match — so any
+  // string whose first uppercase pair isn't a state gave up before reaching the one that is:
+  // "US - Remote, CA" stopped at "US", "IT Support, Austin, TX" stopped at "IT". hiring.cafe emits a
+  // tidy "City, ST, Country" so nothing in the current table is affected (measured: 0 rows), but the
+  // ATS boards added since compose their location from free-form vendor fields, which is exactly where
+  // a leading token like that shows up — and the failure is silent: the job simply loses its state and
+  // drops out of a state-scoped client filter.
+  for (const m of raw.matchAll(/\b([A-Z]{2})\b/g)) if (US_STATE_ABBRS.has(m[1]!)) return m[1]!;
   const low = lc(raw);
   for (const [name, abbr] of Object.entries(US_STATES)) if (low.includes(name)) return abbr;
   return null;
