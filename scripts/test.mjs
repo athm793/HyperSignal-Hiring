@@ -28,6 +28,7 @@ const files = [
   "src/config.test.ts",
   "src/sources/ats.test.ts",
   "src/techDetect.test.ts",
+  "src/techSeed.test.ts",
   "src/signals/velocity.test.ts",
   "src/signals/company.test.ts",
   "src/signals/classify.test.ts",

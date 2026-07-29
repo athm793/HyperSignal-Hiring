@@ -31,9 +31,18 @@ const parseCount = (s: string): number => {
   return Math.round(suf === "k" ? n * 1e3 : suf === "m" ? n * 1e6 : n);
 };
 
+// `aliases` was absent from the DO UPDATE list, so a MERGE import could never add one. Aliases are
+// the whole reason to re-import — they are what makes "spring framework" resolve to Spring, and the
+// detector treats a distinctive alias as unambiguous where the bare name is not. The import reported
+// `imported: N` and success, and nothing changed. COALESCE, matching `category` on the line above, so
+// a list that omits the column still cannot erase aliases that are already there.
+//
+// The counts deliberately only ever rise (MAX): a partial list must not zero the popularity of a
+// technology it simply does not mention.
 const insTech = db.prepare(
   `INSERT INTO technologies (name, canonical, category, aliases, companies_count, jobs_count) VALUES (?, ?, ?, ?, ?, ?)
    ON CONFLICT(canonical) DO UPDATE SET name = excluded.name, category = COALESCE(excluded.category, category),
+     aliases = COALESCE(excluded.aliases, aliases),
      companies_count = MAX(companies_count, excluded.companies_count), jobs_count = MAX(jobs_count, excluded.jobs_count)`);
 
 /** Import technology rows (merge = add/update; replace = wipe first). Returns the imported count. */
