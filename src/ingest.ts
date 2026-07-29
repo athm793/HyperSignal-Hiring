@@ -58,9 +58,22 @@ function rowToJob(r: Record<string, unknown>): RawJob {
  * (startup + after a config create/edit/delete), so an edited filter takes effect against the
  * existing job pool immediately — in BOTH directions:
  *   • ADD    — jobs that now match but aren't recorded yet (a new client, a broadened filter).
- *   • PRUNE  — recorded matches that no longer satisfy the config (a removed keyword, a new exclude,
- *              includeOrgJobs turned off) — so tightening a filter actually clears stale matches
+ *   • PRUNE  — recorded matches that no longer satisfy the config (a new exclude, a narrowed domain
+ *              scope, includeOrgJobs turned off) — so tightening a filter clears stale matches
  *              instead of leaving them stuck on the dashboard. Idempotent.
+ *
+ *              ONE EXCEPTION, and it is worth knowing before you rely on this: removing a KEYWORD
+ *              does not prune hiring.cafe SEARCH rows. The prune calls evaluate with
+ *              serverFiltered:true, and matcher.ts then trusts hiring.cafe's own server-side
+ *              filtering for those rows rather than re-running our local phrase matcher (which is
+ *              best-effort and would wrongly drop legitimate semantic matches). Everything else —
+ *              excludes, domain scoping, geo, date, watchlist rules — applies in full, and keyword
+ *              removal DOES prune every locally-refined source: hcorg, ATS boards, Craigslist,
+ *              SimplyHired, the remote boards.
+ *
+ *              So narrowing keywords on a keyword search shrinks what is FETCHED next run, not what
+ *              is already stored. The docblock used to promise "a removed keyword" outright, which
+ *              is false for the source that supplies most of the table.
  * (Matches for deleted clients are removed separately by dbPurgeOrphans.)
  *
  * Runs as a GENERATOR that yields between bounded chunks, so the caller can hand the event loop back
