@@ -62,3 +62,38 @@ test("GDELT funding filter rejects non-funding headlines", () => {
     "Acme ernennt neuen Geschäftsführer",
   ]) assert.equal(looksLikeFunding(t), false, `should NOT match: ${t}`);
 });
+
+// ---- Launch false positives found in the live feed --------------------------------------------
+// `releases?` and `debuts?` are the only verbs in the launch group that are also very common NOUNS,
+// and both were misfiring on real headlines the app had already filed:
+//   "Webster Financial Corporation Announces Q2 2026 Earnings Release" -> filed as a product launch
+//   "Beau Webster Debut and last played matches in Tests, ODIs, T20Is" -> filed as a product launch
+// The second is a cricketer; the company is a bank. Acting on either wastes an outreach, and a feed
+// that cries "launch" at earnings calendars trains the reader to ignore the signal entirely.
+test("an earnings/press release is not a product launch", () => {
+  for (const t of [
+    "Webster Financial Corporation Announces Q2 2026 Earnings Release",
+    "Acme Corp Issues Press Release on Board Changes",
+    "Globex Q3 Results Release Scheduled for Tuesday",
+    "Initech Annual Release of Financial Statements",
+  ]) assert.notEqual(classify(t), "news-launch", `should not be a launch: ${t}`);
+});
+
+test("a sporting or entertainment debut is not a product launch", () => {
+  for (const t of [
+    "Beau Webster Debut and last played matches in Tests, ODIs, T20Is",
+    "Singer announces debut album for the autumn",
+    "Director's debut film premieres at Cannes",
+  ]) assert.notEqual(classify(t), "news-launch", `should not be a launch: ${t}`);
+});
+
+test("but genuine launches still classify — the guards must not overshoot", () => {
+  for (const t of [
+    "Cloudflare launches superior CAPTCHA alternative",
+    "Acme releases its new analytics platform",          // "releases" with no financial prefix
+    "Globex debuts a redesigned mobile app",             // "debuts" as a verb, no media noun after
+    "Initech to debut its new pricing engine",           // verb form with an auxiliary
+    "Initech unveils Precursor for bot detection",
+    "Stripe introduces instant payouts",
+  ]) assert.equal(classify(t), "news-launch", `should be a launch: ${t}`);
+});

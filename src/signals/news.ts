@@ -68,7 +68,18 @@ const CLASSES: Array<[string, RegExp]> = [
   ["news-expansion", /(expandiert|eröffnet .{0,15}(büro|standort|werk)|neuer standort|s'implante|ouvre .{0,12}bureau|se expande|abre .{0,12}oficina|si espande|apre .{0,12}sede|opent .{0,12}kantoor|expanderar|laajentaa|ekspansja|genişliyor|進出|拠点を開設|해외 진출|توسع)/i],
   ["news-partnership", /\b(partners? with|partnership|teams? up with|collaborat\w+|integrat(es|ion) with|joint venture)\b/i],
   ["news-partnership", /(partnerschaft|kooperiert|zusammenarbeit mit|partenariat|s'associe à|alianza con|se asocia con|partnership con|collabora con|samenwerking met|samarbet\w+|kumppanuus|współpraca z|ortaklık|業務提携|パートナーシップ|협력|제휴|شراكة)/i],
-  ["news-launch", /\b(launches?|unveils?|introduces?|releases?|debuts?|announces? (its |the )?(new )?\w+ (product|platform|feature|app|tool))\b/i],
+  // `releases?` and `debuts?` are the two verbs here that are ALSO extremely common nouns, and both
+  // were producing false launches in the live feed:
+  //   "Webster Financial Corporation Announces Q2 2026 Earnings Release"  -> "product launch"
+  //   "Beau Webster Debut and last played matches in Tests, ODIs, T20Is"  -> "product launch"
+  // The second is a cricketer; the company is a bank. A GTM user acting on either wastes an outreach.
+  // Lookbehinds exclude the financial/press collocations of "release"; the lookahead excludes the
+  // sports/entertainment senses of "debut". Everything else in the group is verb-only and unambiguous.
+  // "debut" is matched only where it is a VERB. A word list of non-product debuts was tried first and
+  // is not enough — the real headline is "Beau Webster Debut and last played matches in Tests, ODIs",
+  // where the noun is followed by "and", so no list of trailing nouns catches it. The verb forms are
+  // "X debuts Y" and "X to/will/is set to debut Y"; a bare capitalised "Debut" is the noun and is out.
+  ["news-launch", /\b(launches?|unveils?|introduces?|(?<!earnings )(?<!press )(?<!news )(?<!media )(?<!results )(?<!quarterly )(?<!annual )releases?|debuts(?! (album|single|novel|book|film|movie|match|season|series|tour|EP)\b)|(?:to|will|set to) debut|announces? (its |the )?(new )?\w+ (product|platform|feature|app|tool))\b/i],
   ["news-launch", /(stellt .{0,15}vor|bringt .{0,15}auf den markt|lanciert|lance .{0,15}(produit|plateforme|application)|dévoile|lanza .{0,15}(producto|plataforma)|presenta .{0,15}nuev|lancia|lanceert|lanserar|lancerer|julkaisee|wprowadza|tanıttı|を発表|新製品|출시|신제품|تطلق)/i],
 ];
 /** Headline → signal type, or "news-other". Exported for the classify-table test. */
