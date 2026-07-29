@@ -24,6 +24,41 @@ const hay = (job: RawJob): string => {
   return text;
 };
 
+// Keyword matching was a raw `text.includes(kw)`, which is substring matching, and substring matching
+// on short keywords is catastrophic in both directions:
+//   include "ai" matched "maintenance", "retail", "email", "chain", "trainer"
+//   exclude "sr" dropped every posting mentioning "Israel"
+// — measured on a real title: "Senior Maintenance Technician - Retail, email chain trainer, Israel"
+// substring-matches BOTH "ai" and "sr". A user who types a two-letter keyword gets a wildly wrong
+// result set with nothing anywhere saying so.
+//
+// The rule below is deliberately NOT plain whole-word matching, because prefix matching is genuinely
+// wanted for longer terms: "react" should find "ReactJS" and "React Native", "kubernet" should find
+// "Kubernetes". So:
+//   • 1-3 characters  -> whole word.  "ai" hits "AI Engineer", never "maintenance".
+//   • 4+ characters   -> word-start.  "react" hits "reactjs"; "ai" can't reach in from a word's middle.
+// A keyword starting with punctuation (".net", "c++") gets no leading boundary, since \b before a
+// non-word character means the opposite of what is intended there.
+//
+// Honest limit: "java" (4) still prefix-matches "javascript". That is the pre-existing behaviour and
+// the boundary between "helpful stemming" and "wrong result" is a judgement call, not a fact — this
+// change fixes the unambiguous half (a keyword matching the MIDDLE of an unrelated word) and leaves
+// the arguable half alone rather than guessing at intent.
+const kwCache = new Map<string, RegExp>();
+function keywordRe(kw: string): RegExp {
+  let re = kwCache.get(kw);
+  if (!re) {
+    const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const lead = /^\w/.test(kw) ? "\\b" : "";
+    const tail = kw.length <= 3 && /\w$/.test(kw) ? "\\b" : "";
+    re = new RegExp(`${lead}${esc}${tail}`, "i");
+    kwCache.set(kw, re);
+  }
+  return re;
+}
+/** Does `text` contain `kw` as a real term rather than as a fragment inside another word? */
+export const keywordHit = (text: string, kw: string): boolean => !!kw && keywordRe(kw).test(text);
+
 // A client's watched org-domains as a normalized Set, computed ONCE per client (cached by object
 // identity). evaluate() runs per (job, client), so without this a watchlist with N domains re-normalized
 // all N domains and did an O(N) Array.includes for EVERY job — O(jobs × domains). A 4,575-domain
@@ -85,10 +120,10 @@ export function evaluate(
   const text = hay(job);
 
   // exclude words / companies (all sources)
-  if ((f.exclude_keywords ?? []).some((k) => k && text.includes(k.toLowerCase()))) return null;
+  if ((f.exclude_keywords ?? []).some((k) => keywordHit(text, k))) return null;
   if (job.company) {
     const co = job.company.toLowerCase();
-    if ((f.excludeCompanies ?? []).some((c) => c && co.includes(c.toLowerCase()))) return null;
+    if ((f.excludeCompanies ?? []).some((c) => keywordHit(co, c))) return null;
   }
 
   // Technology gate (all sources — detection is our own layer, never done server-side): when a search
@@ -146,7 +181,7 @@ export function evaluate(
   if (localRefine) {
     // not server-side filtered for THIS client: refine by keyword (ANY) + freshness
     const kws = (f.include_keywords ?? []).filter(Boolean);
-    if (kws.length && !kws.some((k) => text.includes(k.toLowerCase()))) return null;
+    if (kws.length && !kws.some((k) => keywordHit(text, k))) return null;
     if (f.datePostedDays && job.postedAt) {
       if (Date.now() - new Date(job.postedAt).getTime() > f.datePostedDays * 86400e3) return null;
     }
