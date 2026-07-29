@@ -2130,8 +2130,18 @@ async function loadHome(opts) {
 async function homeEnrichSignals(items, rowsElId = "homeRows") {
   const domains = [...new Set(items.map(c => String(c.domains || "").split(",").filter(Boolean)[0]).filter(Boolean))];
   if (!domains.length) return;
-  let data; try { data = await fjson("/api/domain-flags?domains=" + encodeURIComponent(domains.join(","))); } catch { return; }
-  const flags = data.flags || {}, checked = data.checked || {};
+  // Chunked to the server's per-request ceiling. This was ONE request for every domain on the page,
+  // and the server silently served only the first 100 — the same number as the largest page size, so
+  // the tail of a full page would have shown "never scanned" for companies that had been scanned,
+  // with nothing to indicate why. Chunking makes the page size and the request size independent.
+  const DOMAIN_FLAG_BATCH = 100;
+  const flags = {}, checked = {};
+  for (let i = 0; i < domains.length; i += DOMAIN_FLAG_BATCH) {
+    const part = domains.slice(i, i + DOMAIN_FLAG_BATCH);
+    let d; try { d = await fjson("/api/domain-flags?domains=" + encodeURIComponent(part.join(","))); } catch { return; }
+    Object.assign(flags, d.flags || {});
+    Object.assign(checked, d.checked || {});
+  }
   $(rowsElId).querySelectorAll(".home-row").forEach(tr => {
     const dom = tr.dataset.domain;
     const cell = tr.querySelector(".home-why"); if (!cell || !dom) return;

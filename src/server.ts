@@ -511,8 +511,19 @@ export function startServer(port: number): void {
   // scanned and clean? The "Why now" column rendered those two identically. `checked` answers it —
   // a domain appears there once ANY producer has recorded a flag for it, hit or miss — along with
   // when we last looked, so the UI can date what it shows.
+  // The 100 cap keeps one GET's query string well under any URL length limit, and the client chunks
+  // to match. It used to be a bare .slice(0, 100) with nothing said about it, which is a silent
+  // truncation sitting EXACTLY on the boundary: the page-size control offers 100 rows and this is
+  // called with one domain per row, so a single extra option (or a row contributing a second domain)
+  // would have started dropping companies with no symptom except a "Why now" column that quietly
+  // reads "never scanned" for the tail of the page. `truncated` makes an overflow visible instead.
+  const DOMAIN_FLAG_BATCH = 100;
   app.get("/api/domain-flags", (req, res) => {
-    const domains = String(req.query.domains ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 100);
+    const asked = String(req.query.domains ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const domains = asked.slice(0, DOMAIN_FLAG_BATCH);
+    if (asked.length > domains.length) {
+      console.warn(`[domain-flags] asked for ${asked.length} domains, serving ${domains.length} — the caller should chunk`);
+    }
     const flags: Record<string, Array<{ producer: string; summary: string | null; checkedAt: string | null }>> = {};
     const checked: Record<string, string | null> = {};
     for (const d of new Set(domains)) {
@@ -523,7 +534,7 @@ export function startServer(port: number): void {
       const hits = all.filter((f) => f.hit).map((f) => ({ producer: f.producer, summary: f.summary, checkedAt: f.checkedAt ?? null }));
       if (hits.length) flags[d] = hits;
     }
-    res.json({ flags, checked });
+    res.json({ flags, checked, ...(asked.length > domains.length ? { truncated: asked.length - domains.length } : {}) });
   });
   // On-demand check of ONE domain across all (or the chosen) producers — runs now, returns per-producer
   // facts + flags, and persists flags + new signals (so the job-view filters pick it up immediately).
