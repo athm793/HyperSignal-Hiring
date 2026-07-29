@@ -24,6 +24,7 @@ const files = [
   "src/normalize.test.ts",
   "src/domainBackfill.test.ts",
   "src/matcher.test.ts",
+  "src/signals/velocity.test.ts",
   "src/signals/company.test.ts",
   "src/signals/classify.test.ts",
   "src/signals/gdelt.test.ts",

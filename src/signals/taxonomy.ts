@@ -79,7 +79,7 @@ export const SIGNAL_TYPE_META: SignalTypeMeta[] = [
   { type: "velocity-location", label: "New hiring location", category: "expansion", rank: RANK_OWN, collapse: "expansion", attribution: "direct",
     explain: "A job location we hadn't seen for this company appeared recently — a possible new office or market." },
   { type: "velocity-repost", label: "Chronic repost", category: "hiring", rank: RANK_OWN, collapse: null, attribution: "direct",
-    explain: "The same role has been posted several times — they're likely struggling to fill it (a staffing/recruiting opening)." },
+    explain: "The same role, at the same location, has been advertised on at least 3 separate dates spanning 3+ weeks — they're likely struggling to fill it (a staffing/recruiting opening). Same title in several DIFFERENT cities at once is not this: that is parallel hiring, and it is counted under hiring pace instead." },
   { type: "dns-mx-changed", label: "Email provider switched", category: "tooling", rank: RANK_OWN, collapse: null, attribution: "direct",
     explain: "Their email provider (from DNS MX records) changed — an IT/email migration." },
   { type: "dns-tool-added", label: "Sending tool added", category: "tooling", rank: RANK_OWN, collapse: null, attribution: "direct",
