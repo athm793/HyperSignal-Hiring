@@ -34,16 +34,35 @@ const isShortAlpha = (s: string) => s.length <= 2 && /^[A-Za-z]+$/.test(s);
 // chips and the technology filter were all ranked by that noise.
 //
 // The cure is NOT to delete these names: Spring, Make, Flow, Box and Go are real technologies, and a
-// Java posting really does mean the Spring Framework. What separates the two cases is the REST of the
-// text. So an ambiguous name is a SOFT match, kept only when an UNAMBIGUOUS technology sits NEARBY.
+// Java posting really does mean the Spring Framework. What separates the two cases is WHAT SURROUNDS
+// THE WORD, so an ambiguous name is a SOFT match that has to be corroborated.
 //
-// Nearby, not merely present in the document — that distinction was measured, not assumed. Requiring
-// only one hard hit anywhere in the text barely helped: "Lift" fell from 4,687 to 3,284 and "Spring"
-// attached itself to a Primo Brands WAREHOUSE posting. With 29,334 dictionary entries virtually every
-// job matches something unambiguous somewhere (a carrier, an Office app), so a document-level test is
-// satisfied by almost anything. Proximity is what actually discriminates, because a real stack is
-// written as a list — "Java, Spring Boot, Hibernate" — while "lift up to 50 lbs" and whatever tool
-// appears in the benefits section are paragraphs apart.
+// The rule is PROXIMITY: an unambiguous technology has to sit within PROXIMITY_TOKENS words. A real
+// stack is written as a list ("Java, Spring Boot, Hibernate"), while "lift up to 50 lbs" and whatever
+// tool appears in the benefits section are paragraphs apart.
+//
+// Nearby, not merely present in the document — measured, not assumed. Requiring one hard hit anywhere
+// in the text barely helped: "Lift" fell only from 4,687 to 3,284 and "Spring" still attached itself
+// to a Primo Brands WAREHOUSE posting. With 29,334 dictionary entries virtually every job matches
+// something unambiguous somewhere, so a document-level test is satisfied by almost anything.
+//
+// CASE WAS TRIED AND REJECTED, and the record matters because the idea is so plausible: a product is
+// a proper noun, so why not demand the dictionary's own casing? The first measurement looked decisive
+// — counting JOBS CONTAINING the word, exact casing versus any casing, Lift fell 4,703 to 256, JOIN
+// 3,622 to 80, Make 3,716 to 336. Adding a guard for capitals that English forces anyway (start of a
+// line, a bullet, after a full stop, and inside a Title Case run like "Inventory Control Specialist")
+// tightened it further.
+//
+// Then the rule was run over the whole corpus, and the ranking it produced exposed the flaw. Counting
+// how often a word appears capitalised is NOT the same question as whether the capitalised
+// occurrences are the product. Job prose is full of capitalised proper nouns that are not
+// technologies — above all the employer's own brands, in its own marketing copy:
+//     Primo 737 hits, 730 of them Primo Brands' own postings
+//     Mountain 716 and Splash 709, both ~708 Primo Brands — Mountain Valley and Splash are its drinks
+//     Express 1,008, of which 949 are FedEx (FedEx Express)
+// Under proximity alone those are 3 and 388. Case bought roughly 2,400 extra tags on words like
+// "Basic" and gave back four brand names in the top fifteen, so it is a net loss on this corpus. The
+// neighbours discriminate; the capital letter does not.
 const PROXIMITY_TOKENS = 6;
 
 // A third tier, for names so common that proximity cannot save them. "here" survived at 1,031 hits
@@ -113,6 +132,7 @@ const TOKEN_RE = /[A-Za-z0-9+#.\-]*[A-Za-z0-9][A-Za-z0-9+#.\-]*/g; // must conta
 // leading dot means ".NET" and ".NET." both resolve, while "React." → "react" still gets stripped.
 const stripEdges = (s: string): string => s.replace(/[.\-]+$/, "");
 
+
 /** Detect technology ids mentioned in a text (title + description). Returns a de-duplicated id set. */
 export function detectTechIds(text: string): Set<number> {
   // Two buckets, not one: `hard` is matches on a distinctive name, `soft` is matches on a name that is
@@ -147,12 +167,12 @@ export function detectTechIds(text: string): Set<number> {
     for (let w = 0; w < maxWords && i + w < lower.length; w++) {
       gramRaw = w === 0 ? lower[i]! : gramRaw + " " + lower[i + w]!;
       gramCore = w === 0 ? core[i]! : gramCore + " " + core[i + w]!;
-      const id = longMap.get(gramRaw);
-      if (id) { if (AMBIGUOUS_TECH.has(gramRaw)) soft.push({ id, at: i }); else { hard.add(id); hardAt.push(i); } }
-      if (gramCore !== gramRaw) {
-        const id2 = longMap.get(gramCore);
-        if (id2) { if (AMBIGUOUS_TECH.has(gramCore)) soft.push({ id: id2, at: i }); else { hard.add(id2); hardAt.push(i); } }
-      }
+      const take = (id: number, key: string) => {
+        if (AMBIGUOUS_TECH.has(key)) soft.push({ id, at: i });
+        else { hard.add(id); hardAt.push(i); }
+      };
+      const id = longMap.get(gramRaw); if (id) take(id, gramRaw);
+      if (gramCore !== gramRaw) { const id2 = longMap.get(gramCore); if (id2) take(id2, gramCore); }
     }
   }
   // An ambiguous name survives only with an unambiguous technology within PROXIMITY_TOKENS words of
