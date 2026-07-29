@@ -22,6 +22,7 @@ process.env.GDELT_GAP_MS = "0";   // the producer's real 5.2s politeness gap, ag
 const files = [
   "src/geo.test.ts",
   "src/normalize.test.ts",
+  "src/payload.test.ts",
   "src/domainBackfill.test.ts",
   "src/matcher.test.ts",
   "src/signals/velocity.test.ts",

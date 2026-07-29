@@ -1990,7 +1990,11 @@ export function upsertMatch(m: Match): boolean {
 // `description` column (2.6KB average) that the payload never uses, on top of the `raw` blob
 // (3.7KB) that it does. Reading the whole undelivered backlog this way measured 198ms and +68MB
 // heap in one array for 14,291 matches.
-const UNDELIVERED_COLS = `m.id as match_id, m.client, m.match_reason as matchReason,
+// m.created_at is WHEN THIS BECAME A MATCH for this client, which is not the same as when the job was
+// ingested: a job already in the database is matched the moment a new watchlist starts watching its
+// domain, so seen_at can predate the match by weeks. The CSV export carries it and the webhook did not
+// — it was not even selected here — so a webhook consumer building a CRM record had no way to date it.
+const UNDELIVERED_COLS = `m.id as match_id, m.client, m.match_reason as matchReason, m.created_at as matched_at,
   j.id, j.title, j.company, j.domain, j.location, j.state, j.remote, j.status, j.url,
   j.source, j.posted_at, j.seen_at, j.raw`;
 const undelivered = db.prepare(`

@@ -31,6 +31,7 @@ import { closeBrowsers } from "./sources/browser.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
+import { asIso, publicSource } from "./payload.ts";
 import { safeFetch, ownerFetch } from "./safeFetch.ts";
 import { resolveCompanyBatch, resolveMissingDomains, autoResolveAfterFetch } from "./domainResolver.ts";
 import { randomUUID } from "node:crypto";
@@ -357,7 +358,7 @@ export function startServer(port: number): void {
     const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => [
       r.company, r.domain, r.title, r.location, r.state, r.remote ? "yes" : "no",
-      r.compMax ?? "", r.status, r.postedAt, r.matchedAt, r.clients ?? r.client, r.source, r.url,
+      r.compMax ?? "", r.status, asIso(r.postedAt), asIso(r.matchedAt), r.clients ?? r.client, publicSource(r.source), r.url,
     ].map(cell).join(","));
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="postings-${new Date().toISOString().slice(0, 10)}.csv"`);
@@ -588,7 +589,7 @@ export function startServer(port: number): void {
     const cols = ["company", "domain", "open_roles", "roles", "score", "monitors", "max_salary", "last_seen"];
     const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => cell(r.company) + "," + cell((String(r.domains ?? "").split(",")[0]) || "") + "," +
-      cell(r.openRoles) + "," + cell(r.roles) + "," + cell(r.score) + "," + cell(r.monitors) + "," + cell(r.maxSalary) + "," + cell(r.lastSeen));
+      cell(r.openRoles) + "," + cell(r.roles) + "," + cell(r.score) + "," + cell(r.monitors) + "," + cell(r.maxSalary) + "," + cell(asIso(r.lastSeen)));
     const csv = [cols.join(","), ...lines].join("\n");
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="companies-${new Date().toISOString().slice(0, 10)}.csv"`);
@@ -1037,8 +1038,8 @@ export function startServer(port: number): void {
       const description = (r.description as string) ?? "";
       const rec: Record<string, unknown> = {
         company: r.company, title: r.title, location: r.location, state: r.state, remote: r.remote ? "yes" : "no",
-        status: r.status, source: r.source, domain: r.domain, matches: r.matchCount, clients: r.clients,
-        technologies: r.technologies, posted_at: r.postedAt, first_seen_at: r.seenAt, url: r.url, description,
+        status: r.status, source: publicSource(r.source), domain: r.domain, matches: r.matchCount, clients: r.clients,
+        technologies: r.technologies, posted_at: asIso(r.postedAt), first_seen_at: asIso(r.seenAt), url: r.url, description,
       };
       return cols.map((c) => cell(rec[c])).join(",");
     });
