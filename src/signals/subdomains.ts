@@ -9,6 +9,10 @@ import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 const TTL_HOURS = 24;
 const MAX_STORED = 400;      // infra-heavy domains can have thousands — keep the useful head
 const MAX_NEW_SIGNALS = 8;   // don't flood on a cert-batch day
+// Threshold for the current-state flag. Almost every live domain has a certificate, so "has any
+// subdomain" is true nearly everywhere and would be worthless as a filter; a handful of distinct
+// hostnames is what actually separates a real web estate from a parked or single-page site.
+const NOTABLE_SUBDOMAINS = 5;
 const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)";
 
 // Module-level serial gate: crt.sh tolerates one polite query at a time from one IP.
@@ -100,6 +104,16 @@ export const subdomainsProducer: SignalProducer = {
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "subdomains", state); // readonly probe: don't consume the diff baseline
-    return { facts, signals };
+    // No `flag` from any exit, so dbSetDomainFlag was never called for "subdomains" — 273 domains
+    // held a baseline and none held a flag, while the UI's PRODUCER_LABELS promised a "Web presence"
+    // chip that could never render. (Three producers shared this: dns, subdomains and news.)
+    //
+    // `hit` is keyed to a MEANINGFUL estate rather than "has any subdomain", because a certificate
+    // exists for essentially every live domain and a flag that is true everywhere filters nothing.
+    return { facts, signals,
+      flag: { hit: subs.length >= NOTABLE_SUBDOMAINS,
+        summary: subs.length
+          ? `${subs.length} subdomain${subs.length === 1 ? "" : "s"}${facts["Sample"] ? ` — ${facts["Sample"]}` : ""}`
+          : "no subdomains in certificate transparency logs" } };
   },
 };

@@ -198,6 +198,19 @@ export const newsProducer: SignalProducer = {
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "news", state); // readonly probe: don't consume the diff baseline
-    return { facts, signals };
+    // No `flag` from any exit, so dbSetDomainFlag was never called for "news" — 953 domains held a
+    // news baseline and none held a news flag, while the UI's PRODUCER_LABELS promised a "News" chip
+    // that could never render. (dns and subdomains had the identical defect; all three are fixed
+    // together, and techStack.ts carried it before them.)
+    //
+    // `hit` counts only the CLASSIFIED headlines, never `recent.length`. Google News returns
+    // something for almost any company name, so "has coverage" is true nearly everywhere; a story
+    // that classified as funding / launch / expansion / leadership / partnership / layoffs is the
+    // part a seller can act on, and it is what news-other exists to exclude.
+    return { facts, signals,
+      flag: { hit: interesting.length > 0,
+        summary: interesting.length
+          ? `${interesting.length} story${interesting.length === 1 ? "" : "s"} in ${WINDOW_DAYS}d — ${interesting[0]!.title.slice(0, 80)}`
+          : `no notable stories in ${WINDOW_DAYS}d` } };
   },
 };

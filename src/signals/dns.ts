@@ -179,6 +179,21 @@ export const dnsProducer: SignalProducer = {
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "dns", state); // readonly probe: don't consume the diff baseline
-    return { facts, signals };
+    // No `flag` was returned from ANY exit, so dbSetDomainFlag was never called for "dns"
+    // (signals/index.ts writes only `if (out.flag)`). Measured on the live data: 1,018 domains had a
+    // dns baseline and ZERO had a dns flag. The UI's PRODUCER_LABELS promises an "Email tools" chip
+    // in the Companies "Why now" column and in the current-signals fallback feed — a label for a chip
+    // that could not physically render. Same defect techStack.ts carried, found the same way (state
+    // rows with no matching flag rows), and it was present in three producers at once.
+    //
+    // The flag is the TOOLS, not merely "has DNS": every domain has MX records, so `hit` on that
+    // would be true everywhere and useless as a filter. A third-party sending tool in SPF is the
+    // discriminating fact and the one a seller acts on.
+    const tools = Object.keys(state).filter((k) => k.startsWith("spf:")).map((k) => k.slice(4));
+    return { facts, signals,
+      flag: { hit: tools.length > 0,
+        summary: tools.length
+          ? `${tools.slice(0, 3).join(", ")}${tools.length > 3 ? ` +${tools.length - 3} more` : ""}`
+          : (facts["Email provider"] ? `${facts["Email provider"]}, no third-party sending tools` : "no sending tools detected") } };
   },
 };
