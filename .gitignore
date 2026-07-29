@@ -9,7 +9,16 @@ data/
 clients/*
 !clients/_example.yaml
 
+# A throwaway COPY of clients/ used by scripts/start-audit.mjs, so a UI sweep can exercise the client
+# editor's save / rename / DELETE paths without those writes landing on the real watchlists above.
+# src/config.ts guards CLIENTS_DIR with nothing — an audit instance MUST point somewhere else.
+clients-audit/
+
 *.log
 data/theirstack-technologies.csv
 .buggie/
 run.log
+
+# The UI-audit measurement probe, served from web/ so it can be re-injected after every reload with a
+# one-line fetch+eval. A local instrument, never part of the app. Removed at teardown.
+web/_audit-probe.js

@@ -1,7 +1,7 @@
 // Signal-producer registry + the continuous-monitoring runner (Mode B).
 // Mode A (one-off checks on an uploaded list) lives in src/signalCheck.ts and uses the same registry.
 import { normalizeOrgDomain } from "../normalize.ts";
-import { dbInsertSignal, dbSetDomainFlag } from "../db.ts";
+import { dbInsertSignal, dbSetDomainFlag, dbEnqueueSlow } from "../db.ts";
 import { velocityProducer } from "./velocity.ts";
 import { dnsProducer } from "./dns.ts";
 import { atsSwitchProducer } from "./atsSwitch.ts";
@@ -42,11 +42,18 @@ export const producerByKey = (key: string): SignalProducer | undefined => SIGNAL
  *  client. Serial per domain with an event-loop yield between domains (producers are DB/CPU work;
  *  the fetch-heavy ones bound their own network concurrency internally). Returns new-signal count. */
 export async function runClientSignals(client: ClientConfig): Promise<number> {
-  const keys = (client.signals ?? []).filter((k) => producerByKey(k));
+  const enabled = (client.signals ?? []).filter((k) => producerByKey(k));
   const domains = (client.search?.orgDomains ?? []).map((d) => normalizeOrgDomain(String(d ?? ""))).filter(Boolean);
-  if (!keys.length || !domains.length) return 0;
+  if (!enabled.length || !domains.length) return 0;
+  // Rate-limited producers (those declaring paceMs) are QUEUED, not awaited. This loop is serial per
+  // domain, so awaiting a producer that must sleep 5.2s between calls does not slow that producer down
+  // — it slows the entire scan down to that producer's pace, for every other producer too. See
+  // src/signals/slowQueue.ts. The queue is drained by a background worker at the declared pace.
+  const keys = enabled.filter((k) => !producerByKey(k)!.paceMs);
+  const paced = enabled.filter((k) => producerByKey(k)!.paceMs);
   let fresh = 0;
-  const needsCompany = keys.some((k) => producerByKey(k)!.needsCompany);
+  const needsCompany = enabled.some((k) => producerByKey(k)!.needsCompany);
+  if (!keys.length && !paced.length) return 0;
   for (const domain of domains) {
     // Resolve the company name once per domain, only when a name-keyed producer is enabled.
     let company: string | null = null;
@@ -82,6 +89,9 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
         })) fresh++;
       }
     };
+    // Queue the paced ones and move on. The name resolved above rides along so the worker doesn't
+    // have to re-fetch the homepage hours later just to learn what the company is called.
+    for (const key of paced) dbEnqueueSlow(key, domain, client.name, company);
     await Promise.all(keys.map(async (key) => {
       try { apply(key, await producerByKey(key)!.check(domain, { company })); }
       catch (e) {
@@ -91,6 +101,7 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
     await new Promise((r) => setImmediate(r)); // don't starve the dashboard between domains
   }
   if (fresh) console.log(`[signals] ${client.name}: ${fresh} new signal(s) across ${domains.length} domain(s)`);
+  if (paced.length) console.log(`[signals] ${client.name}: queued ${domains.length} domain(s) for ${paced.join(", ")} — the background worker drips through them at each producer's allowed rate`);
   return fresh;
 }
 

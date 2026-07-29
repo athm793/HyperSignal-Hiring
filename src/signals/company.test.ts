@@ -3,7 +3,7 @@
 // Run: npx tsx --test src/signals/company.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { companyNameMatches, companyEntityMatches } from "./company.ts";
+import { companyNameMatches, companyEntityMatches, isUsableCompanyName } from "./company.ts";
 
 test("rejects short / stem names that are too generic to match safely", () => {
   assert.equal(companyNameMatches("Box", "Dropbox launches new API"), false); // < 4 chars
@@ -106,4 +106,55 @@ test("entity matching keeps the same length floor and folds accents", () => {
 test("CJK entity names need no space to be a prefix", () => {
   assert.equal(companyEntityMatches("楽天", "楽天株式会社"), true);   // 株式会社 is stripped as a suffix
   assert.equal(companyEntityMatches("楽天", "日本楽天"), false);      // brand is not the prefix
+});
+
+// ---- Page-furniture names ------------------------------------------------------------------------
+// These come from a real failure in the audit snapshot, not a hypothetical. ELEVEN unrelated freight
+// companies resolved to the company name "Home" — their homepages are titled "Home" or "Home | X" —
+// and WARN then matched that against "Home Express Delivery Service, LLC" and "Home Depot U.S.A, Inc."
+// on the word-bounded prefix rule, filing 25 false layoff signals per notice across 13 companies that
+// were not laying anyone off. Three more resolved to "Cloudflare" off an "Attention Required! |
+// Cloudflare" interstitial, because the title splitter takes the shorter side.
+//
+// "Home" is 4 characters, so it cleared the existing length floor. The floor is a proxy for
+// distinctiveness and a common word has none — hence a stoplist, not a longer floor.
+test("a page-furniture title is not a usable company name", () => {
+  for (const junk of ["Home", "home", "HOME", "Home ", "Welcome", "Index", "Untitled", "coming soon",
+                      "Just a moment...", "Attention Required", "Access Denied",
+                      "404 Not Found", "Checking your browser"]) {
+    assert.equal(isUsableCompanyName(junk), false, `"${junk}" must never become a company identity`);
+  }
+});
+
+test("a real company name is still usable, including short and punctuated ones", () => {
+  for (const real of ["Stripe", "Home Depot U.S.A, Inc.", "AFL Inc", "Rakuten", "3M", "Ramp",
+                      "Homebase", "Homeward", "楽天"]) {
+    assert.equal(isUsableCompanyName(real), true, `"${real}" is a real name and must be kept`);
+  }
+});
+
+test("the WARN mis-attribution cannot happen again", () => {
+  // The exact pair that produced 25 wrong signals.
+  assert.equal(companyEntityMatches("Home", "Home Express Delivery Service, LLC"), false);
+  assert.equal(companyEntityMatches("Home", "Home Depot U.S.A, Inc."), false);
+  assert.equal(companyEntityMatches("Home |", "Home Depot U.S.A, Inc."), false);
+  // And the same name must not make a headline "about" these companies.
+  assert.equal(companyNameMatches("Home", "Home Depot announces 797 layoffs"), false);
+  assert.equal(companyNameMatches("Cloudflare", "Cloudflare raises $100M"), true,  // the real Cloudflare still matches
+    "the stoplist must not blind us to the company that actually IS named Cloudflare — it only stops "
+    + "that name being INVENTED for someone else by the resolver");
+  // A genuine prefix match that should still work.
+  assert.equal(companyEntityMatches("Home Depot", "Home Depot U.S.A, Inc."), true);
+});
+
+test("a page-furniture title cannot verify a guessed domain either", () => {
+  // domainResolver.ts:136 accepts a candidate domain when the site's own <title> matches the company
+  // name — in EITHER direction, so that title "Everhope" verifies "Everhope Oncology". The reverse
+  // direction is what made this dangerous: a candidate homepage titled "Home" would have verified
+  // itself as the company "Home Health Services", attaching a WRONG domain — and the domain is the
+  // key every signal producer works from, so one bad guess mis-targets that company entirely.
+  // Guarding companyNameMatches at the choke point closed this path as well as the WARN one.
+  assert.equal(companyNameMatches("Home", "Home Health Services"), false);
+  assert.equal(companyNameMatches("Welcome", "Welcome Break Holdings"), false);
+  assert.equal(companyNameMatches("Everhope", "Everhope Oncology"), true, "real prefix verification must still work");
 });

@@ -105,17 +105,56 @@ export const velocityProducer: SignalProducer = {
       }
     }
 
-    // Chronic repost — same normalized title 3+ times. An observable fact; valid regardless of history.
-    const byTitle = new Map<string, number>();
-    for (const r of rows) { const t = slug(r.title); byTitle.set(t, (byTitle.get(t) ?? 0) + 1); }
-    for (const [t, n] of byTitle) {
-      if (n >= 3) {
-        const title = rows.find((r) => slug(r.title) === t)!.title;
-        signals.push({
-          dedupKey: `velocity-repost:${domain}:${t}`, type: "velocity-repost",
-          title: `Reposted ${n}×: "${title}" — likely struggling to fill`, detail: { title, count: n },
-        });
-      }
+    // Chronic repost — the SAME role at the SAME place, advertised again and again OVER TIME.
+    //
+    // This used to count rows sharing a title, anywhere, on any date. That is not reposting, it is
+    // parallel hiring, and for a logistics company it is most of the job board. Measured on the live
+    // data, every top "repost" was the opposite of the claim:
+    //   "Reposted 7×: CDL-A Driver — likely struggling to fill"
+    //   = 7 seats, 4 different cities, ALL still open, ALL posted on ONE day.
+    // A company opening seven driver seats across four cities in a day is expanding, not failing to
+    // hire. 876 of 1,255 signals in the feed — 70% — were this. It made the single loudest signal in
+    // the product an inverted one, and it aimed it hardest at exactly the multi-site employers a
+    // logistics watchlist is made of.
+    //
+    // A genuine repost needs three things, and the old rule had none of them:
+    //   • same LOCATION   — otherwise parallel seats in different cities read as one role
+    //   • distinct DATES  — otherwise one batch of postings reads as many attempts
+    //   • a real SPAN     — otherwise a burst inside one week reads as chronic
+    // Requiring a CLOSED earlier posting would be stronger still, and was measured: it yields zero,
+    // because jobs are only marked closed after 14 days of not being seen. On a young install that
+    // would silence the signal completely, so span is the honest proxy.
+    //
+    // Effect on the same snapshot: 664 role-groups qualified under the old rule, 55 under this one.
+    // The survivors are unambiguous — a UPS "Customer Associate" in India posted on 9 distinct dates
+    // across 56 days, an "Analyst" in Irvine on 9 dates across 156 days.
+    const REPOST_MIN_POSTINGS = 3;   // distinct posting DATES, not rows
+    const REPOST_MIN_SPAN_DAYS = 21; // a burst inside three weeks is a batch, not a chronic problem
+    const byRole = new Map<string, { title: string; loc: string; days: Set<string>; first: number; last: number }>();
+    for (const r of rows) {
+      const t = slug(r.title);
+      if (!t) continue;
+      const at = ts(r.at);
+      if (!isFinite(at)) continue;
+      // locKey normalises "Nuevo Laredo, Tamaulipas, Mexico" and "Nuevo Laredo, TAMAULIPAS, Mexico"
+      // onto one key — without it those split into two groups and neither reaches the threshold.
+      const key = `${t}@${locKey(r.location ?? "") ?? ""}`;
+      let g = byRole.get(key);
+      if (!g) { g = { title: r.title, loc: r.location ?? "", days: new Set(), first: at, last: at }; byRole.set(key, g); }
+      g.days.add(new Date(at).toISOString().slice(0, 10));
+      if (at < g.first) g.first = at;
+      if (at > g.last) g.last = at;
+    }
+    for (const [key, g] of byRole) {
+      const spanDays = Math.round((g.last - g.first) / DAY);
+      if (g.days.size < REPOST_MIN_POSTINGS || spanDays < REPOST_MIN_SPAN_DAYS) continue;
+      signals.push({
+        // Key includes the location now, so the same title at two sites is two findings rather than
+        // one — and an old-format key can never suppress a correct new one.
+        dedupKey: `velocity-repost:${domain}:${key}`, type: "velocity-repost",
+        title: `Reposted ${g.days.size}× over ${spanDays} days: "${g.title}"${g.loc ? ` (${g.loc})` : ""} — likely struggling to fill`,
+        detail: { title: g.title, location: g.loc || null, postings: g.days.size, spanDays },
+      });
     }
 
     const trackingLabel = trackingDays >= 1 ? `${Math.round(trackingDays)}d` : "just added";

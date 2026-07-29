@@ -8,6 +8,50 @@ import { safeFetch } from "../safeFetch.ts";
 const cache = new Map<string, string>();
 
 const TITLE_JUNK = /\s*[|–—:·-]\s*(home|homepage|official site|welcome).*$/i;
+
+// Page furniture and bot-wall titles that are NOT a company name. This list is load-bearing, not
+// tidiness: whatever comes out of here is the company's IDENTITY for every name-keyed producer
+// (WARN, EDGAR, news, GDELT, Companies House, app stores), so a wrong name doesn't degrade a result,
+// it attributes another company's events to this one.
+//
+// Measured on the audit snapshot before this guard existed: ELEVEN unrelated freight companies all
+// resolved to the name "Home" — their homepages are titled "Home" or "Home | <something>" — and WARN
+// then matched that against "Home Express Delivery Service, LLC" and "Home Depot U.S.A, Inc." by
+// word-bounded prefix. Result: 25 false "layoff" signals per notice, spread across 13 companies that
+// were not laying anyone off. Three more domains resolved to "Cloudflare", off an interstitial titled
+// "Attention Required! | Cloudflare" — the split takes the shorter side, and the shorter side is the
+// name of the CDN. In a tool used to decide who to email, that is worse than having no signal.
+// Page furniture and status strings. Nothing is CALLED these, so they are rejected everywhere.
+const GENERIC_TITLE = new Set([
+  "home", "homepage", "welcome", "index", "main", "start", "start page", "untitled", "untitled document",
+  "default", "official site", "official website", "website", "new page", "landing page", "coming soon",
+  "under construction", "site maintenance", "maintenance", "test page",
+  "just a moment", "attention required", "please wait", "redirecting", "access denied", "forbidden",
+  "403 forbidden", "404", "404 not found", "not found", "error", "security check",
+  "checking your browser", "are you a robot", "captcha", "bot verification", "service unavailable",
+  "site temporarily unavailable", "page not found", "blocked",
+]);
+
+// Names of CDNs and bot-wall vendors. These are REAL COMPANIES, so they must not be rejected
+// everywhere — only when the name was derived from a page <title>, where "Cloudflare" overwhelmingly
+// means we hit that vendor's challenge page rather than a company called Cloudflare.
+//
+// This distinction exists because the test caught the first version of the fix making the actual
+// Cloudflare unmatchable against its own funding news. Note the title path loses nothing by
+// rejecting it: cloudflare.com falls through to the domain stem, which is "Cloudflare" anyway.
+const INTERSTITIAL_VENDOR = new Set(["cloudflare", "akamai", "imperva", "incapsula", "sucuri", "fastly", "datadome", "perimeterx"]);
+
+/** Is this string usable as a company's identity for name-keyed matching? */
+export function isUsableCompanyName(name: string | null | undefined): boolean {
+  // Strip surrounding punctuation before the lookup, or a dangling separator defeats the whole list:
+  // "Home |" is exactly what a half-cleaned title looks like, and it was in the real data.
+  const s = (name ?? "").toLowerCase()
+    .replace(/^[^\p{L}\p{N}]+/u, "").replace(/[^\p{L}\p{N}]+$/u, "")
+    .replace(/\s+/g, " ").trim();
+  if (s.length < 2) return false;
+  return !GENERIC_TITLE.has(s);
+}
+
 function cleanTitle(t: string, domain: string): string {
   let s = t.replace(/\s+/g, " ").trim();
   // Titles are usually "Brand | Tagline" or "Tagline | Brand" — the brand can sit on EITHER side
@@ -21,6 +65,13 @@ function cleanTitle(t: string, domain: string): string {
       ?? parts.slice().sort((a, b) => a.length - b.length)[0]!;
   }
   s = s.replace(TITLE_JUNK, "").trim();
+  // Strip a dangling separator. When the split above yields at most one usable part, `s` is still the
+  // RAW title — so "Home |" came through with its bar attached and was stored as the company name.
+  s = s.replace(/^[\s|–—·:-]+/, "").replace(/[\s|–—·:-]+$/, "").trim();
+  // Title-only rejection: page furniture anywhere, plus the CDN/bot-wall vendors, which are real
+  // companies but are almost never the company whose homepage we asked for. Either way we fall
+  // through to the domain stem, which is a far better guess than the wrong company's name.
+  if (!isUsableCompanyName(s) || INTERSTITIAL_VENDOR.has(s.toLowerCase().trim())) return "";
   return s.length >= 2 && s.length <= 80 ? s : "";
 }
 
@@ -55,6 +106,9 @@ const HANGUL = /[\p{Script=Hangul}]/u;
 export function companyNameMatches(company: string, text: string): boolean {
   const raw = company.trim();
   if (!raw) return false;
+  // Same reason as companyEntityMatches: a page-furniture name has no distinctiveness, and this
+  // matcher decides whether a news headline is ABOUT this company. "Home" would match half the press.
+  if (!isUsableCompanyName(raw)) return false;
   const cjk = HAN_KANA.test(raw), hangul = HANGUL.test(raw);
   const floor = cjk ? 2 : hangul ? 3 : 4;
   if ([...raw].length < floor) return false;
@@ -97,6 +151,12 @@ export function companyEntityMatches(a: string, b: string): boolean {
     .replace(/\s+/g, " ").trim();
   const x = norm(a), y = norm(b);
   if (!x || !y) return false;
+  // Defence in depth at the choke point. The resolver now refuses to hand back page furniture, but a
+  // name also arrives from scraped job listings and from user-uploaded check lists, and the cost of a
+  // wrong entity match here is another company's layoff notice or SEC filing filed under this one.
+  // "Home" cleared the length floor below (4 characters) and matched "Home Depot U.S.A" on the
+  // word-bounded prefix rule — the floor is about distinctiveness, and a common word has none.
+  if (!isUsableCompanyName(a) || !isUsableCompanyName(b)) return false;
   // Same length floor as the free-text matcher, for the same reason: 3 letters is not distinctive.
   const cjk = HAN_KANA.test(x) || HAN_KANA.test(y), hangul = HANGUL.test(x) || HANGUL.test(y);
   const floor = cjk ? 2 : hangul ? 3 : 4;
@@ -118,7 +178,10 @@ export async function resolveCompanyName(domain: string): Promise<string> {
     const r = db.prepare(
       "SELECT company, COUNT(*) c FROM raw_jobs WHERE domain = ? AND company IS NOT NULL AND company != '' GROUP BY company ORDER BY c DESC LIMIT 1",
     ).get(domain) as { company: string } | undefined;
-    if (r?.company) name = r.company;
+    // Guarded too: a scraped listing can carry "Home" or a bot-wall string in its company field just
+    // as a <title> can, and this path is trusted FIRST — so an unguarded hit here wins over
+    // everything and is never reconsidered.
+    if (r?.company && isUsableCompanyName(r.company)) name = r.company;
   } catch { /* fall through */ }
   // 2) homepage <title> (one polite fetch, 6s)
   if (!name) {

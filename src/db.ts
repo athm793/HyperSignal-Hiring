@@ -4,12 +4,44 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
-import { extractDomain, deriveCountry } from "./normalize.ts";
+import { extractDomain, isPlatformDomain, deriveCountry, fixMojibake } from "./normalize.ts";
 import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
 
-const DB_PATH = process.env.SIGNAL_DB ?? "data/signals.db";
+const DEFAULT_DB = "data/signals.db";
+
+// FAIL-CLOSED IN TESTS. This module opens the database and migrates it at IMPORT time, so merely
+// importing anything that transitively reaches db.ts is enough to touch whatever DB_PATH points at.
+// Combined with a default of the real database, that makes `npx tsx --test src/anything.test.ts` a
+// live write against production — the runner is not doing anything unusual, the default is.
+//
+// This is not hypothetical and it is not once. It has fired three times in this repo:
+//   • `npm test` silently added two indexes to the 1.1GB production database;
+//   • a one-off `npx tsx some.ts` opened and migrated it;
+//   • worst, running src/domainBackfill.test.ts directly — including a MUTATION run with the safety
+//     guard deliberately removed to prove the test catches the bug — executed the destructive
+//     re-derive against production and blanked 7,492 employer domains (12,249 -> 4,757; ups.com,
+//     fedex.com, expeditors.com all to zero). Restored from the Round-0 snapshot, verified row by
+//     row, but only because a snapshot happened to exist.
+//
+// scripts/test.mjs sets SIGNAL_DB before any import and remains the supported way to run the suite.
+// It is not sufficient on its own: it only protects the paths that go through it, and the failure
+// mode of forgetting is silent and destructive. So the default itself now refuses in a test context.
+const inTestRun = process.env.NODE_ENV === "test"
+  || !!process.env.NODE_TEST_CONTEXT
+  || process.argv.some((a) => a === "--test" || /\.test\.[cm]?[jt]s$/.test(a));
+if (inTestRun && !process.env.SIGNAL_DB) {
+  throw new Error(
+    "REFUSING to open the production database from a test run.\n"
+    + `  src/db.ts defaults SIGNAL_DB to "${DEFAULT_DB}" and migrates at import time, so this would\n`
+    + "  have written to real data. Run the suite with:  npm test\n"
+    + "  (scripts/test.mjs points SIGNAL_DB at a throwaway file first). To run one file directly:\n"
+    + "  SIGNAL_DB=$(mktemp -d)/t.db npx tsx --test src/your.test.ts",
+  );
+}
+
+const DB_PATH = process.env.SIGNAL_DB ?? DEFAULT_DB;
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);
@@ -258,6 +290,29 @@ db.exec(`
     PRIMARY KEY (domain, producer)
   );
   CREATE INDEX IF NOT EXISTS idx_domain_flags_producer_hit ON domain_flags(producer, hit);
+  -- Work queue for RATE-LIMITED producers, so the scheduled scan never waits on one.
+  -- GDELT allows roughly one lookup every 5 seconds. runClientSignals walks domains serially, so
+  -- putting GDELT in the inline fan-out made EVERY producer for EVERY domain queue behind that gap:
+  -- a 1,300-domain watchlist needed ~1.9 hours on GDELT alone before the scan could finish. In
+  -- practice the run ended long before that, which is why GDELT had reached only 24 domains while
+  -- its siblings had reached 1,283. The scan now ENQUEUES these producers and returns; a background
+  -- worker drips through the queue at the producer's own pace, whether or not a scan is running.
+  --
+  -- PRIMARY KEY (producer, domain): re-enqueuing a domain already waiting UPDATES it rather than
+  -- adding a duplicate, so the queue is bounded by the watchlist size no matter how often scans run.
+  -- Rows are DELETED on success, so "queued" always means "still owed", and the next scan re-adds it.
+  CREATE TABLE IF NOT EXISTS slow_queue (
+    producer    TEXT NOT NULL,
+    domain      TEXT NOT NULL,
+    client      TEXT,                    -- attribution for emitted signals (NULL = no watchlist)
+    company     TEXT,                    -- name resolved by the scan; saves the worker a homepage fetch
+    enqueued_at TEXT NOT NULL DEFAULT (datetime('now')),
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    last_error  TEXT,
+    next_at     TEXT NOT NULL DEFAULT (datetime('now')),   -- backoff: not before this time
+    PRIMARY KEY (producer, domain)
+  );
+  CREATE INDEX IF NOT EXISTS idx_slow_queue_ready ON slow_queue(producer, next_at);
   -- Company → domain overrides. Fills the Companies view's Domain when the job records carry none
   -- (a company that only posts through a third-party ATS has no own-domain on its rows). source =
   -- 'manual' (user typed it) or 'auto' (guessed + verified by the resolver) so the UI can badge guesses.
@@ -433,6 +488,7 @@ const CHUNK = 2000;
 const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
 
 export async function dbMigrate(): Promise<void> {
+  repairStoredMojibake();   // deferred: it calls dbGetMeta, whose statement is prepared below this block
   // 1. description: composed from the raw blob. Chunked — reading every raw at once cost +394MB heap.
   if (getMeta("backfill:description")) {
     const ids = db.prepare("SELECT id FROM raw_jobs").all() as Array<{ id: string }>;
@@ -722,6 +778,40 @@ export function dbSaveSettings(s: AppSettings): void {
 // Generic meta key/value (reuses the settings table) — e.g. the match-backfill config fingerprint that
 // lets boot skip the full match reconcile when no search/watchlist config has changed.
 const getSettingStmt = db.prepare("SELECT value FROM settings WHERE key = ?");
+/**
+ * One-time repair of rows stored before fixMojibake() existed at ingest.
+ *
+ * Some feeds serve UTF-8 that has already been decoded as Latin-1 on their side — RemoteOK does, and
+ * 19% of everything we had ingested from it showed "Universia PerÃº" where the employer is
+ * "Universia Perú". New rows are repaired in normalize.makeJob(); this fixes the history.
+ *
+ * The SQL pre-filter is only a cheap narrowing (GLOB on the lead-byte range); fixMojibake makes the
+ * real decision per row and returns the input unchanged unless the Latin-1 round-trip is provably
+ * lossless, so a false positive here costs a no-op UPDATE, never a corrupted name. Gated on a meta
+ * key so it runs once rather than re-scanning the widest table on every boot.
+ */
+function repairStoredMojibake(): void {
+  const KEY = "mojibakeRepair.v1";
+  if (dbGetMeta(KEY)) return;
+  const rows = db.prepare(
+    `SELECT id, company, title, location FROM raw_jobs
+      WHERE company GLOB '*[Â-ô]*' OR title GLOB '*[Â-ô]*' OR location GLOB '*[Â-ô]*'`,
+  ).all() as Array<{ id: string; company: string | null; title: string | null; location: string | null }>;
+  const upd = db.prepare("UPDATE raw_jobs SET company = ?, title = ?, location = ? WHERE id = ?");
+  let fixed = 0;
+  db.exec("BEGIN");
+  try {
+    for (const r of rows) {
+      const company = fixMojibake(r.company), title = fixMojibake(r.title), location = fixMojibake(r.location);
+      if (company === r.company && title === r.title && location === r.location) continue;
+      upd.run(company, title, location, r.id); fixed++;
+    }
+    dbSetMeta(KEY, String(Date.now()));
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  if (fixed) console.log(`[jobs] repaired mis-encoded text on ${fixed} row(s)`);
+}
+
 export function dbGetMeta(key: string): string | null { const r = getSettingStmt.get(key) as { value: string } | undefined; return r ? r.value : null; }
 export function dbSetMeta(key: string, value: string): void { setSetting.run(key, value); }
 
@@ -997,7 +1087,10 @@ export function dbPurgeOrphans(): number {
 // Bump when extractDomain's rules change, to re-derive every row once. Without this the function
 // has no way to roll out a smarter extractor, which is what the old catch-all predicate was really
 // for — at the cost of never converging.
-const DOMAIN_RULES_VERSION = "1";
+// "2": the re-derive below stopped being destructive (see dbBackfillDomains), and extractDomain
+// learned multi-label public suffixes plus a dozen missing ATS hosts. Bumping this is now SAFE —
+// under version "1" it was not, and the comment above cheerfully invited the next person to do it.
+const DOMAIN_RULES_VERSION = "2";
 /** Fill in raw_jobs.domain from the posting URL. Converges: after the one-shot re-derive it only
  *  visits rows that have never been computed, so a config reload does no work at all.
  *
@@ -1008,8 +1101,8 @@ const DOMAIN_RULES_VERSION = "1";
 export function dbBackfillDomains(): number {
   const reDerive = getMeta("backfill:domain-rules") !== DOMAIN_RULES_VERSION;
   const rows = db.prepare(
-    reDerive ? "SELECT id, url FROM raw_jobs" : "SELECT id, url FROM raw_jobs WHERE domain IS NULL",
-  ).all() as { id: string; url: string }[];
+    reDerive ? "SELECT id, url, domain FROM raw_jobs" : "SELECT id, url, domain FROM raw_jobs WHERE domain IS NULL",
+  ).all() as { id: string; url: string; domain: string | null }[];
   if (!rows.length) { if (reDerive) setMeta("backfill:domain-rules", DOMAIN_RULES_VERSION); return 0; }
   // The extra predicate makes `changes` mean "actually differed", so the return value is a real
   // count of corrections rather than a count of rows visited.
@@ -1017,7 +1110,33 @@ export function dbBackfillDomains(): number {
   let changed = 0;
   db.exec("BEGIN");
   try {
-    for (const r of rows) { const d = extractDomain(r.url) ?? ""; changed += Number(upd.run(d, r.id, d).changes); }
+    // THE RE-DERIVE MUST NEVER BLANK A DOMAIN IT SIMPLY CANNOT RE-DERIVE.
+    //
+    // This used to be `extractDomain(r.url) ?? ""` for every row, which assumes the domain always
+    // came from the posting URL. It does not: sources/hiringcafe.ts:303 prefers the company's own
+    // HOMEPAGE and only falls back to the URL, so ups.com, fedex.com and expeditors.com are stored
+    // correctly while their apply links point at an ATS that extractDomain deliberately returns null
+    // for. Under the old line, bumping DOMAIN_RULES_VERSION cleared the employer domain on 6,105 of
+    // 24,957 rows — and the comment on that constant invites exactly that bump whenever the rules
+    // change. A documented procedure that destroys data is worse than an undocumented one.
+    //
+    // The rule is REPLACE ONLY WHAT IS PROVABLY WRONG. A stored domain is overwritten only when it is
+    // NULL (never computed) or fails isPlatformDomain (a shared ATS host, or a bare public suffix left
+    // by the old last-two-labels parser). Otherwise it is left exactly as it is.
+    //
+    // "a fresh derivation always wins" was tried first and was WRONG in the same direction as the old
+    // code, just less often. Measured on the 24,957-row snapshot: 1,111 FedEx postings are stored as
+    // fedex.com (correct, from the homepage) while their apply URLs live on fedex.paradox.ai — a
+    // recruiting-AI vendor. Letting the URL win relabelled all 1,111 as "paradox.ai", i.e. it took
+    // correct data and made it wrong. The URL is the WEAKER source here; it only gets to speak when
+    // the stored value has disqualified itself.
+    for (const r of rows) {
+      if (r.domain !== null && !isPlatformDomain(r.domain)) continue;   // trusted as-is
+      // "" means "computed, and there is none" — distinct from NULL ("never computed"), which is what
+      // the converging predicate above keys on.
+      const d = extractDomain(r.url) ?? "";
+      changed += Number(upd.run(d, r.id, d).changes);
+    }
     if (reDerive) setMeta("backfill:domain-rules", DOMAIN_RULES_VERSION);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
@@ -1137,7 +1256,15 @@ export function dbFinishRun(id: number, r: { fetched: number; fresh: number; mat
   finRun.run(r.fetched, r.fresh, r.matched, r.error ?? null, id);
 }
 export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "asc" | "desc" = "desc"): { total: number; items: Array<Record<string, unknown>> } {
-  const SORTS: Record<string, string> = sortMap({ started_at: "started_at", client: "LOWER(client)", fetched: "fetched", fresh: "fresh", matched: "matched" });
+  const SORTS: Record<string, string> = sortMap({
+    started_at: "started_at", client: "LOWER(client)", fetched: "fetched", fresh: "fresh", matched: "matched",
+    // The three columns the Fetch history showed but would not sort by. `took` is the computed run
+    // duration — "which fetches are slow?" is the whole reason to look at this table — and `result`
+    // sorts failures to one end, which beats hunting for red text down a long list.
+    type: "LOWER(kind)",
+    took: "(julianday(COALESCE(finished_at, datetime('now'))) - julianday(started_at))",
+    result: "CASE WHEN error IS NOT NULL AND error <> '' THEN 0 WHEN finished_at IS NULL THEN 1 ELSE 2 END",
+  });
   const col = SORTS[sort] ?? "started_at"; const d = dir === "asc" ? "ASC" : "DESC";
   const total = (db.prepare("SELECT COUNT(*) c FROM fetch_runs").get() as { c: number }).c;
   const items = db.prepare(
@@ -1517,6 +1644,48 @@ export interface DomainFlagRow { producer: string; hit: number; summary: string 
 export function dbGetDomainFlags(domain: string): DomainFlagRow[] {
   return db.prepare("SELECT producer, hit, summary, checked_at AS checkedAt FROM domain_flags WHERE domain = ? ORDER BY producer").all(domain) as unknown as DomainFlagRow[];
 }
+// ---- slow_queue: work owed to rate-limited producers (see the table comment). ----
+const enqueueSlow = db.prepare(`
+  INSERT INTO slow_queue (producer, domain, client, company) VALUES (?, ?, ?, ?)
+  ON CONFLICT(producer, domain) DO UPDATE SET
+    client  = COALESCE(excluded.client,  slow_queue.client),
+    company = COALESCE(excluded.company, slow_queue.company)
+`);
+/** Queue one (producer, domain). Already queued → refresh its attribution, keep its place and backoff. */
+export function dbEnqueueSlow(producer: string, domain: string, client: string | null, company: string | null): void {
+  enqueueSlow.run(producer, domain, client, company);
+}
+export interface SlowQueueItem { producer: string; domain: string; client: string | null; company: string | null; attempts: number }
+/** The next due item for a producer, oldest first. Returns null when nothing is ready yet. */
+export function dbTakeSlow(producer: string): SlowQueueItem | null {
+  const r = db.prepare(`SELECT producer, domain, client, company, attempts FROM slow_queue
+     WHERE producer = ? AND next_at <= datetime('now') ORDER BY enqueued_at LIMIT 1`).get(producer);
+  return (r ?? null) as SlowQueueItem | null;
+}
+/** Done — drop it. The next scan re-enqueues, which is what rotates coverage across the watchlist. */
+export function dbDoneSlow(producer: string, domain: string): void {
+  db.prepare("DELETE FROM slow_queue WHERE producer = ? AND domain = ?").run(producer, domain);
+}
+/** Failed — keep it, but push it out so one unreachable domain can't monopolise the drip. Exponential
+ *  to a 6h ceiling; the row survives a restart, so a transient outage costs coverage, not the item. */
+export function dbDeferSlow(producer: string, domain: string, error: string): void {
+  db.prepare(`UPDATE slow_queue SET attempts = attempts + 1, last_error = ?,
+      next_at = datetime('now', '+' || MIN(360, 2 * (1 << MIN(attempts, 7))) || ' minutes')
+    WHERE producer = ? AND domain = ?`).run(error.slice(0, 200), producer, domain);
+}
+export interface SlowQueueStat { producer: string; queued: number; ready: number; failing: number; oldest: string | null }
+/** Per-producer queue depth for the System panel. `ready` excludes items still in backoff. */
+export function dbSlowQueueStats(): SlowQueueStat[] {
+  return db.prepare(`SELECT producer, COUNT(*) AS queued,
+      SUM(CASE WHEN next_at <= datetime('now') THEN 1 ELSE 0 END) AS ready,
+      SUM(CASE WHEN attempts > 0 THEN 1 ELSE 0 END) AS failing,
+      MIN(enqueued_at) AS oldest
+    FROM slow_queue GROUP BY producer ORDER BY producer`).all() as unknown as SlowQueueStat[];
+}
+/** Drop everything queued for a producer (used when a watchlist stops asking for it). */
+export function dbClearSlow(producer: string): number {
+  return db.prepare("DELETE FROM slow_queue WHERE producer = ?").run(producer).changes as number;
+}
 // ---- company_domains: fill a company's Domain when its job records carry none. ----
 const upsertCompanyDomain = db.prepare(`
   INSERT INTO company_domains (company_key, company, domain, source, created_at)
@@ -1821,7 +1990,11 @@ export function upsertMatch(m: Match): boolean {
 // `description` column (2.6KB average) that the payload never uses, on top of the `raw` blob
 // (3.7KB) that it does. Reading the whole undelivered backlog this way measured 198ms and +68MB
 // heap in one array for 14,291 matches.
-const UNDELIVERED_COLS = `m.id as match_id, m.client, m.match_reason as matchReason,
+// m.created_at is WHEN THIS BECAME A MATCH for this client, which is not the same as when the job was
+// ingested: a job already in the database is matched the moment a new watchlist starts watching its
+// domain, so seen_at can predate the match by weeks. The CSV export carries it and the webhook did not
+// — it was not even selected here — so a webhook consumer building a CRM record had no way to date it.
+const UNDELIVERED_COLS = `m.id as match_id, m.client, m.match_reason as matchReason, m.created_at as matched_at,
   j.id, j.title, j.company, j.domain, j.location, j.state, j.remote, j.status, j.url,
   j.source, j.posted_at, j.seen_at, j.raw`;
 const undelivered = db.prepare(`
@@ -2132,6 +2305,10 @@ const MATCH_SORTS: Record<string, string> = sortMap({
   matched: "matchedAt", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
   location: "jslower(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
   status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
+  // The last three columns the postings table showed but would not sort by. `client` groups a monitor's
+  // rows together; `description` sorts by how much JD text there is, which is how you find postings that
+  // came in without one; `reason` groups by match type (corporate / corporate·org / local).
+  client: "jslower(m.client)", description: "LENGTH(COALESCE(j.description, ''))", reason: "jslower(m.match_reason)",
 });
 
 // Quick "Technology" filter (job mentions ANY of the selected detected technologies). Shared by the
@@ -2244,8 +2421,14 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   // Optional column sort (validated whitelist), always after the starred-first tiebreak. Grouped mode
   // uses MAX(m.created_at) for the "matched" key.
   const dir = opts.dir === "asc" ? "ASC" : "DESC";
+  // In grouped mode the query is GROUP BY j.id, so any key that reads a MATCHES column has to be
+  // aggregated — a bare m.client there picks an arbitrary row of the group and orders differently
+  // between executions, which is the same non-determinism the j.id tiebreak below exists to prevent.
+  const GROUPED_AGG: Record<string, string> = {
+    matched: "MAX(m.created_at)", client: "MIN(jslower(m.client))", reason: "MIN(jslower(m.match_reason))",
+  };
   const sortCol = opts.sort && MATCH_SORTS[opts.sort]
-    ? (opts.grouped && opts.sort === "matched" ? "MAX(m.created_at)" : MATCH_SORTS[opts.sort])
+    ? ((opts.grouped && GROUPED_AGG[opts.sort]) || MATCH_SORTS[opts.sort])
     : null;
   // j.id is the tiebreaker, and it is NOT optional. Every sortable column here is non-unique and
   // created_at is only second-granularity — 11,133 of 11,185 matches share a second with another,
@@ -2312,6 +2495,10 @@ export interface CompanyFilter { client?: string; clients?: string[]; signalFlag
 const COMPANY_SORTS: Record<string, string> = sortMap({
   score: "score", company: "jslower(j.company)", openRoles: "openRoles", roles: "roles",
   lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
+  // The two columns the Companies table displayed but would not sort by. Sorting on `domains` groups
+  // the ones still missing a website together, which is exactly what the Resolve-domains flow needs.
+  domain: "jslower(COALESCE(NULLIF(GROUP_CONCAT(DISTINCT NULLIF(j.domain, '')), ''), cd.domain))",
+  monitors: "jslower(GROUP_CONCAT(DISTINCT m.client))",
 });
 /** One row per hiring company in scope: open roles, monitors that flagged it, salary ceiling, a repeat
  *  flag, first/last seen, and a hiring-signal SCORE (more open roles + repeats + recent posting velocity
@@ -2429,6 +2616,10 @@ const ADMIN_SORTS: Record<string, string> = sortMap({
   location: "jslower(j.location)", status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
   salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)", source: "j.source",
   matches: "(SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id)",
+  // Sorting a description column alphabetically is useless; sorting it by how much text there is
+  // is not — it's how you find the records that came in without a scraped JD, which is the actual
+  // question anyone asks of that column. Empty and NULL both sort as 0.
+  description: "LENGTH(COALESCE(j.description, ''))",
 });
 export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
   const { clause, params } = adminWhere(f);

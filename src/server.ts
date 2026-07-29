@@ -8,12 +8,13 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbDeliveryHealth, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
-  dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
+  dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, dbSlowQueueStats,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
   dbCheckCounters, dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
-import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
+import { SIGNAL_PRODUCERS, producerByKey, runClientSignals, checkDomainNow } from "./signals/index.ts";
+import { stopSlowQueue, slowWorkInFlight, pacedProducers } from "./signals/slowQueue.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
 import { AD_REGIONS, normalizeAdRegion } from "./signals/adActivity.ts";
 import { SIGNAL_CATEGORIES, SIGNAL_TYPE_META, isCategory, attributionOf } from "./signals/taxonomy.ts";
@@ -30,6 +31,7 @@ import { closeBrowsers } from "./sources/browser.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
+import { asIso, publicSource, csvCell as cell } from "./payload.ts";
 import { safeFetch, ownerFetch } from "./safeFetch.ts";
 import { resolveCompanyBatch, resolveMissingDomains, autoResolveAfterFetch } from "./domainResolver.ts";
 import { randomUUID } from "node:crypto";
@@ -77,6 +79,13 @@ export async function gracefulShutdown(reason: string): Promise<void> {
   console.log(`[shutdown] ${reason}: pausing tasks + closing background processes…`);
   try { _pauseRuns(); } catch (e) { console.error("[shutdown] pause:", (e as Error).message); }   // account-check progress is already persisted; just mark them resumable
   try { stopSchedules(); } catch { /* best-effort */ }                                              // stop crons
+  // Stop taking new queue items, then let the one in flight finish. A paced producer commits its diff
+  // baseline inside check() and the signals are inserted after, so dying between those two writes
+  // consumes the change without emitting it. Bounded: one item is seconds, and the queue is on disk.
+  try {
+    stopSlowQueue();
+    for (let i = 0; i < 100 && slowWorkInFlight(); i++) await new Promise((r) => setTimeout(r, 100));
+  } catch { /* best-effort */ }
   try { _srv?.close(); } catch { /* best-effort */ }                                                // stop accepting new connections
   try { await closeBrowsers(); } catch (e) { console.error("[shutdown] browsers:", (e as Error).message); } // close Playwright (the one that leaks processes)
   try { dbCheckpoint(); } catch { /* best-effort */ }                                               // fold the WAL back into the main DB file
@@ -291,13 +300,12 @@ export function startServer(port: number): void {
     return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : def;
   };
 
-  app.get("/api/matches", (req, res) => {
-    const q = req.query;
-    const limit = numParam(q.limit, 25, 1, 200);
-    const offset = numParam(q.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  /** The matched-postings filter, read from the query string. Extracted so the list and the CSV export
+   *  are driven by the SAME code: an export that rebuilds the filter separately silently drifts from
+   *  what is on screen, and then "download what I am looking at" quietly stops being true. */
+  const matchFilterOf = (q: Record<string, unknown>): MatchFilter => {
     const settings = dbGetSettings();
-    try {
-      const filter: MatchFilter = {
+    return {
         client: q.client ? String(q.client) : undefined,
         clients: q.client ? undefined : namesOfKind(q.kind), // scope "All" to the active tab's kind
         grouped: !q.client, // "All" view → one row per job with aggregated client tags
@@ -319,9 +327,51 @@ export function startServer(port: number): void {
         sort: q.sort ? String(q.sort) : undefined,
         dir: q.dir === "asc" ? "asc" : q.dir === "desc" ? "desc" : undefined,
         query: parseAdv(q.adv),
-      };
+    };
+  };
+
+  app.get("/api/matches", (req, res) => {
+    const limit = numParam(req.query.limit, 25, 1, 200);
+    const offset = numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    try {
+      const filter = matchFilterOf(req.query as Record<string, unknown>);
       res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
+  });
+
+  /**
+   * The matched postings you are looking at, as CSV.
+   *
+   * Companies had an export and postings did not — but postings is the list you actually work in, so
+   * "give me these roles as a spreadsheet" dead-ended. The Jobs database export is not a substitute:
+   * that is the raw record store with its own filter set, not this monitor's matched, client-scoped view.
+   *
+   * Exports the WHOLE filtered set, not the current page (limit -1 is SQLite's "no limit"), because a
+   * download that silently stops at 25 rows is worse than no download.
+   */
+  app.get("/api/matches/export", (req, res) => {
+    let rows: Array<Record<string, unknown>>;
+    try { rows = queryMatches({ ...matchFilterOf(req.query as Record<string, unknown>), limit: -1, offset: 0 }); }
+    catch (e) { return res.status(400).json({ error: (e as Error).message }); }
+    // salary_currency and salary_period are not decoration. The webhook has always carried both; the
+    // CSV shipped a bare number, so a reader could not tell 3,500,000 INR (about USD 42k) from
+    // 3,500,000 USD — an 80x difference in a column literally named salary_max. The currency was
+    // already being SELECTed for this query and simply never emitted.
+    // salary_period is blank rather than "yearly" when the figure is too small to be an annual salary:
+    // 35 rows in the live data are hourly wages ("Class A Driver 27-27 USD") or Indian lakh figures
+    // ("Field Sales Consultant 24-30 INR" = ₹2.4M-3M). Same rule as delivery.ts — state what the data
+    // supports, and nothing else.
+    const cols = ["company", "domain", "role", "location", "state", "remote",
+                  "salary_max", "salary_currency", "salary_period", "status",
+                  "posted_at", "matched_at", "monitors", "source", "url"];
+    const lines = rows.map((r) => [
+      r.company, r.domain, r.title, r.location, r.state, r.remote ? "yes" : "no",
+      r.compMax ?? "", r.currency ?? "", (typeof r.compMax === "number" && r.compMax >= 1000) ? "yearly" : "",
+      r.status, asIso(r.postedAt), asIso(r.matchedAt), r.clients ?? r.client, publicSource(r.source), r.url,
+    ].map(cell).join(","));
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="postings-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send([cols.join(","), ...lines].join("\n"));
   });
 
   // Technologies: typeahead for the filter picker, per-job detections, leaderboard, and list import.
@@ -394,15 +444,20 @@ export function startServer(port: number): void {
 
   // CSV of the CURRENT feed — same filters, same grouping, no pagination. The daily working surface
   // had no export, no copy and no bulk action, so the only way anything left it was opening rows one
-  // at a time. Capped, and the cap is stated in the response headers rather than silently applied.
-  const SIGNAL_EXPORT_MAX = 20000;
+  // at a time.
+  //
+  // The 20,000-row cap is gone. It was declared in an X-HyperSignal-Truncated response header, which
+  // is honest in principle and invisible in practice: this endpoint is reached by clicking a download
+  // link, and a browser shows the file, never the headers. The user got a CSV that looked complete.
+  // The matched-postings export next door is already uncapped and streams 16k rows carrying full job
+  // descriptions; a signal row is a fraction of that, and the response is written in 2,000-row chunks,
+  // so the cap was bounding the wrong thing anyway.
   app.get("/api/signals/export", (req, res) => {
     const f = signalFilterFrom(req.query as Record<string, unknown>);
-    const { total, items } = dbListSignals({ ...f, limit: SIGNAL_EXPORT_MAX, offset: 0 });
+    const { items } = dbListSignals({ ...f, limit: -1, offset: 0 });
     const cols = ["when", "company", "domain", "signal", "category", "matched_by", "title", "detail", "url", "monitor", "reports_grouped"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = items.map((s) => [
-      s.observedAt ?? s.createdAt, s.company ?? "", s.domain ?? "", s.type,
+      asIso(s.observedAt ?? s.createdAt), s.company ?? "", s.domain ?? "", s.type,
       s.category ?? "other", attributionOf(String(s.type)), s.title,
       // A null detail is an EMPTY cell. JSON.stringify(s.detail ?? "") turned it into the two-character
       // string `""`, which the CSV writer then escaped to `""""` — a quote mark in every empty cell.
@@ -411,7 +466,6 @@ export function startServer(port: number): void {
     ].map(cell).join(","));
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="signals-${new Date().toISOString().slice(0, 10)}.csv"`);
-    if (total > items.length) res.setHeader("X-HyperSignal-Truncated", `${items.length} of ${total}`);
     res.write(cols.join(",") + "\n");
     for (let k = 0; k < rows.length; k += 2000) res.write(rows.slice(k, k + 2000).join("\n") + "\n");
     res.end();
@@ -505,8 +559,16 @@ export function startServer(port: number): void {
   app.get("/api/health", (_req, res) => {
     // deliveryFailures rides along on the endpoint the dashboard already polls, so a webhook that
     // has started failing surfaces in the UI instead of only in a console nobody opens.
+    // signalQueue rides along here too: a paced producer finishing hours after the scan that asked
+    // for it is invisible otherwise, and "GDELT shows nothing" is indistinguishable from "GDELT is
+    // still working through 1,200 companies" without a number on screen.
+    const paced = pacedProducers();
+    // Seconds, not minutes: a two-item queue rounded to "0 minutes left", which reads as "finished".
+    const queue = dbSlowQueueStats().map((s) => ({ ...s,
+      etaSec: Math.round((s.queued * (producerByKey(s.producer)?.paceMs ?? 0)) / 1000) }));
     res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()),
-      deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok) });
+      deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok),
+      signalQueue: { paced, items: queue } });
   });
   // Fetch-run history (paginated + sortable) for the System panel.
   app.get("/api/runs", (req, res) => {
@@ -538,9 +600,8 @@ export function startServer(port: number): void {
   app.get("/api/companies/export", (req, res) => {
     const rows = dbCompaniesForExport(companyFilterOf(req.query as Record<string, unknown>));
     const cols = ["company", "domain", "open_roles", "roles", "score", "monitors", "max_salary", "last_seen"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => cell(r.company) + "," + cell((String(r.domains ?? "").split(",")[0]) || "") + "," +
-      cell(r.openRoles) + "," + cell(r.roles) + "," + cell(r.score) + "," + cell(r.monitors) + "," + cell(r.maxSalary) + "," + cell(r.lastSeen));
+      cell(r.openRoles) + "," + cell(r.roles) + "," + cell(r.score) + "," + cell(r.monitors) + "," + cell(r.maxSalary) + "," + cell(asIso(r.lastSeen)));
     const csv = [cols.join(","), ...lines].join("\n");
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="companies-${new Date().toISOString().slice(0, 10)}.csv"`);
@@ -780,7 +841,11 @@ export function startServer(port: number): void {
     bgWork++;
     try { return await fn(); } finally { bgWork--; }
   };
-  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0 || bgWork > 0;
+  // slowWorkInFlight covers the paced-producer worker's CURRENT item only, deliberately — not its
+  // queue depth. The queue is measured in hours; treating "work is owed" as "the app is busy" would
+  // mean autoShutdown never fires again. The worker's idle timer is unref'd for the same reason, and
+  // the queue is on disk, so whatever is unfinished simply resumes on the next boot.
+  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0 || bgWork > 0 || slowWorkInFlight();
   const maybeScheduleAutoQuit = () => {
     cancelAutoQuit();
     if (!dbGetSettings().autoShutdown || liveTabs.size > 0) return;
@@ -978,15 +1043,14 @@ export function startServer(port: number): void {
     try { rows = dbAdminJobsForExport(adminFilter(req.query as Record<string, unknown>)); }
     catch (e) { return res.status(400).json({ error: (e as Error).message }); } // bad filter → 400, not 500
     const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "technologies", "posted_at", "first_seen_at", "url", "description"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const lines = rows.map((r) => {
       // The stored description column (scraped JD, or composed from hiring.cafe's structured fields)
       // — the same text the dashboard shows. raw.description alone is blank for keyword-search jobs.
       const description = (r.description as string) ?? "";
       const rec: Record<string, unknown> = {
         company: r.company, title: r.title, location: r.location, state: r.state, remote: r.remote ? "yes" : "no",
-        status: r.status, source: r.source, domain: r.domain, matches: r.matchCount, clients: r.clients,
-        technologies: r.technologies, posted_at: r.postedAt, first_seen_at: r.seenAt, url: r.url, description,
+        status: r.status, source: publicSource(r.source), domain: r.domain, matches: r.matchCount, clients: r.clients,
+        technologies: r.technologies, posted_at: asIso(r.postedAt), first_seen_at: asIso(r.seenAt), url: r.url, description,
       };
       return cols.map((c) => cell(rec[c])).join(",");
     });
@@ -1361,7 +1425,6 @@ export function startServer(port: number): void {
     const s = dbGetAccountSearch(req.params.id);
     if (!s) return res.status(404).send("not found");
     const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "url", "description"];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = (s.hits as Record<string, unknown>[]).map((h) => cols.map((c) => cell(h[c])).join(","));
     const csv = [cols.join(","), ...rows].join("\n");
     const fname = (s.name || "account-check").replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") || "account-check";
@@ -1422,7 +1485,6 @@ export function startServer(port: number): void {
       const col = `${pk}.${fk}`; if (!factCols.includes(col)) factCols.push(col);
     }
     const cols = ["domain", "signals", "signal_types", ...factCols];
-    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const rows = results.map((r) => [
       r.domain, r.signals, (r.types ?? []).join("; "),
       ...factCols.map((c) => { const [pk, ...rest] = c.split("."); return r.facts?.[pk!]?.[rest.join(".")] ?? ""; }),

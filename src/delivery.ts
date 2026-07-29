@@ -3,6 +3,7 @@ import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndelive
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
 import { ownerFetch } from "./safeFetch.ts";
+import { asIso, publicSource } from "./payload.ts";
 
 /** True when a client should be delivered the moment new matches land (default). */
 export function isRealtime(client: ClientConfig): boolean {
@@ -13,26 +14,35 @@ export function isRealtime(client: ClientConfig): boolean {
  *  seniority, company firmographics, status, domain) so downstream gets a real hiring signal, not
  *  just a title+url. Enrichment fields are null for non-hiring.cafe (Craigslist/SimplyHired) jobs.
  *  `first_seen_at` is always present (reliable) since `posted_at` can be null for some sources. */
-/** SQLite's datetime('now') yields "2026-07-25 12:34:35" — UTC, but with no `T` and no `Z`. Both
- *  webhook payloads documented that field as an ISO-8601 instant, and shipped this instead, so a
- *  consumer doing `new Date(payload.first_seen_at)` parsed it as LOCAL time: measured 5.5 hours off
- *  in this timezone. The stored value IS UTC, so this is a lossless formatting fix, not a
- *  reinterpretation — and it makes the payload match the contract the README always advertised. */
-function asIso(v: unknown): string | null {
-  if (v == null || v === "") return null;
-  const s = String(v);
-  if (s.includes("T")) return s;                                  // already an instant
-  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s) ? s.replace(" ", "T") + ".000Z" : s;
-}
+// asIso / publicSource now live in ./payload.ts and are shared with the CSV exports. They were
+// private to this file, which is exactly how the two channels drifted: the ISO fix was made here and
+// the exports kept shipping SQLite's "YYYY-MM-DD HH:MM:SS" for the same fields.
 
 function toSignal(r: Record<string, unknown>) {
   let raw: Record<string, unknown> = {};
   try { const p = r.raw ? JSON.parse(String(r.raw)) : null; if (p && typeof p === "object") raw = p as Record<string, unknown>; } catch { /* non-JSON / "null" → keep {} */ }
   const num = (v: unknown) => (typeof v === "number" ? v : null);
+  // `period` follows the same rule this file already applies to `currency`, one line down: state what
+  // the data supports and NOTHING else. It was hardcoded "yearly" because the upstream field is named
+  // yearly_min_compensation — but the values in that field are demonstrably not all annual:
+  //   "Class A Driver"            27–27 USD    → an hourly wage
+  //   "Electronics Technician"    20–24 USD    → an hourly wage
+  //   "Field Sales Consultant"    24–30 INR    → Indian listings quote LAKHS per annum (₹2.4M–3M)
+  // 35 rows in the live data are below 1,000. Asserting "yearly" over those tells a CRM that a truck
+  // driver earns $27 a year, in a field that looks authoritative and that nobody re-checks.
+  //
+  // The app cannot know WHICH of hourly / lakhs / upstream error applies, and guessing would just be
+  // a nicer-looking invention. So below the plausibility floor it reports the figure and says the
+  // period is unknown. A consumer can then skip or flag it; today it silently stores nonsense.
+  const compMin = num(raw.comp_min), compMax = num(raw.comp_max);
+  const headline = compMax ?? compMin;
+  // 1,000 is safe in every currency present in the data (USD/EUR/GBP/CAD/INR/JPY/HUF/…): no real
+  // annual salary is below it, and no hourly rate or lakh figure is above it.
+  const plausiblyAnnual = headline != null && headline >= 1000;
   const compensation = (raw.comp_min != null || raw.comp_max != null)
     // currency is null when the source didn't state one — NEVER defaulted to USD. A webhook consumer
     // that receives an invented currency writes a wrong number into a CRM and nobody catches it.
-    ? { min: num(raw.comp_min), max: num(raw.comp_max), currency: (typeof raw.currency === "string" && raw.currency.trim()) ? raw.currency.trim() : null, period: "yearly" }
+    ? { min: compMin, max: compMax, currency: (typeof raw.currency === "string" && raw.currency.trim()) ? raw.currency.trim() : null, period: plausiblyAnnual ? "yearly" : null }
     : null;
   return {
     id: r.id, title: r.title,
@@ -43,9 +53,13 @@ function toSignal(r: Record<string, unknown>) {
     url: r.url,                                      // real apply URL
     // hcorg (deterministic /org/<domain> scan) is hiring.cafe data — present it as such; the
     // match_reason ("corporate · org") is what flags an org-sourced signal.
-    source: (() => { const s = String(r.source ?? "").split(":")[0]; return s === "hcorg" ? "hiringcafe" : s; })(),
-    posted_at: r.posted_at ?? null,                 // when the employer posted it (may be null)
-    first_seen_at: asIso(r.seen_at),                // when we first ingested it (always set), as an ISO instant
+    source: publicSource(r.source),
+    posted_at: asIso(r.posted_at),                  // when the employer posted it (may be null)
+    first_seen_at: asIso(r.seen_at),                // when we first ingested the JOB (always set)
+    // ADDITIVE under schema_version 2. When it became a match FOR THIS CLIENT — a job already in the
+    // database matches the instant a new watchlist starts watching its domain, so this can be much
+    // later than first_seen_at. The CSV export has always carried it; the webhook had not.
+    matched_at: asIso(r.matched_at),
     match_reason: r.matchReason,
     // Full scraped JD — present for org/watchlist + account-check matches (the /org/ path captures the
     // detail URL). Keyword searches can't be JD-scraped (virtualized list), so they fall back to the
@@ -187,7 +201,7 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
         // removing a field here requires schema_version: 2.
         signal_type: r.type, signal_category: r.category ?? "other", evidence_rank: r.evidence_rank ?? 0,
         title: r.title, company: r.company ?? null, company_domain: r.domain || null,
-        url: r.url ?? null, detail, observed_at: r.observed_at ?? null, first_seen_at: asIso(r.created_at),
+        url: r.url ?? null, detail, observed_at: asIso(r.observed_at), first_seen_at: asIso(r.created_at),
       };
     });
     try {

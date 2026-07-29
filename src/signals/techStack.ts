@@ -109,7 +109,15 @@ export const techStackProducer: SignalProducer = {
       for (const f of found) {
         if (!prior.has(`tech:${f.name}`)) {
           signals.push({
-            dedupKey: `tech-added:${domain}:${f.name}`, type: "tech-added",
+            // The month is what lets a RE-ADOPTION fire. Keyed on (domain, tool) alone, a company
+            // that drops a tool and later comes back to it is silent forever, because
+            // ON CONFLICT(dedup_key) DO NOTHING drops the second add as a duplicate of the first and
+            // signals are never purged. atsSwitch.ts:41 documents this exact trap and fixed it there;
+            // the sibling producers were left on the old shape, and the asymmetry is visible in the
+            // pair below — `tech-removed` already carries a month, `tech-added` did not.
+            // Safe against flooding: the real gate is the state diff above (this only fires when the
+            // tool is ABSENT from the stored baseline), so a tool that stays put cannot re-fire.
+            dedupKey: `tech-added:${domain}:${f.name}:${new Date().toISOString().slice(0, 7)}`, type: "tech-added",
             title: `Added to their site: ${f.name}${f.category ? ` (${f.category})` : ""}`,
             detail: { technology: f.name, category: f.category },
           });
@@ -127,6 +135,18 @@ export const techStackProducer: SignalProducer = {
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "tech", state); // readonly probe: don't consume the diff baseline
-    return { facts, signals };
+    // This producer returned no `flag` from any of its five exits, so dbSetDomainFlag was never called
+    // for "tech" (index.ts:77 and :118 both write only `if (out.flag)`). Measured: 912 domains had a
+    // tech baseline and ZERO had a tech flag. That made two surfaces permanently blank —
+    // PRODUCER_LABELS.tech ("Website tech") in the Companies "Why now" chips and in the current-signals
+    // fallback feed. The label existed, promising a chip that could not physically render.
+    //
+    // Honest caveat, stated rather than buried: `hit` is true for essentially any reachable site, so
+    // this flag is weak as a FILTER — it is carried for its summary, which is the useful part
+    // ("Website tech: Cloudflare, HubSpot, Segment" beside a company). The producers whose hit rate is
+    // discriminating (ats 25/1324, ads 629/1283) are the ones worth filtering on.
+    return { facts, signals,
+      flag: { hit: found.length > 0,
+        summary: `${found.slice(0, 3).map((f) => f.name).join(", ")}${found.length > 3 ? ` +${found.length - 3} more` : ""}` } };
   },
 };

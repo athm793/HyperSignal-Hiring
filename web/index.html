@@ -118,7 +118,10 @@
       </div>
     </div>
     <div class="tbl-scroll" id="homeScroll">
-      <table>
+      <table class="fixed-cols">
+        <colgroup>
+          <col style="width:230px"><col><col style="width:110px"><col style="width:96px"><col style="width:150px"><col style="width:92px">
+        </colgroup>
         <thead><tr id="homeHead">
           <th scope="col" data-sort="company">Company</th>
           <th scope="col">Why now</th>
@@ -233,6 +236,11 @@
           <button class="linklike" id="coResolve" style="display:none" data-tip="Auto-find websites for EVERY company missing one — across all pages, not just this one. Guessed from the name and verified against the site; found domains are marked 'auto'.">Resolve domains</button>
           <button class="linklike" id="coExport" style="display:none" data-tip="Download every company in view as CSV">Export CSV</button>
           <button class="linklike" id="coCopy" style="display:none" data-tip="Copy company + domain list to the clipboard">Copy list</button>
+          <!-- The postings tab's own export/copy. Companies had these and postings did not, so the list
+               you actually work in could not leave the app. Shown on the Postings tab only; the pair
+               above is the Companies-tab equivalent. -->
+          <button class="linklike" id="poExport" data-tip="Download every matched posting in view as CSV — the whole filtered set, not just this page">Export CSV</button>
+          <button class="linklike" id="poCopy" data-tip="Copy company + role + apply link for every posting in view to the clipboard">Copy list</button>
           <button class="linklike" id="restoreBtn" style="display:none"></button>
           <button class="linklike danger" id="hideOldBtn" style="display:none">Hide old…</button>
           <span class="meta" id="resultMeta"></span>
@@ -243,18 +251,29 @@
         </div>
       </div>
       <div class="tbl-scroll" id="tblScroll" role="tabpanel" aria-labelledby="postTabPostings">
-        <table>
+        <table class="fixed-cols post-tbl">
+          <!-- Same reasoning as the Jobs database: without explicit widths the browser sized columns to
+               content, so Role and Location wrapped and rows ranged 54px to 93px on one page. -->
+          <colgroup>
+            <col style="width:62px"><col style="width:120px"><col style="width:150px"><col style="width:170px">
+            <col style="width:200px"><col style="width:86px"><col style="width:130px"><col style="width:56px">
+            <col style="width:70px"><col style="width:74px"><col style="width:70px"><col style="width:64px">
+          </colgroup>
           <thead><tr>
-            <th scope="col" class="col-triage"></th><th scope="col" class="col-client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-msort="salary">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col">Why</th>
+            <th scope="col" class="col-triage"></th><th scope="col" class="col-client" data-msort="client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h" data-msort="description">Job description</th><th scope="col" data-msort="salary">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col" data-msort="reason">Why</th>
           </tr></thead>
           <tbody id="rows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
         </table>
         <div class="empty" id="empty" style="display:none">No matches for these filters.</div>
       </div>
       <div class="tbl-scroll" id="coScroll" role="tabpanel" aria-labelledby="postTabCompanies" style="display:none">
-        <table>
+        <table class="fixed-cols">
+          <colgroup>
+            <col style="width:200px"><col style="width:170px"><col style="width:86px"><col style="width:106px">
+            <col><col style="width:96px"><col style="width:88px">
+          </colgroup>
           <thead><tr id="coHead">
-            <th scope="col" data-sort="company">Company</th><th scope="col">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score" data-tip="Hiring activity only: open roles x3, plus roles posted in the last 14 days x2, plus repeat listings x2. Sales signals are not in it.">Hiring score</th><th scope="col">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
+            <th scope="col" data-sort="company">Company</th><th scope="col" data-sort="domain">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score" data-tip="Hiring activity only: open roles x3, plus roles posted in the last 14 days x2, plus repeat listings x2. Sales signals are not in it.">Hiring score</th><th scope="col" data-sort="monitors">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
           </tr></thead>
           <tbody id="coRows"><tr><td colspan="7" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -424,7 +443,7 @@
         <button class="pill adv-btn" id="acAdvBtn" data-scope="checking" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="acAdvBadge" hidden>0</span></button>
       </div>
       <div class="ac-results" id="acResults">
-        <table class="ac"><thead><tr><th scope="col">Your account</th><th scope="col">Matched company</th><th scope="col">Role</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
+        <table class="ac fixed-cols"><colgroup><col style="width:170px"><col style="width:190px"><col><col style="width:180px"><col style="width:76px"><col style="width:60px"></colgroup><thead id="acResHead"><tr><th scope="col" data-acsort="input_company">Your account</th><th scope="col" data-acsort="matched_company">Matched company</th><th scope="col" data-acsort="title">Role</th><th scope="col" data-acsort="location">Location</th><th scope="col" data-acsort="status">Status</th><th scope="col" data-acsort="url">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
         <div class="pager" id="acPager" hidden>
           <span class="info" id="acPageInfo"></span>
           <div class="ctrls"><button id="acPagePrev" type="button">‹ Prev</button><span class="page" id="acPageNum"></span><button id="acPageNext" type="button">Next ›</button></div>
@@ -449,7 +468,7 @@
       <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span><b>Account Checking</b></div><p>A one-off snapshot. Upload a CSV of domains, pick the signals to run, and get an instant "who's hiring / what's their current state" grid. Nothing repeats — it runs once and is saved for reference.</p></div>
       <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.1.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="m8 22 4-11 4 11"/></svg></span><b>Signals</b></div><p>The sales-signal feed beyond hiring. <b>Feed</b> shows changes over time (a company just raised, switched tools, launched). <b>Checks</b> runs a chosen set of signals on an uploaded list on demand.</p></div>
       <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span><b>Jobs database</b></div><p>Every raw job record HyperSignal has stored, across all monitors and checks. Search, filter, edit, or bulk-delete directly — the source data behind everything else.</p></div>
-      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span><b>Technologies</b></div><p>Which tools each company's job posts mention (or their website runs). Browse the leaderboard, then drill into the companies using any given technology.</p></div>
+      <div class="g-card"><div class="g-card-h"><span class="g-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span><b>Technologies</b></div><p>Which tools each company's <b>job posts</b> mention — detected from the title and description of every matched posting. Browse the leaderboard, then drill into the companies using any given technology. This is <b>not</b> a read of their website: what a company's site actually runs is the separate <b>Website tech</b> signal, on the Signals page.</p></div>
     </div>
 
     <div class="g-sec-title">Signals explained</div>
@@ -515,9 +534,17 @@
       <div class="panel">
         <div class="panel-head"><h2>Job records</h2><span class="meta" id="admMeta"></span></div>
         <div class="tbl-scroll" id="admScroll">
-          <table>
+          <table class="fixed-cols adm-tbl">
+            <!-- Explicit widths, honoured because the table is `table-layout: fixed`. Without them the
+                 browser sized every column to its content, squeezing Role to 88px and Location to 94px
+                 so both wrapped to 4 lines — rows ranged 70px to 151px on a single page. -->
+            <colgroup>
+              <col style="width:34px"><col style="width:140px"><col style="width:165px"><col style="width:195px">
+              <col style="width:76px"><col style="width:126px"><col style="width:64px"><col style="width:92px">
+              <col style="width:74px"><col style="width:72px"><col style="width:92px">
+            </colgroup>
             <thead><tr>
-              <th scope="col" style="width:26px"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-asort="salary">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
+              <th scope="col"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h" data-asort="description">Job description</th><th scope="col" data-asort="salary">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
             </tr></thead>
             <tbody id="admRows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
           </table>
@@ -552,9 +579,13 @@
   <div class="panel" style="margin-top:16px">
     <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
     <div class="tbl-scroll">
-      <table>
+      <table class="fixed-cols">
+        <colgroup>
+          <col style="width:130px"><col><col style="width:110px"><col style="width:84px">
+          <col style="width:70px"><col style="width:84px"><col style="width:74px"><col style="width:150px">
+        </colgroup>
         <thead><tr>
-          <th scope="col" data-rsort="started_at">When</th><th scope="col" data-rsort="client">Source</th><th scope="col">Type</th><th scope="col" data-rsort="fetched">Fetched</th><th scope="col" data-rsort="fresh">New</th><th scope="col" data-rsort="matched">Matched</th><th scope="col">Took</th><th scope="col">Result</th>
+          <th scope="col" data-rsort="started_at">When</th><th scope="col" data-rsort="client">Source</th><th scope="col" data-rsort="type">Type</th><th scope="col" data-rsort="fetched">Fetched</th><th scope="col" data-rsort="fresh">New</th><th scope="col" data-rsort="matched">Matched</th><th scope="col" data-rsort="took">Took</th><th scope="col" data-rsort="result">Result</th>
         </tr></thead>
         <tbody id="runsRows"><tr><td colspan="8" class="skel">Loading…</td></tr></tbody>
       </table>
@@ -618,7 +649,10 @@
       <div class="panel-head"><h2>Signal feed</h2><span class="meta" id="sigMeta"></span></div>
       <div class="sig-fallback-note" id="sigFallbackNote" style="display:none"></div>
       <div class="tbl-scroll">
-        <table>
+        <table class="fixed-cols">
+          <colgroup>
+            <col style="width:90px"><col style="width:190px"><col style="width:150px"><col><col style="width:96px"><col style="width:56px">
+          </colgroup>
           <thead id="sigHead"><tr>
             <th scope="col" style="width:90px" data-sigsort="when">When</th><th scope="col" data-sigsort="company">Company</th><th scope="col" style="width:150px" data-sigsort="signal">Signal</th><th scope="col" data-sigsort="what">What happened</th><th scope="col" style="width:60px" data-sigsort="monitor">Monitor</th><th scope="col" style="width:56px"></th>
           </tr></thead>
@@ -758,7 +792,7 @@
 <section class="view" id="viewTechnologies" hidden>
   <div class="view-head">
     <h2>Technologies</h2>
-    <p class="view-sub">Search the detection dictionary, see which technologies your matched postings mention most, and jump to every job using one.</p>
+    <p class="view-sub">Technologies mentioned in the <b>text of the job ads</b> you've matched — a read on what companies are hiring for. Search the dictionary, see what comes up most, and jump to every job using one. (Looking for what a company's <b>website</b> actually runs? That's the <b>Website tech</b> signal on the Signals page.)</p>
   </div>
   <div class="wrap">
   <div class="tech-grid no-side" id="techGrid">

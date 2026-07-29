@@ -53,5 +53,18 @@ export interface SignalProducer {
   label: string;                 // UI checkbox label
   description: string;           // UI hint
   needsCompany?: boolean;        // name-keyed producer (EDGAR/news/WARN/apps) — runner resolves ctx.company
+  // Minimum spacing this producer's API forces between calls, in ms. Set it and the producer stops
+  // running inline in the scheduled scan: runClientSignals queues its domains instead and a background
+  // worker drips through them at this pace (see src/signals/slowQueue.ts). Without this, one 5-second
+  // API gate makes every OTHER producer for every OTHER domain wait behind it, because the scan walks
+  // domains serially — that is what left GDELT reaching 24 domains where its siblings reached 1,283.
+  // Interactive paths (the one-company check, a saved check with its own progress UI) still run it
+  // inline: the user is watching, the cost is bounded, and they asked for it now.
+  //
+  // CONTRACT for a paced producer: return a `flag` whenever the check actually completed — including
+  // when the answer is "nothing found". The queue worker uses `flag === undefined` (this file's
+  // documented "could not determine" case) to decide the work is still owed and keep the item queued.
+  // A paced producer that succeeds without a flag would be retried forever.
+  paceMs?: number;
   check(domain: string, ctx: ProducerCtx): Promise<ProducerResult>;
 }

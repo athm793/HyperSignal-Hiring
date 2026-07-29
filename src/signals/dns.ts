@@ -158,7 +158,12 @@ export const dnsProducer: SignalProducer = {
         if (key.startsWith("spf:") && !prior.has(key)) {
           const tool = key.slice(4);
           signals.push({
-            dedupKey: `dns-tool-added:${domain}:${tool}`, type: "dns-tool-added",
+            // Month suffix so a RE-AUTHORIZED tool fires again — a company that drops Outreach and
+            // later re-adds it is exactly the buying signal this producer exists for, and keyed on
+            // (domain, tool) alone it was silent forever (dedup is permanent, signals are never
+            // purged). Same trap atsSwitch.ts:41 documents; `dns-tool-removed` below already had the
+            // month. Gated by the `!prior.has(key)` state diff above, so a stable tool cannot re-fire.
+            dedupKey: `dns-tool-added:${domain}:${tool}:${new Date().toISOString().slice(0, 7)}`, type: "dns-tool-added",
             title: `New sending tool authorized: ${tool}`, detail: { tool, source: "SPF include" },
           });
         }

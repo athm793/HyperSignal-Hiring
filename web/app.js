@@ -713,7 +713,7 @@ async function loadMatches(opts) {
         <button class="tri-btn tri-hide" data-hide="${esc(r.id)}" data-tip="Not interested (hide)" aria-label="Hide">${icon('hide')}</button>
       </td>
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
-      <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
+      ${companyCellHtml(r.company, r.domain)}
       <td class="role">${isNew(r.matchedAt, lastSeen) ? '<span class="chip new">NEW</span> ' : ''}${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
       ${jdCell(r.description)}
       <td class="col-salary" style="white-space:nowrap">${fmtSalary(r)}</td>
@@ -756,6 +756,18 @@ async function loadSystem(opts) {
         const w = df[0];
         cards.push(["Webhook delivery", `${df.length} failing`,
           `${w.target}: ${w.note}${w.failures > 1 ? ` · ${w.failures} in a row` : ""}`]);
+      }
+      // Rate-limited signals (GDELT) finish hours after the scan that asked for them, so without a
+      // number here "GDELT is showing nothing" looks identical to "GDELT is still working through
+      // 1,200 companies". Only shown while work is actually owed.
+      const q = (h.signalQueue && h.signalQueue.items) || [];
+      for (const it of q) {
+        if (!it.queued) continue;
+        const label = PRODUCER_LABELS[it.producer] || it.producer;
+        const s = it.etaSec || 0;
+        const eta = s >= 3600 ? `~${(s / 3600).toFixed(1)}h left` : s >= 60 ? `~${Math.round(s / 60)}m left` : "under a minute left";
+        cards.push([`${label} queue`, `${fmtNum(it.queued)} waiting`,
+          `${eta} at this source's allowed rate${it.failing ? ` · ${fmtNum(it.failing)} retrying` : ""}`]);
       }
     $("sysHealth").innerHTML = cards.map(([l, v, s]) => `<div class="sys-card"><div class="sys-l">${esc(l)}</div><div class="sys-v">${esc(String(v))}</div><div class="sys-s">${esc(s)}</div></div>`).join("");
   } catch { $("sysHealth").innerHTML = '<div class="sys-card"><div class="sys-s">Couldn\'t load health — restart the app to update it.</div></div>'; }
@@ -1174,7 +1186,7 @@ async function loadSignals(opts) {
     const safeUrl = s.url && /^https?:\/\//i.test(s.url) ? s.url : "";
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgoHtml(s.observedAt || s.createdAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
+      ${companyCellHtml(s.company, s.domain, { emptyDash: false })}
       <td><span class="sig-pill sig-cat-${esc(sigCategory(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${safeUrl
         ? `<a class="sig-src" href="${esc(safeUrl)}" target="_blank" rel="noopener" data-tip="Open the source where this signal was found">${esc(s.title)} ${icon("external")}</a>`
@@ -1271,7 +1283,7 @@ async function renderCurrentSignalsFallback() {
   $("sigFallbackNote").innerHTML = 'No signal <b>changes</b> to report yet — showing the <b>current</b> signals for your tracked companies. This feed fills with new rows as things change (a company starts running ads, switches hiring tools, raises money…).';
   $("sigRows").innerHTML = d.items.map((s, i) => `<tr class="sig-row sig-current" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgoHtml(s.checkedAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
+      ${companyCellHtml(s.company, s.domain, { emptyDash: false })}
       <td><span class="sig-pill pill-cur">${esc(PRODUCER_LABELS[s.producer] || s.producer)}</span></td>
       <td><div class="sig-title">${esc(s.summary || "—")}</div></td>
       <td><span class="chip" style="background:var(--accent-soft);color:var(--accent)">now</span></td>
@@ -1676,13 +1688,13 @@ const PRODUCER_EXPLAIN = {
   velocity: "Hiring pace. Source: the job postings this app already collects for the company. Scope: roles we track — a surge, a new location, or chronic reposts.",
   dns: "Email setup. Source: the domain's public DNS records (MX + SPF), read live. Scope: which email provider they use and which sending tools are authorized to send as them.",
   ats: "Hiring tools. Source: live probes of public Greenhouse / Lever / Ashby job boards. Scope: which applicant-tracking system the company runs right now.",
-  tech: "Website tech. Source: the company homepage, scanned against the technology dictionary. Scope: technologies visible on their site at scan time.",
+  tech: "Website tech. Source: the company's own homepage, fingerprinted live (webappanalyzer patterns in script tags, headers and meta tags). Scope: tools running on their site right now, and anything added or removed since the last scan. NOT the same as the Technologies page — that one reads job-ad text, this one reads their website.",
   subdomains: "Web presence. Source: public certificate-transparency logs (new SSL certs). Scope: new subdomains like app. / shop. / docs. — often a new product surface.",
   edgar: "US filings. Source: SEC EDGAR full-text search. Scope: US-registered filers only — Form D (raised private money), 8-K (major event), S-1 (IPO prep).",
   companieshouse: "UK filings. Source: the official Companies House API (needs the free key in Settings). Scope: UK-registered companies — SH01 share allotments, the UK fundraise proxy.",
   apps: "Mobile apps. Source: Apple App Store / Google Play lookups by company name. Scope: whether they ship apps and how fresh the iOS app is.",
   news: "Company news. Source: Google News (US, UK, India, Australia editions), last 45 days. Scope: headlines mentioning the company, classified into funding / leadership / layoffs / expansion / partnership / launch.",
-  gdelt: "Global funding news. Source: the GDELT worldwide news index (100+ languages), last 45 days. Scope: funding-related headlines — catches regional and non-English press.",
+  gdelt: "Global funding news. Source: the GDELT worldwide news index (100+ languages), last 45 days. Scope: funding-related headlines — catches regional and non-English press. SLOW BY DESIGN: GDELT allows about one lookup every 5 seconds, so companies are queued one at a time. On a large watchlist expect it to reach only part of the list per run, and to be the slowest thing in the scan.",
   warn: "Layoffs. Source: official state WARN filings (43 states + DC, plus NY's own list). Scope: US employers only — the advance notice required before large layoffs.",
   ph: "Product Hunt. Source: the Product Hunt launch feed. Scope: launches matching the company name — launch/growth mode.",
   ads: "Meta ads. Source: Meta's public Ad Library page (US). Scope: whether the company is running Facebook/Instagram ads right now.",
@@ -1850,7 +1862,7 @@ function postTabHtml(tab) {
   $("coCopy").style.display = showCo ? "" : "none";
   if (!showCo) bulkExit(); // leaving the Companies sub-tab drops any bulk selection
   // postings-only actions hide in companies mode
-  for (const id of ["verifyBtn", "dedupeBtn"]) $(id).style.display = showCo ? "none" : "";
+  for (const id of ["verifyBtn", "dedupeBtn", "poExport", "poCopy"]) $(id).style.display = showCo ? "none" : "";
   // Roving tabindex + aria-selected: the tab role promises exactly one stop in the Tab order and
   // arrow keys between the tabs, and neither existed.
   $("postSeg").querySelectorAll("[role=tab]").forEach(b => {
@@ -1972,6 +1984,46 @@ $("coCopy").onclick = async () => {
     toast(`Copied ${Math.max(0, lines.length - 1)} companies to clipboard`);
   } catch (e) { toast("Copy failed: " + e.message, true); }
 };
+
+// Postings-tab export/copy. Both send filterParams() — the SAME query the visible list was built
+// from — so "download what I'm looking at" is literally true, including the advanced-filter tree.
+// No limit/offset: the server exports the whole filtered set, not the page you happen to be on.
+$("poExport").onclick = () => {
+  const a = document.createElement("a");
+  a.href = "/api/matches/export?" + filterParams();
+  a.download = ""; a.click();
+};
+$("poCopy").onclick = async () => {
+  setBtnLoading("poCopy", true, "Copying…");
+  try {
+    const csv = await (await fetch("/api/matches/export?" + filterParams())).text();
+    const lines = csv.split("\n");
+    // company, role, apply link — the three columns you actually paste into an outreach tool.
+    const out = lines.map((l, i) => {
+      if (i === 0) return "company,role,url";
+      const c = splitCsvLine(l);
+      return [c[0] ?? "", c[2] ?? "", c[12] ?? ""].map(csvCell).join(",");
+    }).join("\n");
+    await navigator.clipboard.writeText(out);
+    toast(`Copied ${Math.max(0, lines.length - 1)} postings to clipboard`);
+  } catch (e) { toast("Copy failed: " + e.message, true); }
+  finally { setBtnLoading("poCopy", false); }
+};
+/** Split one CSV line, honouring quoted fields. A plain .split(",") tears any company or role that
+ *  contains a comma — "Foo, Inc." — and silently shifts every column after it. */
+function splitCsvLine(line) {
+  const out = []; let cur = "", q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ",") { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur); return out;
+}
+const csvCell = (v) => (/[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
+
 // Inline add/edit of a company's domain (empty cell → add; "auto" chip → confirm/replace). Saving
 // always stores a 'manual' override, which drops the auto badge and unlocks "Check signals".
 function coEditDomain(cell, company, current, reload = loadCompanies) {
@@ -2506,6 +2558,19 @@ $("starFilter").onclick = () => {
 // ---- Job-description column: an always-visible clamped preview that expands inline. ----
 // One shared cell renderer + post-render wiring, used by BOTH the matched-postings and jobs-database
 // tables. The preview text shows on sight (3-line clamp); "Show more" only appears when it overflows.
+/** The company cell — name on one clipping line, domain as a clipping sub-line, full name on hover.
+ *  Extracted because four tables rendered this by hand and had already drifted: only one of them
+ *  wrapped the name in an element, so in the other three a long name grew the row instead of
+ *  truncating. `emptyDash` is false where a domain-only row is legitimate (the signal tables). */
+function companyCellHtml(company, domain, { emptyDash = true, extra = "" } = {}) {
+  const name = company
+    ? `<span class="co-name">${esc(company)}</span>`
+    : (emptyDash || !domain ? '<span class="none">—</span>' : "");
+  const dom = domain
+    ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener">${esc(domain)}</a>`
+    : "";
+  return `<td class="company"${company ? ` data-tip="${esc(company)}"` : ""}>${extra}${name}${dom}</td>`;
+}
 function jdCell(desc) {
   if (!desc) return '<td class="jd-col"><span class="jd-none">—</span></td>';
   return `<td class="jd-col"><div class="jd-prev">${esc(desc)}</div><button type="button" class="jd-toggle" hidden>Show more</button></td>`;
@@ -4287,9 +4352,32 @@ const AC_PAGE = 15;
 // tables — so reusing it here would scroll a different screen. Instant, not smooth: the one
 // smooth-scroll in the app is already flagged as ignoring prefers-reduced-motion.
 const acScrollTop = () => $("acResults")?.scrollTo({ top: 0 });
+// Column sort for the check-results grid. Applied to the WHOLE filtered set before the page is
+// sliced, so it reorders every hit rather than shuffling the 15 rows you happen to be looking at.
+// Client-side is right here: the hits already live in memory (acDetail.hits) and a finished check is
+// a fixed snapshot, so there is nothing to re-query.
+let acSort = { key: null, dir: "asc" };
+const AC_SORT_KEYS = {
+  input_company: (h) => (h.input_company || "").toLowerCase(),
+  matched_company: (h) => (h.matched_company || "").toLowerCase(),
+  title: (h) => (h.title || "").toLowerCase(),
+  location: (h) => (h.location || "").toLowerCase(),
+  // Lifecycle order, not alphabetical — "open" before "closed" is the useful reading.
+  status: (h) => (h.status === "closed" ? 1 : 0),
+  url: (h) => (h.url || "").toLowerCase(),
+};
 function acVisibleHits() {
   const tree = state.adv.checking;
-  return advHasConds(tree) ? acDetail.hits.filter(h => evalQueryTree(tree, h, !!tree.caseSensitive)) : acDetail.hits;
+  const hits = advHasConds(tree) ? acDetail.hits.filter(h => evalQueryTree(tree, h, !!tree.caseSensitive)) : acDetail.hits;
+  const key = acSort.key && AC_SORT_KEYS[acSort.key];
+  if (!key) return hits;
+  const sign = acSort.dir === "asc" ? 1 : -1;
+  // Copy before sorting: acDetail.hits is the live array the stream appends to, and sorting it in
+  // place would reorder the source of truth as a side effect of looking at it.
+  return [...hits].sort((a, b) => {
+    const x = key(a), y = key(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * sign;
+  });
 }
 function acRenderResults() {
   const body = $("acResultsBody");
@@ -4300,6 +4388,8 @@ function acRenderResults() {
   body.innerHTML = page.length
     ? page.map(acHitRow).join("")
     : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : advHasConds(tree) ? "No openings match the advanced filter." : "No matching openings for these companies + filters."}</td></tr>`;
+  wireSortHeaders("#acResHead", "data-acsort", () => acSort.key, () => acSort.dir,
+    (k, d) => { acSort = { key: k, dir: d }; acOffset = 0; acRenderResults(); });
   const pager = $("acPager");
   if (pager) {
     pager.hidden = hits.length <= AC_PAGE;
@@ -4510,23 +4600,31 @@ async function loadAdmin(opts) {
   wireSortHeaders("#viewAdmin thead", "data-asort", () => adm.sort, () => adm.dir,
     (k, d) => { adm.sort = k; adm.dir = d; adm.offset = 0; loadAdmin(); });
   $("admRows").querySelectorAll(".adm-cb").forEach(cb => cb.onchange = () => { cb.checked ? adm.sel.add(cb.dataset.id) : adm.sel.delete(cb.dataset.id); admPaintSel(); });
-  $("admRows").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => admOpenEdit(b.dataset.edit));
-  $("admRows").querySelectorAll("[data-del]").forEach(b => b.onclick = () => admDeleteOne(b.dataset.del, b.dataset.label));
+  $("admRows").querySelectorAll("[data-edit]").forEach(b => b.onclick = (e) => { e.stopPropagation(); admOpenEdit(b.dataset.edit); });
+  $("admRows").querySelectorAll("[data-del]").forEach(b => b.onclick = (e) => { e.stopPropagation(); admDeleteOne(b.dataset.del, b.dataset.label); });
+  // The whole row opens the record. Inner controls (checkbox, the two links, Edit/Delete, Show more)
+  // must not also open it, so the handler ignores clicks that landed on something interactive.
+  $("admRows").querySelectorAll("tr[data-open]").forEach(tr => {
+    tr.onclick = (e) => { if (e.target.closest("a,button,input,label")) return; admOpenEdit(tr.dataset.open); };
+    tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); admOpenEdit(tr.dataset.open); } };
+  });
   $("admSelAll").checked = false; admPaintPager(); admPaintSel();
 }
 function admRowHtml(r, i) {
-  return `<tr style="--i:${i}">
+  // Cells now truncate on one line rather than wrapping, so anything that can be cut carries a tooltip
+  // with the full value — truncation must never be the same thing as losing the information.
+  return `<tr style="--i:${i}" data-open="${esc(r.id)}" tabindex="0" role="button" aria-label="Open ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}">
     <td><input type="checkbox" class="adm-cb" aria-label="Select ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
-    <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
-    <td class="role">${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
+    ${companyCellHtml(r.company, r.domain)}
+    <td class="role" data-tip="${esc(r.title || "")}">${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
     ${jdCell(r.description)}
-    <td style="white-space:nowrap">${fmtSalary(r)}</td>
-    <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
+    <td>${fmtSalary(r)}</td>
+    <td${r.location ? ` data-tip="${esc(r.location)}"` : ""}>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
     <td>${r.matchCount ? `<span class="chip client" data-tip="${esc(r.clients || "")}">${r.matchCount}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
-    <td style="white-space:nowrap">${fmtAgoHtml(r.postedAt)}</td>
-    <td style="white-space:nowrap"><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
+    <td>${fmtAgoHtml(r.postedAt)}</td>
+    <td><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
   </tr>`;
 }
 function admPaintPager() {
