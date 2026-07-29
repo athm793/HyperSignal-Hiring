@@ -83,9 +83,26 @@ const PLATFORM_HOSTS = new Set([
   // companies per host" detector because these rows already carried the CORRECT employer domain —
   // the vendor only appears in the URL. Two different lenses, two different gaps.
   "paradox.ai", "tenstreet.com",
-  // Deliberately NOT added, though the detector surfaces them: fedex.com (10), lynden.com (7) and
-  // tcm.llc (4) carry genuine SUBSIDIARIES of one group (FedEx Freight, Alaska Marine Lines, TCM
-  // Austria). Those share a parent's domain in real life, so the shared signals are correct.
+  // Fourth pass — a WHOLE LAYER the detector structurally could not see, found by dry-firing the
+  // pending domain re-derive against a copy of production and reading which domains GAINED rows.
+  //
+  // The detector counts distinct employers per stored domain. These vendors were hiding one level
+  // down: their rows were stored under a different platform (us.com, silkroad.com, comeet.com…), so
+  // each of these hosts held only one or two employers and sat under the threshold. Clearing the
+  // outer platform is what moved 1,167 rows onto them — the re-derive was not fixing those rows, it
+  // was relabelling them from one vendor to another, and the result would have looked like a
+  // successful cleanup. Confirmed employer-by-employer on the trial copy: entertimeonline.com holds
+  // Trilliant Food, LR Paris, Jasper Group and Selective Site Consultants; join.com holds refive,
+  // Enterprise Bot, FAE Beauty and Parkview Invest; cloud.sap holds W. L. Gore, Bechtel and RESRG.
+  // The lesson for next time: run the detector AFTER the backfill, not before.
+  "entertimeonline.com", "join.com", "brightmove.com", "careerplug.com", "cloud.sap",
+  "deel.com", "pageuppeople.com", "ttcportals.com", "appone.com", "comparably.com",
+  "fountain.com", "jobsoid.com", "phenompro.com", "selectminds.com", "wizehire.com", "hrsmart.com",
+  // Deliberately NOT added, though they also carry several company names: fedex.com (10),
+  // lynden.com (7), fnsusa.com, landstar.com, evansdelivery.com, glovisusa.com, odysseylogistics.com,
+  // worldpac.com, egetrans.com, cbxglobal.com, dunavant.com and bbe.ca carry genuine SUBSIDIARIES or
+  // spelling variants of ONE group (FedEx Freight, Alaska Marine Lines, "WORLDPAC"/"Worldpac"). Those
+  // share a parent's domain in real life, so the shared signals are correct.
 ]);
 // Multi-label public suffixes. Taking the last two labels is wrong for every one of these: it turns
 // "acme.co.uk" into "co.uk" and "acme.us.com" into "us.com", so every company under that suffix

@@ -1090,7 +1090,9 @@ export function dbPurgeOrphans(): number {
 // "2": the re-derive below stopped being destructive (see dbBackfillDomains), and extractDomain
 // learned multi-label public suffixes plus a dozen missing ATS hosts. Bumping this is now SAFE —
 // under version "1" it was not, and the comment above cheerfully invited the next person to do it.
-const DOMAIN_RULES_VERSION = "2";
+// "3": PLATFORM_HOSTS gained 16 vendors that were only visible AFTER a re-derive (they sat one level
+// down, behind an outer platform, so the many-employers-per-host detector could not see them).
+const DOMAIN_RULES_VERSION = "3";
 /** Fill in raw_jobs.domain from the posting URL. Converges: after the one-shot re-derive it only
  *  visits rows that have never been computed, so a config reload does no work at all.
  *

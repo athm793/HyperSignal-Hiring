@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fixMojibake, extractDomain } from "./normalize.ts";
+import { fixMojibake, extractDomain, isPlatformDomain } from "./normalize.ts";
 
 // The repair has to be safe in BOTH directions. Failing to fix garbled text is a cosmetic bug;
 // "fixing" text that was already correct is data corruption, so most of these guard that side.
@@ -90,4 +90,50 @@ test("ATS and platform hosts never become an employer domain", () => {
   }
   // A real employer is still extracted.
   assert.equal(extractDomain("https://boards.acmecorp.com/jobs/1"), "acmecorp.com");
+});
+
+// ── platform-host recognition (the fourth pass) ───────────────────────────────────────────────────
+//
+// These 16 vendors were invisible to the "many distinct employers per stored domain" detector: their
+// rows were stored under a DIFFERENT platform (us.com, silkroad.com, comeet.com…), so each held only
+// one or two employers and sat under the threshold. Clearing the outer platform moved 1,167 rows onto
+// them — the re-derive would have relabelled a vendor as a vendor and looked like a successful
+// cleanup. Each host below was confirmed employer-by-employer on a copy of the live data.
+test("extractDomain rejects the second-layer ATS vendors", () => {
+  const cases: Array<[string, string[]]> = [
+    ["entertimeonline.com", ["Trilliant Food & Nutrition", "LR Paris", "Jasper Group"]],
+    ["join.com", ["refive", "Enterprise Bot", "FAE Beauty"]],
+    ["cloud.sap", ["W. L. Gore & Associates", "Bechtel", "RESRG Automotive"]],
+    ["pageuppeople.com", ["Leighton Asia", "CIMIC Group", "Thiess"]],
+    ["ttcportals.com", ["Syneos Health", "Meltwater", "Ness Digital Engineering"]],
+    ["brightmove.com", ["Congruex", "Energy Spray Systems", "AutoAlert"]],
+    ["careerplug.com", ["Integrated Aqua Systems", "RealCraft", "Pacific Soda"]],
+    ["deel.com", ["CellPoint Digital", "ComplianceQuest", "Skylink"]],
+    ["appone.com", ["Sandy Alexander", "Food Sales East"]],
+    ["comparably.com", ["Verifone", "Contentstack"]],
+    ["fountain.com", ["Curefoods", "ACT Fibernet"]],
+    ["jobsoid.com", ["EDGE Tutor International", "Buoyancy Consultants"]],
+    ["phenompro.com", ["Phenom", "Quest Global"]],
+    ["selectminds.com", ["Virtusa", "Petrofac"]],
+    ["wizehire.com", ["StrategicSource", "HOODZ of the Lowcountry"]],
+    ["hrsmart.com", []],
+  ];
+  for (const [host, sharedBy] of cases) {
+    const why = sharedBy.length ? ` (shared by ${sharedBy.join(", ")})` : "";
+    assert.equal(extractDomain(`https://${host}/jobs/1`), null, `${host} is a platform${why}`);
+    assert.equal(extractDomain(`https://secure3.${host}/ta/1.careers`), null, `${host} subdomains too`);
+  }
+});
+
+test("isPlatformDomain still trusts real employers that share a domain with subsidiaries", () => {
+  // fedex.com carries FedEx Freight / Supply Chain / Trade Networks, lynden.com carries Alaska Marine
+  // Lines. They look like a platform to a distinct-employer count and are the opposite of one: the
+  // subsidiaries genuinely share the parent's DNS, tech stack and news, so the shared signals are
+  // correct. A rule that cannot tell these apart from an ATS would delete 2,300 correct rows.
+  for (const d of ["fedex.com", "lynden.com", "glovisusa.com", "worldpac.com", "odysseylogistics.com",
+                   "evansdelivery.com", "landstar.com", "ups.com", "expeditors.com"])
+    assert.equal(isPlatformDomain(d), false, `${d} is a real employer`);
+  // …while the vendors and the bare public suffixes are still caught.
+  for (const d of ["comeet.com", "silkroad.com", "entertimeonline.com", "cloud.sap", "us.com", "co.uk", "com.sg"])
+    assert.equal(isPlatformDomain(d), true, `${d} cannot belong to one company`);
 });
