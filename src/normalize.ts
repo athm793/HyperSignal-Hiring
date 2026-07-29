@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { countryFromLocation, usStateFromLocation } from "./geo.ts";
+import { countryFromLocation, usStateFromLocation, CC_TLDS } from "./geo.ts";
 import type { RawJob } from "./types.ts";
 
 export function jobId(source: string, externalId: string): string {
@@ -60,11 +60,79 @@ const PLATFORM_HOSTS = new Set([
   "factorialhr.com", "jobdiva.com", "bullhorn.com", "crelate.com", "manatal.com", "workforcenow.com",
   "applytojobs.com", "snaphunt.com", "turbohire.co", "skillate.com", "ceipal.com", "jobvite.com",
   "jibeapply.com", "jobs.jibe.com", "myworkday.com", "successfactors.com", "brassring.com", "kenexa.com",
+  // Found by MEASUREMENT, not by listing vendors from memory: any host storing many DISTINCT
+  // employers is an ATS, because a real employer domain carries one employer. Each of these was the
+  // stored `domain` for a crowd of unrelated companies in the live data (count in brackets), which
+  // means every one of those companies was sharing this vendor's DNS, tech stack, ads and news as if
+  // they were its own. scripts/detect-platform-domains.mjs is that measurement, kept runnable so the
+  // next vendor is caught rather than discovered by luck.
+  "comeet.com" /* 30 */, "dover.com" /* 21 */, "hibob.com" /* 18 */,
+  "recruitingbypaycor.com" /* 13 */, "ukg.net" /* 13 */, "hirebridge.com" /* 11 */,
+  "betterteam.com" /* 6 */, "salesforce-sites.com" /* 6 */, "careerspage.io" /* 5 */,
+  "saashr.com" /* 5 */,
+  // TLD variants of vendors already listed above — the list was host-exact, so personio.com was
+  // caught while personio.de was not, and ukg.com while ukg.net was not.
+  "personio.de", "comeet.co", "workable.co", "teamtailor.co",
+  // Second pass — these four came from the detector's FIRST run, after the ten above were added.
+  // Writing the list by hand had missed them; measuring found them in one command.
+  "silkroad.com" /* 5 */, "successfactors.eu" /* 5, .com was listed */,
+  "paychex.com" /* 4 */, "careerpuck.com" /* 4 */,
+  // Third pass — found only because a trial run of the backfill relabelled 1,111 FedEx postings as
+  // "paradox.ai". Their apply URLs are on fedex.paradox.ai; Paradox is a recruiting-AI vendor, not
+  // an employer. Tenstreet is a trucking-industry ATS. Both were invisible to the "many distinct
+  // companies per host" detector because these rows already carried the CORRECT employer domain —
+  // the vendor only appears in the URL. Two different lenses, two different gaps.
+  "paradox.ai", "tenstreet.com",
+  // Deliberately NOT added, though the detector surfaces them: fedex.com (10), lynden.com (7) and
+  // tcm.llc (4) carry genuine SUBSIDIARIES of one group (FedEx Freight, Alaska Marine Lines, TCM
+  // Austria). Those share a parent's domain in real life, so the shared signals are correct.
 ]);
-/** Registrable domain (naive last-two-labels) of a hostname. */
-function registrable(host: string): string {
+// Multi-label public suffixes. Taking the last two labels is wrong for every one of these: it turns
+// "acme.co.uk" into "co.uk" and "acme.us.com" into "us.com", so every company under that suffix
+// collapses onto ONE key. Since `domain` is the key every signal producer works from, those companies
+// then share each other's DNS records, tech stack, ads, subdomains, layoff notices and news.
+//
+// Measured in the live data: "us.com" was the stored domain for 29 unrelated companies (267 jobs).
+// "com.sg" and "co.uk" were there too, with fewer rows only because this dataset is mostly US .com —
+// the bug is not rare, the dataset is skewed. A UK-heavy watchlist would have collapsed wholesale.
+//
+// Most of the list is DERIVED from geo.ts's CC_TLDS (any entry containing a dot) so the two cannot
+// drift apart; the rest are commercial third-level registries and public second-levels that are not
+// part of a country's ccTLD structure and so are not in CC_TLDS. This is not the full Public Suffix
+// List — that is a 15k-entry file needing periodic refresh — but it covers the suffixes a company
+// domain realistically uses, and being wrong now costs a merged identity.
+const MULTI_LABEL_SUFFIX = new Set<string>([
+  ...Object.values(CC_TLDS).flat().filter((t) => t.includes(".")),
+  // Commercial third-level registries (they sell "yourname.us.com").
+  "us.com", "eu.com", "uk.com", "cn.com", "de.com", "gb.com", "ru.com", "sa.com", "za.com",
+  "br.com", "no.com", "se.com", "kr.com", "gr.com", "hu.com", "jpn.com", "qc.com", "uy.com", "ae.org",
+  // Public second-levels beyond the one ccTLD entry each country contributes above.
+  "org.uk", "ac.uk", "gov.uk", "net.uk", "sch.uk", "me.uk", "ltd.uk", "plc.uk",
+  "org.au", "net.au", "edu.au", "gov.au", "asn.au", "id.au",
+  "org.nz", "net.nz", "govt.nz", "ac.nz",
+  "org.in", "net.in", "ac.in", "gen.in", "ind.in", "firm.in",
+  "org.br", "net.br", "gov.br", "edu.br",
+  "or.jp", "ne.jp", "ac.jp", "go.jp", "ad.jp",
+  "or.kr", "ne.kr", "re.kr", "pe.kr", "go.kr", "ac.kr",
+  "org.za", "net.za", "web.za", "gov.za", "ac.za",
+  "org.sg", "net.sg", "edu.sg", "gov.sg",
+  "org.hk", "net.hk", "edu.hk", "gov.hk", "idv.hk",
+  "org.tw", "net.tw", "idv.tw", "gov.tw",
+  "org.mx", "net.mx", "gob.mx", "edu.mx",
+  "org.tr", "net.tr", "gov.tr", "edu.tr", "gen.tr", "web.tr",
+  "org.il", "net.il", "ac.il", "gov.il",
+  "org.cn", "net.cn", "gov.cn", "edu.cn", "ac.cn",
+  "com.pl", "org.pl", "net.pl", "com.ua", "com.ru", "com.pk", "com.np", "com.pt", "com.es",
+]);
+
+/** Registrable domain of a hostname, honouring multi-label public suffixes. */
+export function registrable(host: string): string {
   const parts = host.split(".");
-  return parts.length <= 2 ? host : parts.slice(-2).join(".");
+  if (parts.length <= 2) return host;
+  const lastTwo = parts.slice(-2).join(".");
+  // "acme.co.uk" → acme.co.uk (3 labels), not co.uk. "shop.acme.co.uk" → acme.co.uk too.
+  if (MULTI_LABEL_SUFFIX.has(lastTwo)) return parts.slice(-3).join(".");
+  return lastTwo;
 }
 /** The employer's domain from a job URL, or null for aggregator/ATS-hosted URLs. */
 export function extractDomain(url: string | null | undefined): string | null {
@@ -75,6 +143,16 @@ export function extractDomain(url: string | null | undefined): string | null {
     if (PLATFORM_HOSTS.has(reg) || PLATFORM_HOSTS.has(host)) return null;
     return reg;
   } catch { return null; }
+}
+
+/** Is a STORED domain provably not an employer's own domain? True only for a shared platform host or
+ *  a bare public suffix — i.e. values that cannot belong to one company no matter where they came
+ *  from. Used by the backfill to correct wrong rows WITHOUT touching rows it merely can't re-derive. */
+export function isPlatformDomain(domain: string | null | undefined): boolean {
+  const d = (domain ?? "").trim().toLowerCase().replace(/^www\./, "");
+  if (!d || !d.includes(".")) return false;
+  if (PLATFORM_HOSTS.has(d) || PLATFORM_HOSTS.has(registrable(d))) return true;
+  return MULTI_LABEL_SUFFIX.has(d);   // the whole stored value IS a suffix: "us.com", "co.uk", "com.sg"
 }
 
 // Common non-org leading subdomains. Stripped so an uploaded careers/host URL still resolves to the

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
-import { extractDomain, deriveCountry, fixMojibake } from "./normalize.ts";
+import { extractDomain, isPlatformDomain, deriveCountry, fixMojibake } from "./normalize.ts";
 import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
@@ -1055,7 +1055,10 @@ export function dbPurgeOrphans(): number {
 // Bump when extractDomain's rules change, to re-derive every row once. Without this the function
 // has no way to roll out a smarter extractor, which is what the old catch-all predicate was really
 // for — at the cost of never converging.
-const DOMAIN_RULES_VERSION = "1";
+// "2": the re-derive below stopped being destructive (see dbBackfillDomains), and extractDomain
+// learned multi-label public suffixes plus a dozen missing ATS hosts. Bumping this is now SAFE —
+// under version "1" it was not, and the comment above cheerfully invited the next person to do it.
+const DOMAIN_RULES_VERSION = "2";
 /** Fill in raw_jobs.domain from the posting URL. Converges: after the one-shot re-derive it only
  *  visits rows that have never been computed, so a config reload does no work at all.
  *
@@ -1066,8 +1069,8 @@ const DOMAIN_RULES_VERSION = "1";
 export function dbBackfillDomains(): number {
   const reDerive = getMeta("backfill:domain-rules") !== DOMAIN_RULES_VERSION;
   const rows = db.prepare(
-    reDerive ? "SELECT id, url FROM raw_jobs" : "SELECT id, url FROM raw_jobs WHERE domain IS NULL",
-  ).all() as { id: string; url: string }[];
+    reDerive ? "SELECT id, url, domain FROM raw_jobs" : "SELECT id, url, domain FROM raw_jobs WHERE domain IS NULL",
+  ).all() as { id: string; url: string; domain: string | null }[];
   if (!rows.length) { if (reDerive) setMeta("backfill:domain-rules", DOMAIN_RULES_VERSION); return 0; }
   // The extra predicate makes `changes` mean "actually differed", so the return value is a real
   // count of corrections rather than a count of rows visited.
@@ -1075,7 +1078,33 @@ export function dbBackfillDomains(): number {
   let changed = 0;
   db.exec("BEGIN");
   try {
-    for (const r of rows) { const d = extractDomain(r.url) ?? ""; changed += Number(upd.run(d, r.id, d).changes); }
+    // THE RE-DERIVE MUST NEVER BLANK A DOMAIN IT SIMPLY CANNOT RE-DERIVE.
+    //
+    // This used to be `extractDomain(r.url) ?? ""` for every row, which assumes the domain always
+    // came from the posting URL. It does not: sources/hiringcafe.ts:303 prefers the company's own
+    // HOMEPAGE and only falls back to the URL, so ups.com, fedex.com and expeditors.com are stored
+    // correctly while their apply links point at an ATS that extractDomain deliberately returns null
+    // for. Under the old line, bumping DOMAIN_RULES_VERSION cleared the employer domain on 6,105 of
+    // 24,957 rows — and the comment on that constant invites exactly that bump whenever the rules
+    // change. A documented procedure that destroys data is worse than an undocumented one.
+    //
+    // The rule is REPLACE ONLY WHAT IS PROVABLY WRONG. A stored domain is overwritten only when it is
+    // NULL (never computed) or fails isPlatformDomain (a shared ATS host, or a bare public suffix left
+    // by the old last-two-labels parser). Otherwise it is left exactly as it is.
+    //
+    // "a fresh derivation always wins" was tried first and was WRONG in the same direction as the old
+    // code, just less often. Measured on the 24,957-row snapshot: 1,111 FedEx postings are stored as
+    // fedex.com (correct, from the homepage) while their apply URLs live on fedex.paradox.ai — a
+    // recruiting-AI vendor. Letting the URL win relabelled all 1,111 as "paradox.ai", i.e. it took
+    // correct data and made it wrong. The URL is the WEAKER source here; it only gets to speak when
+    // the stored value has disqualified itself.
+    for (const r of rows) {
+      if (r.domain !== null && !isPlatformDomain(r.domain)) continue;   // trusted as-is
+      // "" means "computed, and there is none" — distinct from NULL ("never computed"), which is what
+      // the converging predicate above keys on.
+      const d = extractDomain(r.url) ?? "";
+      changed += Number(upd.run(d, r.id, d).changes);
+    }
     if (reDerive) setMeta("backfill:domain-rules", DOMAIN_RULES_VERSION);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
