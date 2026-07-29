@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { loadClients, seedFromYaml } from "./config.ts";
 import { startSchedules, stopSchedules } from "./scheduler.ts";
 import { backfillMatchesSteps } from "./ingest.ts";
-import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed, dbGetSettings, dbGetMeta, dbSetMeta } from "./db.ts";
+import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed, dbGetSettings, dbGetSetting, dbSetSetting } from "./db.ts";
 import { setGateProfile } from "./sources/hcGate.ts";
 import type { ClientConfig } from "./types.ts";
 
@@ -113,12 +113,12 @@ function reconcileSteps(opts: { backfill?: boolean; force?: boolean }): Array<[s
 function* reconcileMatches(opts: { backfill?: boolean; force?: boolean }): Generator<void> {
   if (opts.backfill === false) return;
   const fp = matchFingerprint(clients);
-  if (!opts.force && fp === dbGetMeta(FP_KEY)) {
+  if (!opts.force && fp === dbGetSetting(FP_KEY)) {
     console.log("[engine] match config unchanged — skipping match backfill (nothing to reconcile)");
     return;
   }
   yield* backfillMatchesSteps(clients);
-  dbSetMeta(FP_KEY, fp);
+  dbSetSetting(FP_KEY, fp);
 }
 
 /** First boot: seed YAML → DB (for new clients), then reload. */

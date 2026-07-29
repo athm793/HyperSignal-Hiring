@@ -792,7 +792,7 @@ const getSettingStmt = db.prepare("SELECT value FROM settings WHERE key = ?");
  */
 function repairStoredMojibake(): void {
   const KEY = "mojibakeRepair.v1";
-  if (dbGetMeta(KEY)) return;
+  if (dbGetSetting(KEY)) return;
   const rows = db.prepare(
     `SELECT id, company, title, location FROM raw_jobs
       WHERE company GLOB '*[Â-ô]*' OR title GLOB '*[Â-ô]*' OR location GLOB '*[Â-ô]*'`,
@@ -806,14 +806,30 @@ function repairStoredMojibake(): void {
       if (company === r.company && title === r.title && location === r.location) continue;
       upd.run(company, title, location, r.id); fixed++;
     }
-    dbSetMeta(KEY, String(Date.now()));
+    dbSetSetting(KEY, String(Date.now()));
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   if (fixed) console.log(`[jobs] repaired mis-encoded text on ${fixed} row(s)`);
 }
 
-export function dbGetMeta(key: string): string | null { const r = getSettingStmt.get(key) as { value: string } | undefined; return r ? r.value : null; }
-export function dbSetMeta(key: string, value: string): void { setSetting.run(key, value); }
+// NOT the `meta` table. These read and write `settings` — the same store the Settings screen uses —
+// and they were called dbGetMeta/dbSetMeta, sitting a few hundred lines below the private
+// getMeta/setMeta that DO use `meta`. Two names one prefix apart, two different tables.
+//
+// That is a trap with a real consequence, because `meta` is where every one-shot backfill marker
+// lives (backfill:domain-rules, backfill:fts, tech:rules, taxonomy:stamp). The next person adding a
+// backfill would import the exported, obvious-looking dbSetMeta, write their marker into `settings`
+// beside the user's webhook and speed-dial preferences, and it would work — until anything that
+// resets or exports settings touched it, at which point a completed migration would silently look
+// un-run.
+//
+// This is not hypothetical: it had already happened twice in this file. `mojibakeRepair.v1` (a
+// one-shot text repair) and engine.ts's `matchBackfillFingerprint` both live in `settings`, while
+// every other marker of the same kind — backfill:domain-rules, backfill:fts, tech:rules,
+// taxonomy:stamp — lives in `meta`. Renamed to say which store it is, so the next one lands
+// deliberately rather than by autocomplete. Every KEY is unchanged, so nothing re-migrates.
+export function dbGetSetting(key: string): string | null { const r = getSettingStmt.get(key) as { value: string } | undefined; return r ? r.value : null; }
+export function dbSetSetting(key: string, value: string): void { setSetting.run(key, value); }
 
 // ---- Account-check cache (per company → its hiring.cafe jobs, with a TTL) ----
 /** Return cached jobs for the given normalized keys that are still fresh (within ttlHours). */
