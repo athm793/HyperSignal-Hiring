@@ -146,3 +146,15 @@ test("the WARN mis-attribution cannot happen again", () => {
   // A genuine prefix match that should still work.
   assert.equal(companyEntityMatches("Home Depot", "Home Depot U.S.A, Inc."), true);
 });
+
+test("a page-furniture title cannot verify a guessed domain either", () => {
+  // domainResolver.ts:136 accepts a candidate domain when the site's own <title> matches the company
+  // name — in EITHER direction, so that title "Everhope" verifies "Everhope Oncology". The reverse
+  // direction is what made this dangerous: a candidate homepage titled "Home" would have verified
+  // itself as the company "Home Health Services", attaching a WRONG domain — and the domain is the
+  // key every signal producer works from, so one bad guess mis-targets that company entirely.
+  // Guarding companyNameMatches at the choke point closed this path as well as the WARN one.
+  assert.equal(companyNameMatches("Home", "Home Health Services"), false);
+  assert.equal(companyNameMatches("Welcome", "Welcome Break Holdings"), false);
+  assert.equal(companyNameMatches("Everhope", "Everhope Oncology"), true, "real prefix verification must still work");
+});
