@@ -27,6 +27,7 @@ const files = [
   "src/channelParity.test.ts",
   "src/domainBackfill.test.ts",
   "src/backfillMatches.test.ts",
+  "src/scheduler.test.ts",
   "src/matcher.test.ts",
   "src/config.test.ts",
   "src/sources/ats.test.ts",

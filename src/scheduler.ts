@@ -22,7 +22,9 @@ const MIN_INTERVAL_MS = 60_000;  // floor arbitrary intervals at 1 min so a typo
  *  `onFire`. Returns the stoppables so a reload can tear them down. Fully covers the three modes the
  *  UI offers — arbitrary interval, recurring times-on-days, and a one-off exact date-time — plus a raw
  *  cron passthrough. Nothing fires at boot; the first run is at the next scheduled moment. */
-function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[] {
+// Exported for tests only. The timer COUNT is the whole contract — zero means the client silently
+// never runs — and it is not observable any other way without waiting for wall-clock time.
+export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[] {
   const sched = client.schedule;
   const log = (desc: string) => console.log(`[scheduler] ${client.name} ${desc}`);
 
@@ -89,11 +91,26 @@ function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[]
   const out: Stoppable[] = [];
   for (const time of sched.times) {
     const [h, m] = time.split(":").map(Number);
-    if (!isFinite(h!) || !isFinite(m!) || h! > 23 || m! > 59) continue;
+    // Say WHY a time was dropped. These two `continue`s were silent, so a single mistyped time
+    // quietly reduced how often a client ran, and a config where EVERY time was bad left it with no
+    // schedule at all — the same silent-disable this file already refuses to allow for refreshCron.
+    if (!isFinite(h!) || !isFinite(m!) || h! > 23 || m! > 59) {
+      console.warn(`[scheduler] ${client.name} ignoring invalid time "${time}" (expected HH:MM, 00:00-23:59)`);
+      continue;
+    }
     const expr = `${m} ${h} ${domField} * ${dowField}`;
-    if (!cron.validate(expr)) continue;
+    if (!cron.validate(expr)) {
+      console.warn(`[scheduler] ${client.name} time "${time}" produced an invalid schedule "${expr}" — skipped`);
+      continue;
+    }
     out.push(cron.schedule(expr, onFire));
     log(`recurring "${expr}"`);
+  }
+  // Standard cron ORs day-of-month against day-of-week when BOTH are restricted, so setting specific
+  // dates AND specific weekdays fires on either, not on their intersection. The config schema allows
+  // both to be set, so say so rather than letting a client run far more often than intended.
+  if (domField !== "*" && dowField !== "*") {
+    console.warn(`[scheduler] ${client.name} has both days-of-month (${domField}) and days-of-week (${dowField}) set — cron treats these as OR, so it will run on EITHER, not only on days that satisfy both`);
   }
   return out;
 }
@@ -150,7 +167,22 @@ export function startSchedules(clients: ClientConfig[]): number {
     const timers = buildFetchTimers(client, () => { void fire(); });
     tasks.push(...timers);
     n += timers.length;
+    // An ACTIVE client with no timers will never fetch again, and until now nothing said so in one
+    // place. buildFetchTimers returns [] from four different branches — an invalid refreshCron, an
+    // invalid cron expression, a one-off date already in the past, and a recurring schedule whose
+    // times were all unusable — each logging its own line, which is easy to miss in a boot that
+    // prints a line per client anyway. This is the single statement of the consequence.
+    if (!timers.length) {
+      console.warn(`[scheduler] ${client.name} is ACTIVE but has no working schedule — it will never fetch on its own. Fix its schedule, or use the Fetch button to run it manually.`);
+    }
 
+    const digest = client.delivery?.schedule?.trim();
+    if (!isRealtime(client) && digest && !cron.validate(digest)) {
+      // Silently dropping this meant a scheduled-digest client kept matching jobs and never sent
+      // them: the webhook was configured, the delivery mode said "scheduled", and the queue just
+      // grew. Fail closed, but say it out loud.
+      console.warn(`[scheduler] ${client.name} delivery schedule "${digest}" is not a valid cron — NO digest will be sent and matches will queue up undelivered`);
+    }
     if (!isRealtime(client) && client.delivery?.schedule && cron.validate(client.delivery.schedule)) {
       tasks.push(cron.schedule(client.delivery.schedule, async () => {
         try {
