@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
-import { extractDomain, deriveCountry } from "./normalize.ts";
+import { extractDomain, deriveCountry, fixMojibake } from "./normalize.ts";
 import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
@@ -433,6 +433,7 @@ const CHUNK = 2000;
 const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
 
 export async function dbMigrate(): Promise<void> {
+  repairStoredMojibake();   // deferred: it calls dbGetMeta, whose statement is prepared below this block
   // 1. description: composed from the raw blob. Chunked — reading every raw at once cost +394MB heap.
   if (getMeta("backfill:description")) {
     const ids = db.prepare("SELECT id FROM raw_jobs").all() as Array<{ id: string }>;
@@ -722,6 +723,40 @@ export function dbSaveSettings(s: AppSettings): void {
 // Generic meta key/value (reuses the settings table) — e.g. the match-backfill config fingerprint that
 // lets boot skip the full match reconcile when no search/watchlist config has changed.
 const getSettingStmt = db.prepare("SELECT value FROM settings WHERE key = ?");
+/**
+ * One-time repair of rows stored before fixMojibake() existed at ingest.
+ *
+ * Some feeds serve UTF-8 that has already been decoded as Latin-1 on their side — RemoteOK does, and
+ * 19% of everything we had ingested from it showed "Universia PerÃº" where the employer is
+ * "Universia Perú". New rows are repaired in normalize.makeJob(); this fixes the history.
+ *
+ * The SQL pre-filter is only a cheap narrowing (GLOB on the lead-byte range); fixMojibake makes the
+ * real decision per row and returns the input unchanged unless the Latin-1 round-trip is provably
+ * lossless, so a false positive here costs a no-op UPDATE, never a corrupted name. Gated on a meta
+ * key so it runs once rather than re-scanning the widest table on every boot.
+ */
+function repairStoredMojibake(): void {
+  const KEY = "mojibakeRepair.v1";
+  if (dbGetMeta(KEY)) return;
+  const rows = db.prepare(
+    `SELECT id, company, title, location FROM raw_jobs
+      WHERE company GLOB '*[Â-ô]*' OR title GLOB '*[Â-ô]*' OR location GLOB '*[Â-ô]*'`,
+  ).all() as Array<{ id: string; company: string | null; title: string | null; location: string | null }>;
+  const upd = db.prepare("UPDATE raw_jobs SET company = ?, title = ?, location = ? WHERE id = ?");
+  let fixed = 0;
+  db.exec("BEGIN");
+  try {
+    for (const r of rows) {
+      const company = fixMojibake(r.company), title = fixMojibake(r.title), location = fixMojibake(r.location);
+      if (company === r.company && title === r.title && location === r.location) continue;
+      upd.run(company, title, location, r.id); fixed++;
+    }
+    dbSetMeta(KEY, String(Date.now()));
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  if (fixed) console.log(`[jobs] repaired mis-encoded text on ${fixed} row(s)`);
+}
+
 export function dbGetMeta(key: string): string | null { const r = getSettingStmt.get(key) as { value: string } | undefined; return r ? r.value : null; }
 export function dbSetMeta(key: string, value: string): void { setSetting.run(key, value); }
 
@@ -2429,6 +2464,10 @@ const ADMIN_SORTS: Record<string, string> = sortMap({
   location: "jslower(j.location)", status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
   salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)", source: "j.source",
   matches: "(SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id)",
+  // Sorting a description column alphabetically is useless; sorting it by how much text there is
+  // is not — it's how you find the records that came in without a scraped JD, which is the actual
+  // question anyone asks of that column. Empty and NULL both sort as 0.
+  description: "LENGTH(COALESCE(j.description, ''))",
 });
 export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
   const { clause, params } = adminWhere(f);

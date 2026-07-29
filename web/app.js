@@ -4510,23 +4510,31 @@ async function loadAdmin(opts) {
   wireSortHeaders("#viewAdmin thead", "data-asort", () => adm.sort, () => adm.dir,
     (k, d) => { adm.sort = k; adm.dir = d; adm.offset = 0; loadAdmin(); });
   $("admRows").querySelectorAll(".adm-cb").forEach(cb => cb.onchange = () => { cb.checked ? adm.sel.add(cb.dataset.id) : adm.sel.delete(cb.dataset.id); admPaintSel(); });
-  $("admRows").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => admOpenEdit(b.dataset.edit));
-  $("admRows").querySelectorAll("[data-del]").forEach(b => b.onclick = () => admDeleteOne(b.dataset.del, b.dataset.label));
+  $("admRows").querySelectorAll("[data-edit]").forEach(b => b.onclick = (e) => { e.stopPropagation(); admOpenEdit(b.dataset.edit); });
+  $("admRows").querySelectorAll("[data-del]").forEach(b => b.onclick = (e) => { e.stopPropagation(); admDeleteOne(b.dataset.del, b.dataset.label); });
+  // The whole row opens the record. Inner controls (checkbox, the two links, Edit/Delete, Show more)
+  // must not also open it, so the handler ignores clicks that landed on something interactive.
+  $("admRows").querySelectorAll("tr[data-open]").forEach(tr => {
+    tr.onclick = (e) => { if (e.target.closest("a,button,input,label")) return; admOpenEdit(tr.dataset.open); };
+    tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); admOpenEdit(tr.dataset.open); } };
+  });
   $("admSelAll").checked = false; admPaintPager(); admPaintSel();
 }
 function admRowHtml(r, i) {
-  return `<tr style="--i:${i}">
+  // Cells now truncate on one line rather than wrapping, so anything that can be cut carries a tooltip
+  // with the full value — truncation must never be the same thing as losing the information.
+  return `<tr style="--i:${i}" data-open="${esc(r.id)}" tabindex="0" role="button" aria-label="Open ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}">
     <td><input type="checkbox" class="adm-cb" aria-label="Select ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
-    <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
-    <td class="role">${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
+    <td class="company"${r.company ? ` data-tip="${esc(r.company)}"` : ""}>${r.company ? `<span class="co-name">${esc(r.company)}</span>` : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
+    <td class="role" data-tip="${esc(r.title || "")}">${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
     ${jdCell(r.description)}
-    <td style="white-space:nowrap">${fmtSalary(r)}</td>
-    <td>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
+    <td>${fmtSalary(r)}</td>
+    <td${r.location ? ` data-tip="${esc(r.location)}"` : ""}>${esc(r.location) || '<span style="color:var(--faint)">—</span>'}</td>
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
     <td>${r.matchCount ? `<span class="chip client" data-tip="${esc(r.clients || "")}">${r.matchCount}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
-    <td style="white-space:nowrap">${fmtAgoHtml(r.postedAt)}</td>
-    <td style="white-space:nowrap"><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
+    <td>${fmtAgoHtml(r.postedAt)}</td>
+    <td><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
   </tr>`;
 }
 function admPaintPager() {

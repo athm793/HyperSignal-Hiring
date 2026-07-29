@@ -124,6 +124,24 @@
   :where(.side-item, .od-btn, .ms-btn, .tri-btn, .linklike, .jd-toggle, .tip, .adm-act, .dom-auto, .co-addom):active:not(:disabled) { transform: translateY(1px); }
   .pill.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
 
+  /* The second sweep of the same rule. Measured on the Jobs database: 10 more control shapes still had
+     no :hover and/or no :active — the search box, the Fuzzy and select-page checkboxes, both pager
+     buttons, every sortable header (hover yes, press no), and the per-row checkboxes and links. A
+     control that does not acknowledge the pointer reads as disabled, and a text field is a control. */
+  :where(input[type="text"], input[type="search"], input[type="url"], input[type="date"], input[type="number"], textarea):not(:disabled):not(:focus):hover {
+    border-color: var(--line); }
+  :where(input[type="checkbox"], input[type="radio"]):not(:disabled):hover { border-color: var(--accent-line); cursor: pointer; }
+  :where(input[type="checkbox"], input[type="radio"]):not(:disabled):active { transform: translateY(1px); }
+  /* Sortable headers already lit on hover; they just never acknowledged the click that reorders
+     several thousand rows — the one place feedback matters most. */
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]):active { transform: translateY(1px); }
+  tbody :where(td.role a, td.company .dom):active { transform: translateY(1px); }
+  /* A row that opens a record on click is a control, so it presses like one. */
+  tbody tr[data-open]:active { background: var(--row-active, var(--row-hover)); }
+  /* (The pager buttons need nothing here — `.pager button:hover:not(:disabled)` and
+     `.pager button:active:not(:disabled)` above already cover them. They only looked bare to the
+     audit probe because Prev is legitimately disabled on page 1.) */
+
   /* ── One-line control bar: picker + quick filters + actions ── */
   /* width: max-content — a bordered box must never be wider than what is inside it. On the Signals
      Checks and Companies sub-tabs this bar holds ONE 172px control, so at full width it rendered a
@@ -193,6 +211,42 @@
   .chip.closed { background: #f3f4f6; color: #9ca3af; }
   td.company .dom { display: block; font-size: 11px; font-weight: 400; color: var(--accent); margin-top: 2px; }
   td.company .dom:hover { text-decoration: underline; }
+
+  /* A data table whose rows are all different heights cannot be scanned — the eye has no rhythm to
+     follow. Fixed layout makes the <colgroup> widths authoritative, and every variable-length cell
+     then truncates on one line instead of wrapping. Measured before: rows 70–151px on one page.
+     The long/description column stays flexible and keeps its own line clamp. */
+  table.fixed-cols { table-layout: fixed; }
+  table.fixed-cols tbody td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.fixed-cols thead th { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Company carries a domain sub-line, so it is the one two-line cell — but each of those two lines
+     clips on its own, so "KLN Logistics Group" occupies one line rather than growing the whole row. */
+  table.fixed-cols td.company { white-space: normal; }
+  table.fixed-cols td.company .co-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  table.fixed-cols td.company .dom { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  table.fixed-cols td.jd-col { white-space: normal; }
+  /* Reserve the row's height so a description that is shorter than the clamp does not shrink its row.
+     Two lines of .jd-prev (11.5px / 1.45) plus the toggle — the same box whether full, short or empty. */
+  table.fixed-cols tbody tr { height: 58px; }
+  table.fixed-cols tbody td { max-width: 0; }   /* let the colgroup, not the content, decide the width */
+
+  /* The whole row opens the record. The Actions column is the 11th of 11 and sits off-screen until you
+     scroll right, so making it the only way in stranded the primary action of the surface. */
+  table.fixed-cols tbody tr[data-open] { cursor: pointer; }
+  table.fixed-cols tbody tr[data-open]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+  /* Eleven columns cannot legibly fit the content pane, so this table does scroll sideways — which the
+     standard allows, provided it scrolls inside its own container and the page body never does.
+     What it does NOT allow is losing your place: pin the checkbox and Company so the row you are
+     reading still says whose job it is once you have scrolled out to Posted and Actions. */
+  table.adm-tbl :where(th, td):nth-child(1) { position: sticky; left: 0; z-index: 2; }
+  table.adm-tbl :where(th, td):nth-child(2) { position: sticky; left: 34px; z-index: 2; }
+  table.adm-tbl tbody :where(td:nth-child(1), td:nth-child(2)) { background: var(--canvas, #fff); }
+  table.adm-tbl tbody tr:hover :where(td:nth-child(1), td:nth-child(2)) { background: var(--row-hover); }
+  table.adm-tbl thead :where(th:nth-child(1), th:nth-child(2)) { z-index: 3; background: #fcfcfd; }
+  /* A hairline marking where the pinned pair ends. A border, deliberately not a box-shadow: cards at
+     rest are flat here, and a shadow on a resting cell is the thing the elevation rule exists to stop. */
+  table.adm-tbl :where(th, td):nth-child(2) { border-right: 1px solid var(--line2); }
   .src { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; text-transform: capitalize; }
 
   .pager { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; border-top: 1px solid var(--line2); gap: 12px; }
@@ -1218,3 +1272,14 @@
     box-shadow: var(--elev-3); transition: top var(--dur-fast); }
   .skip-link:focus { top: 8px; }
   main:focus { outline: none; }
+
+  /* ── Restore tabular numerals to controls ───────────────────────────────────────────────────────
+     `html, body` sets font-variant-numeric: tabular-nums, but 22 rules in this stylesheet use the
+     `font:` shorthand (nearly always `font: inherit` to stop buttons and inputs falling back to the
+     UA font). The shorthand RESETS every font-* longhand it does not name, so each of those silently
+     reverted to proportional digits — which is precisely the layout shift the tabular rule exists to
+     prevent: a page-size dropdown reading "15 / page" changed width when it became "100 / page".
+     Declared last, with :is() so the specificity matches the class selectors it has to override. */
+  :is(button, input, select, textarea, .btn, .pill, .chip, .od-btn, .od-val, .ms-btn, .adm-act,
+      .seg button, .seg2 button, .sched-chip, .tip, .jd-toggle) {
+    font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1; }

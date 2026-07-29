@@ -27,9 +27,19 @@ function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[]
   const log = (desc: string) => console.log(`[scheduler] ${client.name} ${desc}`);
 
   if (!sched) { // legacy / unset → single cron (default hourly)
-    const expr = client.refreshCron && cron.validate(client.refreshCron) ? client.refreshCron : "0 * * * *";
-    log(`refreshes "${expr}"`);
-    return [cron.schedule(expr, onFire)];
+    // An UNSET cron means "use the default"; a cron that is set but does not parse means the user
+    // asked for something specific and got it wrong, and those are not the same thing. This branch
+    // used to collapse both onto the hourly default, so a typo silently scheduled a scrape every
+    // hour — the loudest possible failure, arrived at silently. The schedule.mode === "cron" branch
+    // below already fails closed on the same input; match it, and say why.
+    const expr = client.refreshCron?.trim();
+    if (expr && !cron.validate(expr)) {
+      console.warn(`[scheduler] ${client.name} invalid refreshCron "${expr}" — skipped (fix it, or clear it to fall back to hourly)`);
+      return [];
+    }
+    const use = expr || "0 * * * *";
+    log(`refreshes "${use}"`);
+    return [cron.schedule(use, onFire)];
   }
 
   if (sched.mode === "cron") {

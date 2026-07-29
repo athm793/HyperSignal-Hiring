@@ -98,13 +98,41 @@ export function normalizeOrgDomain(input: string | null | undefined): string {
 }
 
 /** Build a normalized RawJob, filling id/state/remote consistently. */
+/** Mojibake signature: a lead byte from the UTF-8 range immediately followed by a continuation byte,
+ *  both sitting in the page as separate Latin-1 characters. */
+const MOJIBAKE = /[Â-ô][-¿]/;
+
+/**
+ * Repair text that arrived as UTF-8 bytes reinterpreted as Latin-1 — "Universia Perú" delivered as
+ * "Universia PerÃº", "شُعلة" as "Ø´ÙØ¹ÙØ©".
+ *
+ * This is NOT our decode bug: Response.text() is always UTF-8 per spec. RemoteOK's public API serves
+ * the double-encoded bytes itself (verified live: 5 of 100 current items), and 19% of everything we
+ * had ingested from it was garbled in company/title/location. Any feed can do this, so the repair
+ * lives here, at the one point every source funnels through, rather than in one adapter.
+ *
+ * Deliberately conservative — mis-"fixing" good text is worse than leaving bad text alone:
+ *   • the string must match the mojibake byte-pair signature;
+ *   • the Latin-1 round-trip must produce no U+FFFD, i.e. the bytes really were valid UTF-8;
+ *   • re-encoding the result must reproduce the input exactly, so the transform is provably lossless.
+ * Genuine Latin-1 text like "Café" fails the first two tests and is returned untouched.
+ */
+export function fixMojibake(s: string | null | undefined): string | null {
+  if (!s) return s ?? null;
+  if (!MOJIBAKE.test(s)) return s;
+  const decoded = Buffer.from(s, "latin1").toString("utf8");
+  if (decoded.includes("�")) return s;
+  if (Buffer.from(decoded, "utf8").toString("latin1") !== s) return s;
+  return decoded;
+}
+
 export function makeJob(input: {
   source: string; externalId: string; title: string;
   company?: string | null; location?: string | null;
   url: string; postedAt?: string | null; remote?: boolean;
   domain?: string | null; dedupKey?: string | null; expiresAt?: string | null; status?: "open" | "closed"; raw?: unknown;
 }): RawJob {
-  const location = input.location ?? null;
+  const location = fixMojibake(input.location ?? null);
   // Canonical identity of the posting: the source's own collapse key (same role across ATS boards) if
   // given, else the apply URL (same posting via different sources/scans), else the source-scoped id.
   const dedupKey = ((input.dedupKey && input.dedupKey.trim())
@@ -114,8 +142,8 @@ export function makeJob(input: {
     id: jobId(input.source, input.externalId),
     source: input.source,
     externalId: input.externalId,
-    title: (input.title ?? "").trim(),
-    company: input.company?.trim() || null,
+    title: fixMojibake((input.title ?? "").trim()) ?? "",
+    company: fixMojibake(input.company?.trim() || null),
     location,
     state: deriveState(location),
     country: deriveCountry(location), // no structured state on this input — deriveCountry derives it

@@ -515,9 +515,17 @@
       <div class="panel">
         <div class="panel-head"><h2>Job records</h2><span class="meta" id="admMeta"></span></div>
         <div class="tbl-scroll" id="admScroll">
-          <table>
+          <table class="fixed-cols adm-tbl">
+            <!-- Explicit widths, honoured because the table is `table-layout: fixed`. Without them the
+                 browser sized every column to its content, squeezing Role to 88px and Location to 94px
+                 so both wrapped to 4 lines — rows ranged 70px to 151px on a single page. -->
+            <colgroup>
+              <col style="width:34px"><col style="width:140px"><col style="width:165px"><col style="width:195px">
+              <col style="width:76px"><col style="width:126px"><col style="width:64px"><col style="width:92px">
+              <col style="width:64px"><col style="width:72px"><col style="width:92px">
+            </colgroup>
             <thead><tr>
-              <th scope="col" style="width:26px"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-asort="salary">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
+              <th scope="col"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h" data-asort="description">Job description</th><th scope="col" data-asort="salary">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
             </tr></thead>
             <tbody id="admRows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
           </table>

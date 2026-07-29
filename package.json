@@ -15,7 +15,7 @@
     "probe:browser": "tsx src/probeBrowser.ts",
     "cycle": "tsx src/cli.ts cycle",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/geo.test.ts src/signals/company.test.ts src/signals/classify.test.ts",
+    "test": "node scripts/test.mjs",
     "merge:webappanalyzer": "tsx scripts/merge-webappanalyzer.mts",
     "cache:webappanalyzer": "tsx scripts/cache-webappanalyzer.mts"
   },

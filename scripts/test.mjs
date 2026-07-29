@@ -1,0 +1,29 @@
+// Test runner. Its whole job is to point SIGNAL_DB somewhere disposable BEFORE any test file loads.
+//
+// Why this exists: src/db.ts defaults to data/signals.db and runs its schema/migration block at MODULE
+// LOAD. Several test files import a module that transitively imports db.ts (company.test.ts -> company.ts
+// -> db.ts), so a plain `tsx --test src/**` opens the real 1.1GB production database and migrates it.
+// That is how `npm test` silently added two indexes to production during a UI audit — harmless that
+// time, but the same path would have run a data-repair migration against real rows.
+//
+// Setting the variable inside package.json is not portable across shells, and setting it inside a test
+// file is too late — the import graph is resolved first. A launcher is the only place early enough.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const dir = mkdtempSync(join(tmpdir(), "signal-engine-test-"));
+process.env.SIGNAL_DB = join(dir, "test.db");
+process.env.CLIENTS_DIR = join(dir, "clients-none");   // never the real watchlists either
+
+const files = [
+  "src/geo.test.ts",
+  "src/normalize.test.ts",
+  "src/signals/company.test.ts",
+  "src/signals/classify.test.ts",
+];
+
+const r = spawnSync("npx", ["tsx", "--test", ...files], { stdio: "inherit", shell: process.platform === "win32" });
+try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+process.exit(r.status ?? 1);
