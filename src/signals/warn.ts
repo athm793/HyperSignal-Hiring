@@ -22,7 +22,8 @@ const NY_URL = "https://dol.ny.gov/warn-notices";
 export interface WarnRow {
   id: string; company: string; state: string; city: string;
   jobs: number | null; isClosure: boolean; isTemporary: boolean;
-  date: string;        // notice date, else effective date
+  date: string;        // sort/display anchor: notice date, else effective date
+  notice: string;      // the notice date ALONE — "" when the filing didn't carry one
   effective: string;   // effective date (may be future)
   source: "aggregate" | "NY";
 }
@@ -95,7 +96,7 @@ async function fetchAggregate(): Promise<WarnRow[]> {
       company, state: at(row, cp), city: at(row, cl),
       jobs: isFinite(jobs) && jobs > 0 ? jobs : null,
       isClosure: truthy(at(row, ccl)), isTemporary: truthy(at(row, ct)),
-      date, effective, source: "aggregate",
+      date, notice, effective, source: "aggregate",
     });
   }
   return out;
@@ -113,7 +114,7 @@ async function fetchNY(): Promise<WarnRow[]> {
     const date = toIsoDate(cells[2] ?? ""); // NY renders M/D/YYYY → normalize so it sorts/compares as ISO
     const t = new Date(date).getTime();
     if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue;
-    out.push({ id: `ny:${squash(cells[0]!)}:${date}`, company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, effective: "", source: "NY" });
+    out.push({ id: `ny:${squash(cells[0]!)}:${date}`, company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, notice: date, effective: "", source: "NY" });
   }
   return out;
 }
@@ -146,6 +147,10 @@ function summarize(r: WarnRow): string {
   return `${kind} — ${n}${temp}`;
 }
 
+// A displayed date must say which date it is: an undated filing shows its effective date,
+// which is usually in the future, and printing it bare reads as "this already happened".
+const dateLabel = (h: WarnRow) => (h.notice ? h.date : `effective ${h.date}`);
+
 export const warnProducer: SignalProducer = {
   key: "warn",
   label: "WARN layoff notices",
@@ -169,22 +174,28 @@ export const warnProducer: SignalProducer = {
 
     const facts: Record<string, string> = {
       WARN: hits.length
-        ? `${hits.length} notice${hits.length === 1 ? "" : "s"} — latest: ${summarize(hits[0]!)} (${hits[0]!.state}, ${hits[0]!.date})`
+        ? `${hits.length} notice${hits.length === 1 ? "" : "s"} — latest: ${summarize(hits[0]!)} (${hits[0]!.state}, ${dateLabel(hits[0]!)})`
         : "no notices on the current lists (43 states + DC)",
     };
     const signals: SignalDraft[] = hits.slice(0, 3).map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
-      title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${h.date})`,
-      company, observedAt: h.date || null, // preserve the notice date as the event date (was dropped → null)
+      title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${dateLabel(h)})`,
+      // The event date is the date the notice was FILED. `h.date` falls back to the effective date
+      // when a filing carries no notice date, and an effective date is routinely in the future — two
+      // production signals claimed to have been observed 11 and 35 days from now, which sorts a
+      // layoff that has not happened above everything that has. When the filing date is unknown, say
+      // so with null; detail.effectiveDate still carries the real value.
+      company, observedAt: h.notice || null,
       // Source link: NY notices have an official state listing; everything else links the public
       // aggregate dataset the notice came from (per-notice URLs aren't in the feeds).
       url: h.state === "NY" ? "https://dol.ny.gov/warn-notices" : "https://layoffdata.com/data/",
       detail: {
         listedAs: h.company, summary: summarize(h), jobsAffected: h.jobs, type: h.isClosure ? "closure" : "layoff",
-        temporary: h.isTemporary, state: h.state, city: h.city, noticeDate: h.date, effectiveDate: h.effective || null, source: h.source,
+        // noticeDate is the filing date or nothing — never the effective date wearing its label.
+        temporary: h.isTemporary, state: h.state, city: h.city, noticeDate: h.notice || null, effectiveDate: h.effective || null, source: h.source,
       },
     }));
     return { facts, signals,
-      flag: { hit: hits.length > 0, summary: hits.length ? `WARN: ${summarize(hits[0]!)} (${hits[0]!.state}, ${hits[0]!.date})` : "No recent WARN notices" } };
+      flag: { hit: hits.length > 0, summary: hits.length ? `WARN: ${summarize(hits[0]!)} (${hits[0]!.state}, ${dateLabel(hits[0]!)})` : "No recent WARN notices" } };
   },
 };
