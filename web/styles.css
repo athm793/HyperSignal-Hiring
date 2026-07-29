@@ -43,7 +43,7 @@
     font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1;
     -webkit-font-smoothing: antialiased; }
   /* Keyboard focus ring on every interactive surface (was inputs-only) */
-  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], .tlb-row, .tech-res-row, .co-row, .job-row, .sig-row):focus-visible {
+  :where(button, .pill, .btn, a, .side-item, .seg button, .tri-btn, th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort], .tlb-row, .tech-res-row, .co-row, .job-row, .sig-row):focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
   /* App shell: viewport-locked so the page chrome (tabs, stats, filters) stays put and
      only the results region scrolls. Falls back to normal page scroll on narrow screens. */
@@ -128,13 +128,15 @@
      no :hover and/or no :active — the search box, the Fuzzy and select-page checkboxes, both pager
      buttons, every sortable header (hover yes, press no), and the per-row checkboxes and links. A
      control that does not acknowledge the pointer reads as disabled, and a text field is a control. */
-  :where(input[type="text"], input[type="search"], input[type="url"], input[type="date"], input[type="number"], textarea):not(:disabled):not(:focus):hover {
+  /* Every text-entry type, not a hand-picked subset: `time` and `datetime-local` were missing, which
+     is exactly the two the schedule builder uses, so its inputs were the only dead ones left. */
+  :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="submit"]):not([type="button"]), textarea):not(:disabled):not(:focus):hover {
     border-color: var(--line); }
   :where(input[type="checkbox"], input[type="radio"]):not(:disabled):hover { border-color: var(--accent-line); cursor: pointer; }
   :where(input[type="checkbox"], input[type="radio"]):not(:disabled):active { transform: translateY(1px); }
   /* Sortable headers already lit on hover; they just never acknowledged the click that reorders
      several thousand rows — the one place feedback matters most. */
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]):active { transform: translateY(1px); }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort]):active { transform: translateY(1px); }
   tbody :where(td.role a, td.company .dom):active { transform: translateY(1px); }
   /* The last controls the sweep found with no press state: the scope segmented control on System
      (which also had no hover at all), the per-row delete on Account Checking, the signal dismiss,
@@ -142,6 +144,27 @@
   :where(.seg2 button, .hc-mode button):not(.active):hover { background: var(--row-hover); color: var(--ink); }
   :where(.seg2 button, .hc-mode button):active { transform: translateY(1px); }
   :where(.ac-row-del, .sig-dismiss, .sig-src a, a.sig-src):active { transform: translateY(1px); }
+  /* The ALL / ANY combinator in the advanced-filter builder is a segmented control like any other. */
+  .qb-comb button:not(.active):hover { background: var(--row-hover); color: var(--ink); }
+  .qb-comb button:active { transform: translateY(1px); }
+  /* A bare <a> inside a drawer — the job drawer renders the employer domain as an unclassed link, so
+     none of the class-based link rules reached it. Same for the check-results grid's "view" link. */
+  :where(.drawer, table.ac) a:not([class]):hover { text-decoration: underline; }
+  :where(.drawer, table.ac) a:not([class]):active { transform: translateY(1px); }
+  /* The two "Back to saved checks" buttons in the Account Checking wizard. */
+  .ac-back:hover { background: var(--row-hover); }
+  .ac-back:active { transform: translateY(1px); }
+  /* The schedule builder's mode switcher (Every… / At set times / Once) is a segmented control like
+     the others, and its remove-a-time button is a control like any other. */
+  .sched-modes button:not(.active):hover { background: var(--row-hover); color: var(--ink); }
+  .sched-modes button:active, .sched-x:active { transform: translateY(1px); }
+  .sched-x:hover { background: var(--row-hover); color: var(--bad, #dc2626); }
+  /* The domain link is styled per-parent (`td.company .dom`), so the Companies table's own domain
+     cell — a td.co-dom-cell, not a td.company — was never covered. Key off the element's own class. */
+  a.dom:hover { text-decoration: underline; }
+  a.dom:active { transform: translateY(1px); }
+  /* "+ condition" / "+ group" in the filter builder had hover but no press. */
+  .qb-add button:active { transform: translateY(1px); }
   /* The ALREADY-SELECTED segment of a segmented control is deliberately left without hover/press:
      it is the current state, clicking it is a no-op, and lighting it up on hover suggests otherwise.
      The audit probe still reports it; that is the one accepted exemption in the app. */
@@ -245,8 +268,14 @@
   table.fixed-cols .sig-srcrow td { height: auto; }
   table.fixed-cols tbody tr.sig-srcrow { height: auto; }
   /* Reserve the row's height so a description that is shorter than the clamp does not shrink its row.
-     Two lines of .jd-prev (11.5px / 1.45) plus the toggle — the same box whether full, short or empty. */
-  table.fixed-cols tbody tr { height: 58px; }
+     Two lines of .jd-prev (11.5px / 1.45) plus the toggle — the same box whether full, short or empty.
+     Scoped to the two job tables that carry a description preview: applying it to every fixed-cols
+     table would have inflated the much denser check-results grid from 38px rows to 58px. */
+  table:where(.adm-tbl, .post-tbl) tbody tr { height: 58px; }
+  /* The check-results grid expands a role inline to read the scraped JD — that cell must be free to
+     grow, and its row with it, or opening the <details> would clip the text it just revealed. */
+  table.ac td:has(.ac-desc), table.ac td:has(.ac-desc) * { white-space: normal; overflow: visible; }
+  table.ac tr:has(details[open]) { height: auto; }
   table.fixed-cols tbody td { max-width: 0; }   /* let the colgroup, not the content, decide the width */
 
   /* The whole row opens the record. The Actions column is the 11th of 11 and sits off-screen until you
@@ -488,11 +517,11 @@
      rows — the header even took .sorted and aria-sort — while nothing on screen said so, which reads
      as the table shuffling itself. The focus-ring rule at the top of this file already lists all six;
      these four now match it. */
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]) { cursor: pointer; user-select: none; }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]):hover { color: var(--ink); }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]).sorted { color: var(--accent); }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort])[aria-sort="descending"]::after { content: " ▾"; }
-  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort])[aria-sort="ascending"]::after { content: " ▴"; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort]) { cursor: pointer; user-select: none; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort]):hover { color: var(--ink); }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort]).sorted { color: var(--accent); }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort])[aria-sort="descending"]::after { content: " ▾"; }
+  :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort])[aria-sort="ascending"]::after { content: " ▴"; }
 
   /* Triage: star / hide / NEW */
   .col-triage { width: 52px; white-space: nowrap; }

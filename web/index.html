@@ -267,9 +267,13 @@
         <div class="empty" id="empty" style="display:none">No matches for these filters.</div>
       </div>
       <div class="tbl-scroll" id="coScroll" role="tabpanel" aria-labelledby="postTabCompanies" style="display:none">
-        <table>
+        <table class="fixed-cols">
+          <colgroup>
+            <col style="width:200px"><col style="width:170px"><col style="width:86px"><col style="width:106px">
+            <col><col style="width:96px"><col style="width:88px">
+          </colgroup>
           <thead><tr id="coHead">
-            <th scope="col" data-sort="company">Company</th><th scope="col">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score" data-tip="Hiring activity only: open roles x3, plus roles posted in the last 14 days x2, plus repeat listings x2. Sales signals are not in it.">Hiring score</th><th scope="col">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
+            <th scope="col" data-sort="company">Company</th><th scope="col" data-sort="domain">Domain</th><th scope="col" data-sort="openRoles">Open roles</th><th scope="col" data-sort="score" data-tip="Hiring activity only: open roles x3, plus roles posted in the last 14 days x2, plus repeat listings x2. Sales signals are not in it.">Hiring score</th><th scope="col" data-sort="monitors">Monitors</th><th scope="col" data-sort="salary">Max salary</th><th scope="col" data-sort="lastSeen">Last seen</th>
           </tr></thead>
           <tbody id="coRows"><tr><td colspan="7" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -439,7 +443,7 @@
         <button class="pill adv-btn" id="acAdvBtn" data-scope="checking" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="acAdvBadge" hidden>0</span></button>
       </div>
       <div class="ac-results" id="acResults">
-        <table class="ac"><thead><tr><th scope="col">Your account</th><th scope="col">Matched company</th><th scope="col">Role</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
+        <table class="ac fixed-cols"><colgroup><col style="width:170px"><col style="width:190px"><col><col style="width:180px"><col style="width:76px"><col style="width:60px"></colgroup><thead id="acResHead"><tr><th scope="col" data-acsort="input_company">Your account</th><th scope="col" data-acsort="matched_company">Matched company</th><th scope="col" data-acsort="title">Role</th><th scope="col" data-acsort="location">Location</th><th scope="col" data-acsort="status">Status</th><th scope="col" data-acsort="url">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
         <div class="pager" id="acPager" hidden>
           <span class="info" id="acPageInfo"></span>
           <div class="ctrls"><button id="acPagePrev" type="button">‹ Prev</button><span class="page" id="acPageNum"></span><button id="acPageNext" type="button">Next ›</button></div>

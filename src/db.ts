@@ -2365,6 +2365,10 @@ export interface CompanyFilter { client?: string; clients?: string[]; signalFlag
 const COMPANY_SORTS: Record<string, string> = sortMap({
   score: "score", company: "jslower(j.company)", openRoles: "openRoles", roles: "roles",
   lastSeen: "lastSeen", firstSeen: "firstSeen", salary: "maxSalary",
+  // The two columns the Companies table displayed but would not sort by. Sorting on `domains` groups
+  // the ones still missing a website together, which is exactly what the Resolve-domains flow needs.
+  domain: "jslower(COALESCE(NULLIF(GROUP_CONCAT(DISTINCT NULLIF(j.domain, '')), ''), cd.domain))",
+  monitors: "jslower(GROUP_CONCAT(DISTINCT m.client))",
 });
 /** One row per hiring company in scope: open roles, monitors that flagged it, salary ceiling, a repeat
  *  flag, first/last seen, and a hiring-signal SCORE (more open roles + repeats + recent posting velocity

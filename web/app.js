@@ -4340,9 +4340,32 @@ const AC_PAGE = 15;
 // tables — so reusing it here would scroll a different screen. Instant, not smooth: the one
 // smooth-scroll in the app is already flagged as ignoring prefers-reduced-motion.
 const acScrollTop = () => $("acResults")?.scrollTo({ top: 0 });
+// Column sort for the check-results grid. Applied to the WHOLE filtered set before the page is
+// sliced, so it reorders every hit rather than shuffling the 15 rows you happen to be looking at.
+// Client-side is right here: the hits already live in memory (acDetail.hits) and a finished check is
+// a fixed snapshot, so there is nothing to re-query.
+let acSort = { key: null, dir: "asc" };
+const AC_SORT_KEYS = {
+  input_company: (h) => (h.input_company || "").toLowerCase(),
+  matched_company: (h) => (h.matched_company || "").toLowerCase(),
+  title: (h) => (h.title || "").toLowerCase(),
+  location: (h) => (h.location || "").toLowerCase(),
+  // Lifecycle order, not alphabetical — "open" before "closed" is the useful reading.
+  status: (h) => (h.status === "closed" ? 1 : 0),
+  url: (h) => (h.url || "").toLowerCase(),
+};
 function acVisibleHits() {
   const tree = state.adv.checking;
-  return advHasConds(tree) ? acDetail.hits.filter(h => evalQueryTree(tree, h, !!tree.caseSensitive)) : acDetail.hits;
+  const hits = advHasConds(tree) ? acDetail.hits.filter(h => evalQueryTree(tree, h, !!tree.caseSensitive)) : acDetail.hits;
+  const key = acSort.key && AC_SORT_KEYS[acSort.key];
+  if (!key) return hits;
+  const sign = acSort.dir === "asc" ? 1 : -1;
+  // Copy before sorting: acDetail.hits is the live array the stream appends to, and sorting it in
+  // place would reorder the source of truth as a side effect of looking at it.
+  return [...hits].sort((a, b) => {
+    const x = key(a), y = key(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * sign;
+  });
 }
 function acRenderResults() {
   const body = $("acResultsBody");
@@ -4353,6 +4376,8 @@ function acRenderResults() {
   body.innerHTML = page.length
     ? page.map(acHitRow).join("")
     : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : advHasConds(tree) ? "No openings match the advanced filter." : "No matching openings for these companies + filters."}</td></tr>`;
+  wireSortHeaders("#acResHead", "data-acsort", () => acSort.key, () => acSort.dir,
+    (k, d) => { acSort = { key: k, dir: d }; acOffset = 0; acRenderResults(); });
   const pager = $("acPager");
   if (pager) {
     pager.hidden = hits.length <= AC_PAGE;
