@@ -713,7 +713,7 @@ async function loadMatches(opts) {
         <button class="tri-btn tri-hide" data-hide="${esc(r.id)}" data-tip="Not interested (hide)" aria-label="Hide">${icon('hide')}</button>
       </td>
       <td class="col-client">${(r.clients ? r.clients.split(",") : (r.client ? [r.client] : [])).map(c => `<span class="chip client">${esc(c)}</span>`).join(" ")}</td>
-      <td class="company">${r.company ? esc(r.company) : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ''}</td>
+      ${companyCellHtml(r.company, r.domain)}
       <td class="role">${isNew(r.matchedAt, lastSeen) ? '<span class="chip new">NEW</span> ' : ''}${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
       ${jdCell(r.description)}
       <td class="col-salary" style="white-space:nowrap">${fmtSalary(r)}</td>
@@ -1174,7 +1174,7 @@ async function loadSignals(opts) {
     const safeUrl = s.url && /^https?:\/\//i.test(s.url) ? s.url : "";
     return `<tr class="sig-row" data-id="${s.id}" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgoHtml(s.observedAt || s.createdAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
+      ${companyCellHtml(s.company, s.domain, { emptyDash: false })}
       <td><span class="sig-pill sig-cat-${esc(sigCategory(s.type))}" data-tip="${esc(sigExplain(s.type) || s.type)}">${esc(sigLabel(s.type))}</span></td>
       <td><div class="sig-title">${safeUrl
         ? `<a class="sig-src" href="${esc(safeUrl)}" target="_blank" rel="noopener" data-tip="Open the source where this signal was found">${esc(s.title)} ${icon("external")}</a>`
@@ -1271,7 +1271,7 @@ async function renderCurrentSignalsFallback() {
   $("sigFallbackNote").innerHTML = 'No signal <b>changes</b> to report yet — showing the <b>current</b> signals for your tracked companies. This feed fills with new rows as things change (a company starts running ads, switches hiring tools, raises money…).';
   $("sigRows").innerHTML = d.items.map((s, i) => `<tr class="sig-row sig-current" style="--i:${i}">
       <td style="white-space:nowrap">${fmtAgoHtml(s.checkedAt)}</td>
-      <td class="company">${s.company ? esc(s.company) : (s.domain ? "" : '<span class="none">—</span>')}${s.domain ? `<a class="dom" href="https://${esc(s.domain)}" target="_blank" rel="noopener">${esc(s.domain)}</a>` : ""}</td>
+      ${companyCellHtml(s.company, s.domain, { emptyDash: false })}
       <td><span class="sig-pill pill-cur">${esc(PRODUCER_LABELS[s.producer] || s.producer)}</span></td>
       <td><div class="sig-title">${esc(s.summary || "—")}</div></td>
       <td><span class="chip" style="background:var(--accent-soft);color:var(--accent)">now</span></td>
@@ -1850,7 +1850,7 @@ function postTabHtml(tab) {
   $("coCopy").style.display = showCo ? "" : "none";
   if (!showCo) bulkExit(); // leaving the Companies sub-tab drops any bulk selection
   // postings-only actions hide in companies mode
-  for (const id of ["verifyBtn", "dedupeBtn"]) $(id).style.display = showCo ? "none" : "";
+  for (const id of ["verifyBtn", "dedupeBtn", "poExport", "poCopy"]) $(id).style.display = showCo ? "none" : "";
   // Roving tabindex + aria-selected: the tab role promises exactly one stop in the Tab order and
   // arrow keys between the tabs, and neither existed.
   $("postSeg").querySelectorAll("[role=tab]").forEach(b => {
@@ -1972,6 +1972,46 @@ $("coCopy").onclick = async () => {
     toast(`Copied ${Math.max(0, lines.length - 1)} companies to clipboard`);
   } catch (e) { toast("Copy failed: " + e.message, true); }
 };
+
+// Postings-tab export/copy. Both send filterParams() — the SAME query the visible list was built
+// from — so "download what I'm looking at" is literally true, including the advanced-filter tree.
+// No limit/offset: the server exports the whole filtered set, not the page you happen to be on.
+$("poExport").onclick = () => {
+  const a = document.createElement("a");
+  a.href = "/api/matches/export?" + filterParams();
+  a.download = ""; a.click();
+};
+$("poCopy").onclick = async () => {
+  setBtnLoading("poCopy", true, "Copying…");
+  try {
+    const csv = await (await fetch("/api/matches/export?" + filterParams())).text();
+    const lines = csv.split("\n");
+    // company, role, apply link — the three columns you actually paste into an outreach tool.
+    const out = lines.map((l, i) => {
+      if (i === 0) return "company,role,url";
+      const c = splitCsvLine(l);
+      return [c[0] ?? "", c[2] ?? "", c[12] ?? ""].map(csvCell).join(",");
+    }).join("\n");
+    await navigator.clipboard.writeText(out);
+    toast(`Copied ${Math.max(0, lines.length - 1)} postings to clipboard`);
+  } catch (e) { toast("Copy failed: " + e.message, true); }
+  finally { setBtnLoading("poCopy", false); }
+};
+/** Split one CSV line, honouring quoted fields. A plain .split(",") tears any company or role that
+ *  contains a comma — "Foo, Inc." — and silently shifts every column after it. */
+function splitCsvLine(line) {
+  const out = []; let cur = "", q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ",") { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur); return out;
+}
+const csvCell = (v) => (/[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
+
 // Inline add/edit of a company's domain (empty cell → add; "auto" chip → confirm/replace). Saving
 // always stores a 'manual' override, which drops the auto badge and unlocks "Check signals".
 function coEditDomain(cell, company, current, reload = loadCompanies) {
@@ -2506,6 +2546,19 @@ $("starFilter").onclick = () => {
 // ---- Job-description column: an always-visible clamped preview that expands inline. ----
 // One shared cell renderer + post-render wiring, used by BOTH the matched-postings and jobs-database
 // tables. The preview text shows on sight (3-line clamp); "Show more" only appears when it overflows.
+/** The company cell — name on one clipping line, domain as a clipping sub-line, full name on hover.
+ *  Extracted because four tables rendered this by hand and had already drifted: only one of them
+ *  wrapped the name in an element, so in the other three a long name grew the row instead of
+ *  truncating. `emptyDash` is false where a domain-only row is legitimate (the signal tables). */
+function companyCellHtml(company, domain, { emptyDash = true, extra = "" } = {}) {
+  const name = company
+    ? `<span class="co-name">${esc(company)}</span>`
+    : (emptyDash || !domain ? '<span class="none">—</span>' : "");
+  const dom = domain
+    ? `<a class="dom" href="https://${esc(domain)}" target="_blank" rel="noopener">${esc(domain)}</a>`
+    : "";
+  return `<td class="company"${company ? ` data-tip="${esc(company)}"` : ""}>${extra}${name}${dom}</td>`;
+}
 function jdCell(desc) {
   if (!desc) return '<td class="jd-col"><span class="jd-none">—</span></td>';
   return `<td class="jd-col"><div class="jd-prev">${esc(desc)}</div><button type="button" class="jd-toggle" hidden>Show more</button></td>`;
@@ -4525,7 +4578,7 @@ function admRowHtml(r, i) {
   // with the full value — truncation must never be the same thing as losing the information.
   return `<tr style="--i:${i}" data-open="${esc(r.id)}" tabindex="0" role="button" aria-label="Open ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}">
     <td><input type="checkbox" class="adm-cb" aria-label="Select ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}" data-id="${esc(r.id)}" ${adm.sel.has(r.id) ? "checked" : ""}/></td>
-    <td class="company"${r.company ? ` data-tip="${esc(r.company)}"` : ""}>${r.company ? `<span class="co-name">${esc(r.company)}</span>` : '<span class="none">—</span>'}${r.domain ? `<a class="dom" href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)}</a>` : ""}</td>
+    ${companyCellHtml(r.company, r.domain)}
     <td class="role" data-tip="${esc(r.title || "")}">${safeUrl(r.url) ? `<a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td>
     ${jdCell(r.description)}
     <td>${fmtSalary(r)}</td>

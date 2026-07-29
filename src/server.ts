@@ -291,13 +291,12 @@ export function startServer(port: number): void {
     return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : def;
   };
 
-  app.get("/api/matches", (req, res) => {
-    const q = req.query;
-    const limit = numParam(q.limit, 25, 1, 200);
-    const offset = numParam(q.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  /** The matched-postings filter, read from the query string. Extracted so the list and the CSV export
+   *  are driven by the SAME code: an export that rebuilds the filter separately silently drifts from
+   *  what is on screen, and then "download what I am looking at" quietly stops being true. */
+  const matchFilterOf = (q: Record<string, unknown>): MatchFilter => {
     const settings = dbGetSettings();
-    try {
-      const filter: MatchFilter = {
+    return {
         client: q.client ? String(q.client) : undefined,
         clients: q.client ? undefined : namesOfKind(q.kind), // scope "All" to the active tab's kind
         grouped: !q.client, // "All" view → one row per job with aggregated client tags
@@ -319,9 +318,42 @@ export function startServer(port: number): void {
         sort: q.sort ? String(q.sort) : undefined,
         dir: q.dir === "asc" ? "asc" : q.dir === "desc" ? "desc" : undefined,
         query: parseAdv(q.adv),
-      };
+    };
+  };
+
+  app.get("/api/matches", (req, res) => {
+    const limit = numParam(req.query.limit, 25, 1, 200);
+    const offset = numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    try {
+      const filter = matchFilterOf(req.query as Record<string, unknown>);
       res.json({ total: countMatches(filter), limit, offset, items: queryMatches({ ...filter, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
+  });
+
+  /**
+   * The matched postings you are looking at, as CSV.
+   *
+   * Companies had an export and postings did not — but postings is the list you actually work in, so
+   * "give me these roles as a spreadsheet" dead-ended. The Jobs database export is not a substitute:
+   * that is the raw record store with its own filter set, not this monitor's matched, client-scoped view.
+   *
+   * Exports the WHOLE filtered set, not the current page (limit -1 is SQLite's "no limit"), because a
+   * download that silently stops at 25 rows is worse than no download.
+   */
+  app.get("/api/matches/export", (req, res) => {
+    let rows: Array<Record<string, unknown>>;
+    try { rows = queryMatches({ ...matchFilterOf(req.query as Record<string, unknown>), limit: -1, offset: 0 }); }
+    catch (e) { return res.status(400).json({ error: (e as Error).message }); }
+    const cols = ["company", "domain", "role", "location", "state", "remote", "salary_max", "status",
+                  "posted_at", "matched_at", "monitors", "source", "url"];
+    const cell = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const lines = rows.map((r) => [
+      r.company, r.domain, r.title, r.location, r.state, r.remote ? "yes" : "no",
+      r.compMax ?? "", r.status, r.postedAt, r.matchedAt, r.clients ?? r.client, r.source, r.url,
+    ].map(cell).join(","));
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="postings-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send([cols.join(","), ...lines].join("\n"));
   });
 
   // Technologies: typeahead for the filter picker, per-job detections, leaderboard, and list import.

@@ -118,7 +118,10 @@
       </div>
     </div>
     <div class="tbl-scroll" id="homeScroll">
-      <table>
+      <table class="fixed-cols">
+        <colgroup>
+          <col style="width:230px"><col><col style="width:110px"><col style="width:96px"><col style="width:150px"><col style="width:92px">
+        </colgroup>
         <thead><tr id="homeHead">
           <th scope="col" data-sort="company">Company</th>
           <th scope="col">Why now</th>
@@ -233,6 +236,11 @@
           <button class="linklike" id="coResolve" style="display:none" data-tip="Auto-find websites for EVERY company missing one — across all pages, not just this one. Guessed from the name and verified against the site; found domains are marked 'auto'.">Resolve domains</button>
           <button class="linklike" id="coExport" style="display:none" data-tip="Download every company in view as CSV">Export CSV</button>
           <button class="linklike" id="coCopy" style="display:none" data-tip="Copy company + domain list to the clipboard">Copy list</button>
+          <!-- The postings tab's own export/copy. Companies had these and postings did not, so the list
+               you actually work in could not leave the app. Shown on the Postings tab only; the pair
+               above is the Companies-tab equivalent. -->
+          <button class="linklike" id="poExport" data-tip="Download every matched posting in view as CSV — the whole filtered set, not just this page">Export CSV</button>
+          <button class="linklike" id="poCopy" data-tip="Copy company + role + apply link for every posting in view to the clipboard">Copy list</button>
           <button class="linklike" id="restoreBtn" style="display:none"></button>
           <button class="linklike danger" id="hideOldBtn" style="display:none">Hide old…</button>
           <span class="meta" id="resultMeta"></span>
@@ -243,9 +251,16 @@
         </div>
       </div>
       <div class="tbl-scroll" id="tblScroll" role="tabpanel" aria-labelledby="postTabPostings">
-        <table>
+        <table class="fixed-cols post-tbl">
+          <!-- Same reasoning as the Jobs database: without explicit widths the browser sized columns to
+               content, so Role and Location wrapped and rows ranged 54px to 93px on one page. -->
+          <colgroup>
+            <col style="width:62px"><col style="width:120px"><col style="width:150px"><col style="width:170px">
+            <col style="width:200px"><col style="width:86px"><col style="width:130px"><col style="width:56px">
+            <col style="width:70px"><col style="width:74px"><col style="width:70px"><col style="width:64px">
+          </colgroup>
           <thead><tr>
-            <th scope="col" class="col-triage"></th><th scope="col" class="col-client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h">Job description</th><th scope="col" data-msort="salary">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col">Why</th>
+            <th scope="col" class="col-triage"></th><th scope="col" class="col-client" data-msort="client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h" data-msort="description">Job description</th><th scope="col" data-msort="salary">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col" data-msort="reason">Why</th>
           </tr></thead>
           <tbody id="rows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -522,7 +537,7 @@
             <colgroup>
               <col style="width:34px"><col style="width:140px"><col style="width:165px"><col style="width:195px">
               <col style="width:76px"><col style="width:126px"><col style="width:64px"><col style="width:92px">
-              <col style="width:64px"><col style="width:72px"><col style="width:92px">
+              <col style="width:74px"><col style="width:72px"><col style="width:92px">
             </colgroup>
             <thead><tr>
               <th scope="col"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h" data-asort="description">Job description</th><th scope="col" data-asort="salary">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
@@ -560,9 +575,13 @@
   <div class="panel" style="margin-top:16px">
     <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
     <div class="tbl-scroll">
-      <table>
+      <table class="fixed-cols">
+        <colgroup>
+          <col style="width:130px"><col><col style="width:110px"><col style="width:84px">
+          <col style="width:70px"><col style="width:84px"><col style="width:74px"><col style="width:150px">
+        </colgroup>
         <thead><tr>
-          <th scope="col" data-rsort="started_at">When</th><th scope="col" data-rsort="client">Source</th><th scope="col">Type</th><th scope="col" data-rsort="fetched">Fetched</th><th scope="col" data-rsort="fresh">New</th><th scope="col" data-rsort="matched">Matched</th><th scope="col">Took</th><th scope="col">Result</th>
+          <th scope="col" data-rsort="started_at">When</th><th scope="col" data-rsort="client">Source</th><th scope="col" data-rsort="type">Type</th><th scope="col" data-rsort="fetched">Fetched</th><th scope="col" data-rsort="fresh">New</th><th scope="col" data-rsort="matched">Matched</th><th scope="col" data-rsort="took">Took</th><th scope="col" data-rsort="result">Result</th>
         </tr></thead>
         <tbody id="runsRows"><tr><td colspan="8" class="skel">Loading…</td></tr></tbody>
       </table>
@@ -626,7 +645,10 @@
       <div class="panel-head"><h2>Signal feed</h2><span class="meta" id="sigMeta"></span></div>
       <div class="sig-fallback-note" id="sigFallbackNote" style="display:none"></div>
       <div class="tbl-scroll">
-        <table>
+        <table class="fixed-cols">
+          <colgroup>
+            <col style="width:90px"><col style="width:190px"><col style="width:150px"><col><col style="width:96px"><col style="width:56px">
+          </colgroup>
           <thead id="sigHead"><tr>
             <th scope="col" style="width:90px" data-sigsort="when">When</th><th scope="col" data-sigsort="company">Company</th><th scope="col" style="width:150px" data-sigsort="signal">Signal</th><th scope="col" data-sigsort="what">What happened</th><th scope="col" style="width:60px" data-sigsort="monitor">Monitor</th><th scope="col" style="width:56px"></th>
           </tr></thead>

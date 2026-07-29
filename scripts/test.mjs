@@ -24,6 +24,12 @@ const files = [
   "src/signals/classify.test.ts",
 ];
 
-const r = spawnSync("npx", ["tsx", "--test", ...files], { stdio: "inherit", shell: process.platform === "win32" });
+// --test-concurrency=1: node --test runs each file in its own process, in parallel by default, and
+// they all inherit the single SIGNAL_DB path above. Two of these files transitively import src/db.ts,
+// which opens the database and immediately sets `PRAGMA journal_mode = WAL` — do that from two
+// processes against the same fresh file and one of them loses the race with "database is locked".
+// The whole suite runs in well under a second, so serialising costs nothing.
+const r = spawnSync("npx", ["tsx", "--test", "--test-concurrency=1", ...files],
+  { stdio: "inherit", shell: process.platform === "win32" });
 try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
 process.exit(r.status ?? 1);

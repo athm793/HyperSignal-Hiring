@@ -136,8 +136,20 @@
      several thousand rows — the one place feedback matters most. */
   :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort]):active { transform: translateY(1px); }
   tbody :where(td.role a, td.company .dom):active { transform: translateY(1px); }
-  /* A row that opens a record on click is a control, so it presses like one. */
-  tbody tr[data-open]:active { background: var(--row-active, var(--row-hover)); }
+  /* The last controls the sweep found with no press state: the scope segmented control on System
+     (which also had no hover at all), the per-row delete on Account Checking, the signal dismiss,
+     and the source links inside an expanded signal row. */
+  :where(.seg2 button, .hc-mode button):not(.active):hover { background: var(--row-hover); color: var(--ink); }
+  :where(.seg2 button, .hc-mode button):active { transform: translateY(1px); }
+  :where(.ac-row-del, .sig-dismiss, .sig-src a, a.sig-src):active { transform: translateY(1px); }
+  /* The ALREADY-SELECTED segment of a segmented control is deliberately left without hover/press:
+     it is the current state, clicking it is a no-op, and lighting it up on hover suggests otherwise.
+     The audit probe still reports it; that is the one accepted exemption in the app. */
+  .sig-dismiss:hover { color: var(--bad, #dc2626); }
+  /* A row that opens a record on click is a control, so it presses like one. Every clickable row
+     class in the app, not just the Jobs database — they all lit on hover and then felt dead on click. */
+  tbody :where(tr[data-open], tr.job-row, tr.co-row, tr.sig-row, tr.tech-res-row, tr.tlb-row):active,
+  :where(button.tlb-row, .tech-res-row, .co-row, .sig-row):active { background: var(--row-active, var(--row-hover)); }
   /* (The pager buttons need nothing here — `.pager button:hover:not(:disabled)` and
      `.pager button:active:not(:disabled)` above already cover them. They only looked bare to the
      audit probe because Prev is legitimately disabled on page 1.) */
@@ -225,6 +237,13 @@
   table.fixed-cols td.company .co-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   table.fixed-cols td.company .dom { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   table.fixed-cols td.jd-col { white-space: normal; }
+  /* Cells whose content is a WRAPPING SET rather than one value are exempt from the nowrap rule:
+     a stack of signal chips, a list of monitors, and the expandable sources sub-row under a collapsed
+     signal all legitimately occupy more than one line. They still cannot exceed the row box. */
+  table.fixed-cols :where(td.why-col, td.mon-col, .sig-srcrow td, td:has(> .chips), td:has(> .sig-chips)) {
+    white-space: normal; }
+  table.fixed-cols .sig-srcrow td { height: auto; }
+  table.fixed-cols tbody tr.sig-srcrow { height: auto; }
   /* Reserve the row's height so a description that is shorter than the clamp does not shrink its row.
      Two lines of .jd-prev (11.5px / 1.45) plus the toggle — the same box whether full, short or empty. */
   table.fixed-cols tbody tr { height: 58px; }
@@ -237,16 +256,27 @@
 
   /* Eleven columns cannot legibly fit the content pane, so this table does scroll sideways — which the
      standard allows, provided it scrolls inside its own container and the page body never does.
-     What it does NOT allow is losing your place: pin the checkbox and Company so the row you are
-     reading still says whose job it is once you have scrolled out to Posted and Actions. */
-  table.adm-tbl :where(th, td):nth-child(1) { position: sticky; left: 0; z-index: 2; }
+     What it does NOT allow is losing your place: pin the leading columns so the row you are reading
+     still says whose job it is once you have scrolled out to Posted and Actions.
+
+     Each table sets its own pin count and offsets, because the pinned block has to end on the column
+     that names the row — Company is 2nd in the Jobs database and 3rd in Postings (behind triage and
+     Client). The offsets are the running total of the <colgroup> widths before each pinned column. */
+  table.adm-tbl :where(th, td):nth-child(1),
+  table.post-tbl :where(th, td):nth-child(1) { position: sticky; left: 0; z-index: 2; }
   table.adm-tbl :where(th, td):nth-child(2) { position: sticky; left: 34px; z-index: 2; }
-  table.adm-tbl tbody :where(td:nth-child(1), td:nth-child(2)) { background: var(--canvas, #fff); }
-  table.adm-tbl tbody tr:hover :where(td:nth-child(1), td:nth-child(2)) { background: var(--row-hover); }
-  table.adm-tbl thead :where(th:nth-child(1), th:nth-child(2)) { z-index: 3; background: #fcfcfd; }
-  /* A hairline marking where the pinned pair ends. A border, deliberately not a box-shadow: cards at
+  table.post-tbl :where(th, td):nth-child(2) { position: sticky; left: 62px; z-index: 2; }
+  table.post-tbl :where(th, td):nth-child(3) { position: sticky; left: 182px; z-index: 2; }
+  table.adm-tbl tbody :where(td:nth-child(1), td:nth-child(2)),
+  table.post-tbl tbody :where(td:nth-child(1), td:nth-child(2), td:nth-child(3)) { background: var(--canvas, #fff); }
+  table.adm-tbl tbody tr:hover :where(td:nth-child(1), td:nth-child(2)),
+  table.post-tbl tbody tr:hover :where(td:nth-child(1), td:nth-child(2), td:nth-child(3)) { background: var(--row-hover); }
+  table.adm-tbl thead :where(th:nth-child(1), th:nth-child(2)),
+  table.post-tbl thead :where(th:nth-child(1), th:nth-child(2), th:nth-child(3)) { z-index: 3; background: #fcfcfd; }
+  /* A hairline marking where the pinned block ends. A border, deliberately not a box-shadow: cards at
      rest are flat here, and a shadow on a resting cell is the thing the elevation rule exists to stop. */
-  table.adm-tbl :where(th, td):nth-child(2) { border-right: 1px solid var(--line2); }
+  table.adm-tbl :where(th, td):nth-child(2),
+  table.post-tbl :where(th, td):nth-child(3) { border-right: 1px solid var(--line2); }
   .src { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; text-transform: capitalize; }
 
   .pager { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; border-top: 1px solid var(--line2); gap: 12px; }
@@ -694,6 +724,13 @@
      the row edge and left a measured 629px of nothing between the two — the far-pinned-lone-control
      void the density rules name. The title takes the slack and truncates instead. */
   .sig-src a, .sig-src > span:not(.sb-dot):not(.meta):not(.sig-src-when) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The flex row itself also has to be allowed to shrink, or its children's min-width:0 never binds
+     and the whole row overflows the cell instead of ellipsising — measured 311px inside 243px.
+     `a.sig-src` matters as well as `.sig-src a`: a source row is sometimes rendered AS the link
+     rather than containing one, and only the second case was covered. */
+  .sig-src, a.sig-src { min-width: 0; max-width: 100%; overflow: hidden; }
+  a.sig-src { text-overflow: ellipsis; white-space: nowrap; }
+  .sig-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sig-src-when { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
   /* relative timestamps (fmtAgoHtml) — green while still fresh (< 48h), muted after, faint when absent */
   .ago { color: var(--muted); white-space: nowrap; }
@@ -1010,7 +1047,10 @@
   /* simple editor controls */
   .seg2 { display: inline-flex; gap: 3px; background: #f1f2f5; border-radius: 9px; padding: 3px; }
   .seg2 button { border: none; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 7px 14px; border-radius: 7px; cursor: pointer; }
-  .seg2 button.active { background: #fff; color: var(--accent); box-shadow: var(--shadow); }
+  /* The selected segment is marked by a hairline, not a drop shadow. Elevation is reserved for layers
+     that genuinely float (popovers, drawers, toasts); a thumb inside a resting control is not one, and
+     it was the only box-shadow the audit found on resting content anywhere in the app. */
+  .seg2 button.active { background: #fff; color: var(--accent); border: 1px solid var(--line2); }
   .roster { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 14px; }
   .roster label { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; cursor: pointer; font-weight: 500; }
   .roster label input { margin-top: 2px; width: var(--cb-size); height: var(--cb-size); accent-color: var(--accent); flex: none; }
@@ -1139,7 +1179,7 @@
   .hc-row2 input { flex: 1; min-width: 0; }
   .hc-mode { display: inline-flex; gap: 3px; background: #f1f2f5; border-radius: 9px; padding: 3px; }
   .hc-mode button { border: none; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 8px 13px; border-radius: 7px; cursor: pointer; }
-  .hc-mode button.active { background: #fff; color: var(--accent); box-shadow: var(--shadow); }
+  .hc-mode button.active { background: #fff; color: var(--accent); border: 1px solid var(--line2); }
   .hc-note { font-size: 11.5px; color: var(--faint); margin-top: 7px; }
   .hc-ms .ms-btn { width: 100%; justify-content: space-between; }
   .hc-ms .ms-panel { left: 0; right: 0; min-width: 0; }

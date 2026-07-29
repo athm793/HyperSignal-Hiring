@@ -1172,7 +1172,15 @@ export function dbFinishRun(id: number, r: { fetched: number; fresh: number; mat
   finRun.run(r.fetched, r.fresh, r.matched, r.error ?? null, id);
 }
 export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "asc" | "desc" = "desc"): { total: number; items: Array<Record<string, unknown>> } {
-  const SORTS: Record<string, string> = sortMap({ started_at: "started_at", client: "LOWER(client)", fetched: "fetched", fresh: "fresh", matched: "matched" });
+  const SORTS: Record<string, string> = sortMap({
+    started_at: "started_at", client: "LOWER(client)", fetched: "fetched", fresh: "fresh", matched: "matched",
+    // The three columns the Fetch history showed but would not sort by. `took` is the computed run
+    // duration — "which fetches are slow?" is the whole reason to look at this table — and `result`
+    // sorts failures to one end, which beats hunting for red text down a long list.
+    type: "LOWER(kind)",
+    took: "(julianday(COALESCE(finished_at, datetime('now'))) - julianday(started_at))",
+    result: "CASE WHEN error IS NOT NULL AND error <> '' THEN 0 WHEN finished_at IS NULL THEN 1 ELSE 2 END",
+  });
   const col = SORTS[sort] ?? "started_at"; const d = dir === "asc" ? "ASC" : "DESC";
   const total = (db.prepare("SELECT COUNT(*) c FROM fetch_runs").get() as { c: number }).c;
   const items = db.prepare(
@@ -2167,6 +2175,10 @@ const MATCH_SORTS: Record<string, string> = sortMap({
   matched: "matchedAt", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
   location: "jslower(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
   status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
+  // The last three columns the postings table showed but would not sort by. `client` groups a monitor's
+  // rows together; `description` sorts by how much JD text there is, which is how you find postings that
+  // came in without one; `reason` groups by match type (corporate / corporate·org / local).
+  client: "jslower(m.client)", description: "LENGTH(COALESCE(j.description, ''))", reason: "jslower(m.match_reason)",
 });
 
 // Quick "Technology" filter (job mentions ANY of the selected detected technologies). Shared by the
@@ -2279,8 +2291,14 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   // Optional column sort (validated whitelist), always after the starred-first tiebreak. Grouped mode
   // uses MAX(m.created_at) for the "matched" key.
   const dir = opts.dir === "asc" ? "ASC" : "DESC";
+  // In grouped mode the query is GROUP BY j.id, so any key that reads a MATCHES column has to be
+  // aggregated — a bare m.client there picks an arbitrary row of the group and orders differently
+  // between executions, which is the same non-determinism the j.id tiebreak below exists to prevent.
+  const GROUPED_AGG: Record<string, string> = {
+    matched: "MAX(m.created_at)", client: "MIN(jslower(m.client))", reason: "MIN(jslower(m.match_reason))",
+  };
   const sortCol = opts.sort && MATCH_SORTS[opts.sort]
-    ? (opts.grouped && opts.sort === "matched" ? "MAX(m.created_at)" : MATCH_SORTS[opts.sort])
+    ? ((opts.grouped && GROUPED_AGG[opts.sort]) || MATCH_SORTS[opts.sort])
     : null;
   // j.id is the tiebreaker, and it is NOT optional. Every sortable column here is non-unique and
   // created_at is only second-granularity — 11,133 of 11,185 matches share a second with another,
