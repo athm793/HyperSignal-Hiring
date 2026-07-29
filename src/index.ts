@@ -7,6 +7,7 @@ import "./env.ts";   // MUST be first: populates process.env from .env before an
 import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
+import { startSlowQueue } from "./signals/slowQueue.ts";
 import { registerTechTagger, dbMigrate } from "./db.ts";
 import { seedTechnologiesIfEmpty } from "./techSeed.ts";
 import { tagJobTech, backfillTech, techReady } from "./techDetect.ts";
@@ -57,6 +58,7 @@ setTimeout(async () => {
     if (!clients.length) console.error("No client configs found. Add one via the dashboard or in clients/*.yaml.");
     console.log(`Loaded ${clients.length} client(s): ${clients.map((c) => c.name).join(", ") || "(none)"}`);
     resumeAccountChecks();   // re-launch any account check paused by a prior graceful shutdown
+    startSlowQueue();        // drip through work owed to rate-limited producers, left over from any prior run
     markReady();             // dashboard reveals
     console.log(`Scheduler live. Dashboard: http://localhost:${port}`);
     if (process.env.INITIAL_FETCH === "1") {

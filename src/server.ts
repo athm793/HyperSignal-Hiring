@@ -8,12 +8,13 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbDeliveryHealth, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
-  dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun,
+  dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, dbSlowQueueStats,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
   dbCheckCounters, dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
-import { SIGNAL_PRODUCERS, runClientSignals, checkDomainNow } from "./signals/index.ts";
+import { SIGNAL_PRODUCERS, producerByKey, runClientSignals, checkDomainNow } from "./signals/index.ts";
+import { stopSlowQueue, slowWorkInFlight, pacedProducers } from "./signals/slowQueue.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
 import { AD_REGIONS, normalizeAdRegion } from "./signals/adActivity.ts";
 import { SIGNAL_CATEGORIES, SIGNAL_TYPE_META, isCategory, attributionOf } from "./signals/taxonomy.ts";
@@ -77,6 +78,13 @@ export async function gracefulShutdown(reason: string): Promise<void> {
   console.log(`[shutdown] ${reason}: pausing tasks + closing background processes…`);
   try { _pauseRuns(); } catch (e) { console.error("[shutdown] pause:", (e as Error).message); }   // account-check progress is already persisted; just mark them resumable
   try { stopSchedules(); } catch { /* best-effort */ }                                              // stop crons
+  // Stop taking new queue items, then let the one in flight finish. A paced producer commits its diff
+  // baseline inside check() and the signals are inserted after, so dying between those two writes
+  // consumes the change without emitting it. Bounded: one item is seconds, and the queue is on disk.
+  try {
+    stopSlowQueue();
+    for (let i = 0; i < 100 && slowWorkInFlight(); i++) await new Promise((r) => setTimeout(r, 100));
+  } catch { /* best-effort */ }
   try { _srv?.close(); } catch { /* best-effort */ }                                                // stop accepting new connections
   try { await closeBrowsers(); } catch (e) { console.error("[shutdown] browsers:", (e as Error).message); } // close Playwright (the one that leaks processes)
   try { dbCheckpoint(); } catch { /* best-effort */ }                                               // fold the WAL back into the main DB file
@@ -537,8 +545,16 @@ export function startServer(port: number): void {
   app.get("/api/health", (_req, res) => {
     // deliveryFailures rides along on the endpoint the dashboard already polls, so a webhook that
     // has started failing surfaces in the UI instead of only in a console nobody opens.
+    // signalQueue rides along here too: a paced producer finishing hours after the scan that asked
+    // for it is invisible otherwise, and "GDELT shows nothing" is indistinguishable from "GDELT is
+    // still working through 1,200 companies" without a number on screen.
+    const paced = pacedProducers();
+    // Seconds, not minutes: a two-item queue rounded to "0 minutes left", which reads as "finished".
+    const queue = dbSlowQueueStats().map((s) => ({ ...s,
+      etaSec: Math.round((s.queued * (producerByKey(s.producer)?.paceMs ?? 0)) / 1000) }));
     res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()),
-      deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok) });
+      deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok),
+      signalQueue: { paced, items: queue } });
   });
   // Fetch-run history (paginated + sortable) for the System panel.
   app.get("/api/runs", (req, res) => {
@@ -812,7 +828,11 @@ export function startServer(port: number): void {
     bgWork++;
     try { return await fn(); } finally { bgWork--; }
   };
-  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0 || bgWork > 0;
+  // slowWorkInFlight covers the paced-producer worker's CURRENT item only, deliberately — not its
+  // queue depth. The queue is measured in hours; treating "work is owed" as "the app is busy" would
+  // mean autoShutdown never fires again. The worker's idle timer is unref'd for the same reason, and
+  // the queue is on disk, so whatever is unfinished simply resumes on the next boot.
+  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0 || bgWork > 0 || slowWorkInFlight();
   const maybeScheduleAutoQuit = () => {
     cancelAutoQuit();
     if (!dbGetSettings().autoShutdown || liveTabs.size > 0) return;

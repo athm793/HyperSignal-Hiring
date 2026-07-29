@@ -16,10 +16,18 @@ const hash = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 
 
 // GDELT allows ONE request per ~5s per IP (a 200 text page otherwise). Serialize all calls through a
 // promise chain with a 5.2s gap so bulk checks across many domains queue instead of getting limited.
-// Overridable ONLY so the test suite doesn't pay a real 5.2s per stubbed call (four calls = 21s of
-// sleeping for nothing). Never lower it against the live API — GDELT answers with a 200 HTML limiter
-// page, not a 429, so over-calling looks like success and silently returns no articles.
-const GAP_MS = Number(process.env.GDELT_GAP_MS ?? 5200);
+// PACE_MS is what this producer declares about itself, and it is a constant on purpose: it is what
+// routes GDELT into the background queue instead of the scan's critical path (see types.ts `paceMs`).
+// GAP_MS is only how long we actually sleep, and it is overridable ONLY so the test suite doesn't pay
+// a real 5.2s per stubbed call (four calls = 21s asleep for nothing).
+//
+// These were one value until a test caught it: with GDELT_GAP_MS=0 the declared pace also became 0,
+// which is falsy, which would have put GDELT back inline in the serial scan — the exact bug this
+// whole queue exists to fix, silently reintroduced by an env var meant for tests.
+// Never lower the real gap against the live API: GDELT answers with a 200 HTML limiter page, not a
+// 429, so over-calling looks like success and quietly returns no articles.
+const PACE_MS = 5200;
+const GAP_MS = Number(process.env.GDELT_GAP_MS ?? PACE_MS);
 let gdeltQueue: Promise<unknown> = Promise.resolve();
 let gdeltLastCall = 0;
 function gdeltSerial<T>(task: () => Promise<T>): Promise<T> {
@@ -68,6 +76,7 @@ export const gdeltProducer: SignalProducer = {
   label: "Global funding news (GDELT)",
   description: "Funding headlines from GDELT's worldwide news index — regional and non-English press the Google News editions miss. Free, no key.",
   needsCompany: true,
+  paceMs: PACE_MS,   // scheduled scans queue this producer instead of waiting on it — see types.ts
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { GDELT: "no company name resolved" }, signals: [] };

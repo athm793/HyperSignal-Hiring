@@ -258,6 +258,29 @@ db.exec(`
     PRIMARY KEY (domain, producer)
   );
   CREATE INDEX IF NOT EXISTS idx_domain_flags_producer_hit ON domain_flags(producer, hit);
+  -- Work queue for RATE-LIMITED producers, so the scheduled scan never waits on one.
+  -- GDELT allows roughly one lookup every 5 seconds. runClientSignals walks domains serially, so
+  -- putting GDELT in the inline fan-out made EVERY producer for EVERY domain queue behind that gap:
+  -- a 1,300-domain watchlist needed ~1.9 hours on GDELT alone before the scan could finish. In
+  -- practice the run ended long before that, which is why GDELT had reached only 24 domains while
+  -- its siblings had reached 1,283. The scan now ENQUEUES these producers and returns; a background
+  -- worker drips through the queue at the producer's own pace, whether or not a scan is running.
+  --
+  -- PRIMARY KEY (producer, domain): re-enqueuing a domain already waiting UPDATES it rather than
+  -- adding a duplicate, so the queue is bounded by the watchlist size no matter how often scans run.
+  -- Rows are DELETED on success, so "queued" always means "still owed", and the next scan re-adds it.
+  CREATE TABLE IF NOT EXISTS slow_queue (
+    producer    TEXT NOT NULL,
+    domain      TEXT NOT NULL,
+    client      TEXT,                    -- attribution for emitted signals (NULL = no watchlist)
+    company     TEXT,                    -- name resolved by the scan; saves the worker a homepage fetch
+    enqueued_at TEXT NOT NULL DEFAULT (datetime('now')),
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    last_error  TEXT,
+    next_at     TEXT NOT NULL DEFAULT (datetime('now')),   -- backoff: not before this time
+    PRIMARY KEY (producer, domain)
+  );
+  CREATE INDEX IF NOT EXISTS idx_slow_queue_ready ON slow_queue(producer, next_at);
   -- Company → domain overrides. Fills the Companies view's Domain when the job records carry none
   -- (a company that only posts through a third-party ATS has no own-domain on its rows). source =
   -- 'manual' (user typed it) or 'auto' (guessed + verified by the resolver) so the UI can badge guesses.
@@ -1559,6 +1582,48 @@ export interface DomainFlagRow { producer: string; hit: number; summary: string 
 /** All current flags for one domain (for the per-company signal panel). */
 export function dbGetDomainFlags(domain: string): DomainFlagRow[] {
   return db.prepare("SELECT producer, hit, summary, checked_at AS checkedAt FROM domain_flags WHERE domain = ? ORDER BY producer").all(domain) as unknown as DomainFlagRow[];
+}
+// ---- slow_queue: work owed to rate-limited producers (see the table comment). ----
+const enqueueSlow = db.prepare(`
+  INSERT INTO slow_queue (producer, domain, client, company) VALUES (?, ?, ?, ?)
+  ON CONFLICT(producer, domain) DO UPDATE SET
+    client  = COALESCE(excluded.client,  slow_queue.client),
+    company = COALESCE(excluded.company, slow_queue.company)
+`);
+/** Queue one (producer, domain). Already queued → refresh its attribution, keep its place and backoff. */
+export function dbEnqueueSlow(producer: string, domain: string, client: string | null, company: string | null): void {
+  enqueueSlow.run(producer, domain, client, company);
+}
+export interface SlowQueueItem { producer: string; domain: string; client: string | null; company: string | null; attempts: number }
+/** The next due item for a producer, oldest first. Returns null when nothing is ready yet. */
+export function dbTakeSlow(producer: string): SlowQueueItem | null {
+  const r = db.prepare(`SELECT producer, domain, client, company, attempts FROM slow_queue
+     WHERE producer = ? AND next_at <= datetime('now') ORDER BY enqueued_at LIMIT 1`).get(producer);
+  return (r ?? null) as SlowQueueItem | null;
+}
+/** Done — drop it. The next scan re-enqueues, which is what rotates coverage across the watchlist. */
+export function dbDoneSlow(producer: string, domain: string): void {
+  db.prepare("DELETE FROM slow_queue WHERE producer = ? AND domain = ?").run(producer, domain);
+}
+/** Failed — keep it, but push it out so one unreachable domain can't monopolise the drip. Exponential
+ *  to a 6h ceiling; the row survives a restart, so a transient outage costs coverage, not the item. */
+export function dbDeferSlow(producer: string, domain: string, error: string): void {
+  db.prepare(`UPDATE slow_queue SET attempts = attempts + 1, last_error = ?,
+      next_at = datetime('now', '+' || MIN(360, 2 * (1 << MIN(attempts, 7))) || ' minutes')
+    WHERE producer = ? AND domain = ?`).run(error.slice(0, 200), producer, domain);
+}
+export interface SlowQueueStat { producer: string; queued: number; ready: number; failing: number; oldest: string | null }
+/** Per-producer queue depth for the System panel. `ready` excludes items still in backoff. */
+export function dbSlowQueueStats(): SlowQueueStat[] {
+  return db.prepare(`SELECT producer, COUNT(*) AS queued,
+      SUM(CASE WHEN next_at <= datetime('now') THEN 1 ELSE 0 END) AS ready,
+      SUM(CASE WHEN attempts > 0 THEN 1 ELSE 0 END) AS failing,
+      MIN(enqueued_at) AS oldest
+    FROM slow_queue GROUP BY producer ORDER BY producer`).all() as unknown as SlowQueueStat[];
+}
+/** Drop everything queued for a producer (used when a watchlist stops asking for it). */
+export function dbClearSlow(producer: string): number {
+  return db.prepare("DELETE FROM slow_queue WHERE producer = ?").run(producer).changes as number;
 }
 // ---- company_domains: fill a company's Domain when its job records carry none. ----
 const upsertCompanyDomain = db.prepare(`

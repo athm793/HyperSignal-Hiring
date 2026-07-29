@@ -757,6 +757,18 @@ async function loadSystem(opts) {
         cards.push(["Webhook delivery", `${df.length} failing`,
           `${w.target}: ${w.note}${w.failures > 1 ? ` · ${w.failures} in a row` : ""}`]);
       }
+      // Rate-limited signals (GDELT) finish hours after the scan that asked for them, so without a
+      // number here "GDELT is showing nothing" looks identical to "GDELT is still working through
+      // 1,200 companies". Only shown while work is actually owed.
+      const q = (h.signalQueue && h.signalQueue.items) || [];
+      for (const it of q) {
+        if (!it.queued) continue;
+        const label = PRODUCER_LABELS[it.producer] || it.producer;
+        const s = it.etaSec || 0;
+        const eta = s >= 3600 ? `~${(s / 3600).toFixed(1)}h left` : s >= 60 ? `~${Math.round(s / 60)}m left` : "under a minute left";
+        cards.push([`${label} queue`, `${fmtNum(it.queued)} waiting`,
+          `${eta} at this source's allowed rate${it.failing ? ` · ${fmtNum(it.failing)} retrying` : ""}`]);
+      }
     $("sysHealth").innerHTML = cards.map(([l, v, s]) => `<div class="sys-card"><div class="sys-l">${esc(l)}</div><div class="sys-v">${esc(String(v))}</div><div class="sys-s">${esc(s)}</div></div>`).join("");
   } catch { $("sysHealth").innerHTML = '<div class="sys-card"><div class="sys-s">Couldn\'t load health — restart the app to update it.</div></div>'; }
   loadRuns(opts);          // a background System refresh must not blank the run history either
