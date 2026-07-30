@@ -110,3 +110,66 @@ test("a domain with no usable slug reports nothing probed", async () => {
   assert.deepEqual(boards, []);
   assert.deepEqual(probed, [], "no request was made, so no negative may be recorded");
 });
+
+/** Serve every ATS endpoint the given status/behaviour, except hosts listed in `serve` (200 JSON).
+ *  `fail` lets one vendor's host throw or return a non-answer status. */
+async function withAtsResponses<T>(
+  serve: Record<string, unknown>, fail: Record<string, number | "throw">, fn: () => Promise<T>,
+): Promise<T> {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(typeof input === "string" ? input : (input as Request).url);
+    for (const [needle, mode] of Object.entries(fail)) {
+      if (!url.includes(needle)) continue;
+      if (mode === "throw") throw new Error("The operation was aborted due to timeout");
+      return new Response("nope", { status: mode });
+    }
+    for (const [needle, body] of Object.entries(serve))
+      if (url.includes(needle)) return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+  try { return await fn(); } finally { globalThis.fetch = real; }
+}
+
+// A rate-limited or timed-out probe is NOT a company with no ATS. Every miss reported in `probed`
+// gets written as a negative and cached for seven days (ATS_NEG_TTL_DAYS), so recording one from a
+// request that never got an answer stops us re-asking for a week. Discovery fires a burst of
+// concurrent probes per domain across every vendor, which is precisely the shape that earns a 429.
+// Same defect edgar.ts had one layer up: a failed lookup is not a negative result.
+
+test("a rate-limited vendor is not reported as probed, so no negative is cached", async () => {
+  const { boards, probed } = await withAtsResponses({}, { "boards-api.greenhouse.io": 429 },
+    () => discoverAtsBoards("ratelimited.example"));
+  assert.equal(boards.length, 0);
+  assert.equal(probed.includes("greenhouse" as never), false,
+    "a 429 told us nothing — recording it as a miss would suppress re-probing for 7 days");
+  assert.ok(probed.includes("lever" as never), "vendors that DID answer still record their negative");
+});
+
+test("a timed-out vendor is not reported as probed either", async () => {
+  const { probed } = await withAtsResponses({}, { "api.ashbyhq.com": "throw" },
+    () => discoverAtsBoards("timedout.example"));
+  assert.equal(probed.includes("ashby" as never), false);
+  assert.ok(probed.includes("greenhouse" as never));
+});
+
+test("a 5xx is a non-answer; a 404 is a real negative", async () => {
+  const down = await withAtsResponses({}, { "api.lever.co": 503 }, () => discoverAtsBoards("leverdown.example"));
+  assert.equal(down.probed.includes("lever" as never), false, "503 = the vendor is broken, not the board absent");
+
+  // The control: with everything cleanly 404ing, all seven are real negatives. This is what proves
+  // the guard is discriminating rather than just dropping vendors.
+  const clean = await withAtsResponses({}, {}, () => discoverAtsBoards("cleanmiss.example"));
+  assert.deepEqual([...clean.probed].sort(),
+    ["ashby", "greenhouse", "lever", "personio", "recruitee", "smartrecruiters", "workable"]);
+});
+
+test("one slug timing out does not excuse a vendor that cleanly 404d the other", async () => {
+  // acme-corp.example yields two candidate slugs ("acme-corp" and "acmecorp"). Only a vendor where
+  // EVERY slug went unanswered is dropped — otherwise a single flaky request would suppress a
+  // negative we genuinely established under the other name.
+  const { probed } = await withAtsResponses({}, { "boards-api.greenhouse.io/v1/boards/acme-corp/": "throw" },
+    () => discoverAtsBoards("acme-corp.example"));
+  assert.ok(probed.includes("greenhouse" as never),
+    "the second slug answered 404, so greenhouse's miss is still real");
+});

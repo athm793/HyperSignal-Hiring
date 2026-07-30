@@ -377,14 +377,42 @@ export function verifyBoard(domain: string, slug: string, jobs: RawJob[]): boole
   return true;
 }
 
-/** Probe one (vendor, slug) — resolves to the slug when the board exists, lists jobs, AND those jobs
- *  can be attributed to this domain (see verifyBoard). Otherwise null. */
-async function probe(vendor: AtsVendor, slug: string, domain: string): Promise<{ vendor: AtsVendor; slug: string } | null> {
+/**
+ * Did this probe actually get an ANSWER from the vendor, or did it just fail to ask?
+ *
+ * getJson throws `ats-http-<status>`; everything else that lands in the catch is a timeout, a DNS
+ * failure or a socket error. A 404 or 410 is the vendor telling us the board does not exist — that
+ * is a real negative. A 429, a 5xx or a timeout tells us nothing at all.
+ *
+ * The distinction matters because a negative is CACHED FOR SEVEN DAYS (ATS_NEG_TTL_DAYS). Recording
+ * "no board" from a rate-limited request means not asking again for a week, and discovery runs a
+ * burst of concurrent probes per domain across every vendor, which is exactly the shape that earns
+ * a 429. This is the same defect edgar.ts had — "a lookup that FAILED is not a company with no
+ * filings" — and this file's own docblock flags a sibling half of it as fixed while this half was
+ * left: probe() collapsed every failure into the same `null` that means "definitely nothing here".
+ */
+function answered(e: unknown): boolean {
+  const m = /^ats-http-(\d{3})$/.exec((e as Error)?.message ?? "");
+  if (!m) return false;                       // timeout / DNS / socket — no answer
+  const status = Number(m[1]);
+  return status === 404 || status === 410;    // a real "this board does not exist"
+}
+
+/** One probe's outcome. `undetermined` is NOT a miss and must never be cached as one. */
+type ProbeResult =
+  | { hit: { vendor: AtsVendor; slug: string } }
+  | { hit: null; undetermined?: boolean };
+
+/** Probe one (vendor, slug) — a hit when the board exists, lists jobs, AND those jobs can be
+ *  attributed to this domain (see verifyBoard). */
+async function probe(vendor: AtsVendor, slug: string, domain: string): Promise<ProbeResult> {
   try {
     const jobs = await FETCHERS[vendor](slug, domain, { existenceOnly: true });
-    if (!jobs.length) return null; // an empty board is indistinguishable from a wrong slug → treat as miss
-    return verifyBoard(domain, slug, jobs) ? { vendor, slug } : null;
-  } catch { return null; }
+    if (!jobs.length) return { hit: null }; // an empty board is indistinguishable from a wrong slug → miss
+    return verifyBoard(domain, slug, jobs) ? { hit: { vendor, slug } } : { hit: null };
+  } catch (e) {
+    return answered(e) ? { hit: null } : { hit: null, undetermined: true };
+  }
 }
 
 /**
@@ -407,10 +435,25 @@ export async function discoverAtsBoards(domain: string): Promise<{ boards: Array
   const byVendor = new Map<AtsVendor, { vendor: AtsVendor; slug: string }>();
   const probed: AtsVendor[] = [];
   const runWave = async (vendors: AtsVendor[]) => {
-    probed.push(...vendors);
-    const results = await Promise.all(vendors.flatMap((v) => slugs.map((s) => probe(v, s, domain))));
-    // First hit per vendor (don't double-count hyphen/no-hyphen variants of the same board).
-    for (const r of results) if (r && !byVendor.has(r.vendor)) byVendor.set(r.vendor, r);
+    // Which vendors gave us a real answer. A vendor whose every probe timed out or was rate-limited
+    // is NOT reported as probed, so dbSaveAtsProbe writes no negative for it and the next run asks
+    // again — instead of a 429 silently meaning "this company has no ATS" for the next seven days.
+    const answeredBy = new Set<AtsVendor>(vendors);
+    const pairs = vendors.flatMap((v) => slugs.map((s) => [v, s] as const));
+    const results = await Promise.all(pairs.map(([v, s]) => probe(v, s, domain)));
+    const undetermined = new Map<AtsVendor, number>();
+    results.forEach((r, i) => {
+      const v = pairs[i]![0];
+      if (r.hit) { if (!byVendor.has(r.hit.vendor)) byVendor.set(r.hit.vendor, r.hit); return; }
+      if (r.undetermined) undetermined.set(v, (undetermined.get(v) ?? 0) + 1);
+    });
+    // Only a vendor where EVERY slug came back undetermined is dropped: one slug timing out while
+    // another cleanly 404s still tells us the board is not there under either name.
+    for (const [v, n] of undetermined) if (n === slugs.length && !byVendor.has(v)) answeredBy.delete(v);
+    if (answeredBy.size < vendors.length) {
+      console.warn(`[ats] ${domain}: no answer from ${vendors.filter((v) => !answeredBy.has(v)).join(", ")} — not caching a miss for them`);
+    }
+    probed.push(...vendors.filter((v) => answeredBy.has(v)));
   };
   await runWave(US_WAVE);
   // Second wave only when the first found nothing: a company already on Greenhouse isn't also on
