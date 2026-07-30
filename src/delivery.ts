@@ -61,6 +61,15 @@ export function toSignal(r: Record<string, unknown>) {
     // later than first_seen_at. The CSV export has always carried it; the webhook had not.
     matched_at: asIso(r.matched_at),
     match_reason: r.matchReason,
+    // ADDITIVE under schema_version 2, and the field with the strongest claim to be here: the
+    // matcher can GATE a match on technologies ("only alert me when these companies hire for
+    // React"), so without this a client could ask to hear only about React roles, be told about one,
+    // and never be told that React was the reason. An array, not the CSV's "; "-joined string — a
+    // JSON consumer should not have to re-split a list we already had as one. Empty array rather
+    // than null when nothing was detected: "we looked and found none" is an answer, and the same
+    // measured-vs-unknown distinction the signal producers make.
+    technologies: typeof r.technologies === "string" && r.technologies.trim()
+      ? r.technologies.split(";").map((t) => t.trim()).filter(Boolean) : [],
     // Full scraped JD — present for org/watchlist + account-check matches (the /org/ path captures the
     // detail URL). Keyword searches can't be JD-scraped (virtualized list), so they fall back to the
     // free structured summaries below, which ship for every hiring.cafe job at no extra fetch.

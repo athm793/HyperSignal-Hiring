@@ -2154,9 +2154,18 @@ export function upsertMatch(m: Match): boolean {
 // ingested: a job already in the database is matched the moment a new watchlist starts watching its
 // domain, so seen_at can predate the match by weeks. The CSV export carries it and the webhook did not
 // — it was not even selected here — so a webhook consumer building a CRM record had no way to date it.
+// technologies: the SAME subquery dbAdminJobsForExport uses, so the two channels cannot disagree
+// about what a job's detected stack is. It was in the CSV and absent from the webhook entirely.
+//
+// That gap is worse than an ordinary missing field, because the matcher can REQUIRE a technology:
+// matcher.ts gates a match on `f.technologies` — "only alert me when these companies hire for React".
+// So a client could ask to be told only about React roles, be told about one, and not be told that
+// React was what matched. The whole reason the match happened was the one fact left out of it.
 const UNDELIVERED_COLS = `m.id as match_id, m.client, m.match_reason as matchReason, m.created_at as matched_at,
   j.id, j.title, j.company, j.domain, j.location, j.state, j.remote, j.status, j.url,
-  j.source, j.posted_at, j.seen_at, j.raw`;
+  j.source, j.posted_at, j.seen_at, j.raw,
+  (SELECT GROUP_CONCAT(t.name, '; ') FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id
+    WHERE jt.job_id = j.id) AS technologies`;
 const undelivered = db.prepare(`
   SELECT ${UNDELIVERED_COLS}
   FROM matches m JOIN raw_jobs j ON j.id = m.job_id
@@ -2802,8 +2811,21 @@ export function dbAdminJobsForExport(f: AdminJobFilter): Array<Record<string, un
     // j.raw is NOT selected. The CSV writer reads only the stored `description` column (see the
     // comment there) — the blob averages 3.7 KB per row and was pure transfer: measured 108 MB
     // materialised vs 48 MB without it, and 467ms of SQL vs 342ms, on 16,275 rows.
+    // The enrichment the WEBHOOK has always carried and the CSV had not — the other half of the
+    // parity gap that channelParity.test.ts exists to catch and only checked for signals.
+    //
+    // These are json_extract, NOT `j.raw`, and that distinction is what makes them free here. The
+    // comment above is about TRANSFER: selecting the blob shipped 3.7 KB per row to JS for fields
+    // worth a few bytes. json_extract pulls the value out inside SQLite and returns only the value,
+    // so the measured 108 MB → 48 MB saving stands. The same expressions already run in FACET_COLS
+    // on the paginated dashboard query, so this adds no new SQL shape.
     `SELECT j.source, j.title, j.company, j.location, j.state, j.remote, j.url,
             j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.description,
+            json_extract(j.raw,'$.seniority') AS seniority,
+            json_extract(j.raw,'$.commitment') AS commitment,
+            json_extract(j.raw,'$.workplace_type') AS workplaceType,
+            json_extract(j.raw,'$.comp_max') AS compMax,
+            json_extract(j.raw,'$.currency') AS currency,
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients,
             (SELECT GROUP_CONCAT(t.name, '; ') FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id) AS technologies

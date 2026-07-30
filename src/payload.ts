@@ -38,6 +38,27 @@ export function csvCell(v: unknown): string {
   return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
 }
 
+/**
+ * A value that is a JSON LIST in the database, rendered for a CSV cell.
+ *
+ * Several enrichment fields are stored as arrays — `commitment` is `["Full Time"]`, and json_extract
+ * hands that back as the literal text `["Full Time"]`. Written straight into a cell the user opens a
+ * spreadsheet and reads `["Full Time"]`, brackets and quotes included. Valid CSV, unusable data.
+ *
+ * Joined with "; ", matching the convention `technologies` already uses in the same file, so a
+ * multi-value cell looks the same whichever column it is in. A value that is not a JSON array is
+ * returned untouched, so this is safe to apply to any field that MIGHT be one.
+ */
+export function csvList(v: unknown): string | null {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s.startsWith("[")) return s;
+  try {
+    const a = JSON.parse(s);
+    return Array.isArray(a) ? a.map((x) => String(x ?? "").trim()).filter(Boolean).join("; ") : s;
+  } catch { return s; }   // not JSON after all — show what is stored rather than nothing
+}
+
 /** Internal source → the public label. "hcorg" is hiring.cafe data fetched via an /org/<domain> scan,
  *  so it is presented as hiringcafe; "ats:greenhouse:acme-corp" becomes "ats" rather than leaking the
  *  vendor's board slug to a downstream system. */

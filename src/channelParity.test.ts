@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { db, dbListSignals, dbInsertSignal } from "./db.ts";
+import { toSignal } from "./delivery.ts";
 
 const SRC = (f: string) => readFileSync(join(import.meta.dirname, f), "utf8");
 
@@ -50,4 +51,91 @@ test("dbListSignals returns evidenceRank on BOTH of its query paths", () => {
   } finally {
     db.prepare("DELETE FROM signals WHERE client = '_paritytest'").run();
   }
+});
+
+// ── the JOBS channel, which this file never checked — which is why it drifted ─────────────────────
+//
+// Every test above is about SIGNALS. The jobs channel is the busier of the two (16,659 matches for
+// one client on the live install) and had no parity check at all, so it had drifted in both
+// directions:
+//   the CSV had technologies, matches and clients that the webhook did not
+//   the webhook had seniority, commitment, workplace_type and salary that the CSV did not
+//
+// `technologies` was the one that mattered. matcher.ts can GATE a match on it — "only alert me when
+// these companies hire for React" — so a client could ask to hear only about React roles, be told
+// about one, and never be told React was the reason the match happened.
+//
+// This test is deliberately a set difference with a NAMED exclusion list, not a spot check. A spot
+// check is what let four fields go missing while every assertion above passed.
+
+/** The webhook item's top-level keys, from the real toSignal — not from source text. */
+function webhookJobKeys(): string[] {
+  const s = toSignal({
+    id: "j1", title: "Engineer", company: "Acme", domain: "acme.com", location: "Austin, TX",
+    state: "TX", remote: 0, status: "open", url: "https://x.test/1", source: "hiringcafe",
+    posted_at: "2026-07-01", seen_at: "2026-07-02 10:00:00", matched_at: "2026-07-03 10:00:00",
+    matchReason: "corporate", technologies: "React; Kubernetes", raw: JSON.stringify({ seniority: "Senior" }),
+  });
+  return Object.keys(s);
+}
+
+/** The jobs CSV column list, read from the route that defines it. */
+function jobsCsvCols(): string[] {
+  const after = SRC("server.ts").split('/api/admin/jobs/export')[1] ?? "";
+  const m = /const cols = \[([\s\S]*?)\];/.exec(after);
+  assert.ok(m, "could not find the jobs export column list — this test is measuring nothing");
+  return [...m[1]!.matchAll(/"([a-z_]+)"/g)].map((x) => x[1]!);
+}
+
+test("the instruments find both channels, before anything is asserted with them", () => {
+  // Guard the instrument first: two empty lists would make every assertion below vacuously pass,
+  // which is how a broken parity test looks exactly like two channels in perfect agreement.
+  assert.ok(webhookJobKeys().length >= 15, `webhook item parsed as near-empty: ${webhookJobKeys().length} keys`);
+  assert.ok(jobsCsvCols().length >= 15, `CSV columns parsed as near-empty: ${jobsCsvCols().join(",")}`);
+});
+
+test("every fact the jobs CSV exports is also in the webhook item", () => {
+  // CSV-only fields, each with the reason it is CSV-only. Anything NOT on this list that goes missing
+  // is a defect, and the list is short on purpose — a growing exclusion list is a parity test giving up.
+  const csvOnly = new Set([
+    "matches",       // cross-client match COUNT: an admin view of the whole pool, not this client's business
+    "clients",       // which OTHER clients matched — deliberately never sent to one of them
+    "first_seen_at", // spelled first_seen_at in both; listed because the webhook nests nothing here
+  ]);
+  // The same FACT under a different name or shape is parity, not drift — but it has to be written
+  // down, or "we renamed it" becomes the excuse that waves a genuinely missing field through. Each
+  // of these was found by running this test, and each is verified below to actually carry a value.
+  const alias: Record<string, string> = {
+    domain: "company_domain",          // the webhook qualifies it; the CSV has always said "domain"
+    max_salary: "compensation.max",    // the webhook nests salary as an object, which is better JSON
+    salary_currency: "compensation.currency",
+  };
+  const keys = new Set(webhookJobKeys());
+  const item = toSignal({ id: "j4", title: "T", company: "C", url: "u", domain: "acme.com", seen_at: null,
+    raw: JSON.stringify({ comp_max: 120000, currency: "USD" }) }) as Record<string, unknown>;
+  const at = (path: string): unknown =>
+    path.split(".").reduce<unknown>((o, k) => (o == null ? o : (o as Record<string, unknown>)[k]), item);
+  const missing = jobsCsvCols().filter((c) => {
+    if (csvOnly.has(c) || keys.has(c)) return false;
+    const a = alias[c];
+    // An alias only counts if the webhook really carries a VALUE there. A mapping to a field that is
+    // always null would hide the drift it claims to explain.
+    return !(a && at(a) != null);
+  });
+  assert.deepEqual(missing, [], `the jobs CSV exports these and the webhook does not: ${missing.join(", ")}`);
+});
+
+test("technologies reaches the webhook as a LIST, since the matcher can gate on it", () => {
+  // The field this test was written for. An array, not the CSV's "; "-joined string: a JSON consumer
+  // should not have to re-split a list we already had as one.
+  const s = toSignal({ id: "j2", title: "T", company: "C", url: "u", seen_at: null,
+    technologies: "React; Kubernetes; PostgreSQL", raw: "{}" }) as Record<string, unknown>;
+  assert.deepEqual(s.technologies, ["React", "Kubernetes", "PostgreSQL"]);
+});
+
+test("no detected technology is an empty list, not null", () => {
+  // "We looked and found none" is an answer — the same measured-vs-unknown distinction the signal
+  // producers make. A consumer branching on `.length` must not have to null-check first.
+  const s = toSignal({ id: "j3", title: "T", company: "C", url: "u", seen_at: null, technologies: null, raw: "{}" }) as Record<string, unknown>;
+  assert.deepEqual(s.technologies, []);
 });

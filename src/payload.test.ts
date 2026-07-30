@@ -5,7 +5,7 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asIso, publicSource } from "./payload.ts";
+import { asIso, publicSource, csvList } from "./payload.ts";
 
 test("a SQLite timestamp becomes a real UTC instant", () => {
   // Stored as UTC but with no T and no Z, so `new Date(v)` and Excel both read it as LOCAL time —
@@ -29,4 +29,22 @@ test("internal source labels are collapsed, and the ATS board slug is not leaked
   assert.equal(publicSource("hiringcafe"), "hiringcafe");
   assert.equal(publicSource("craigslist"), "craigslist");
   assert.equal(publicSource(null), "");
+});
+
+test("a JSON-list column renders as a readable cell, not as raw JSON", () => {
+  // commitment is stored as ["Full Time"], and json_extract returns that literal text. Written
+  // straight into a cell the user opens a spreadsheet and reads `["Full Time"]` — valid CSV,
+  // unusable data. Joined with "; " to match the convention `technologies` already uses, so a
+  // multi-value cell looks the same whichever column it is in.
+  assert.equal(csvList('["Full Time"]'), "Full Time");
+  assert.equal(csvList('["Full Time", "Part Time"]'), "Full Time; Part Time");
+  assert.equal(csvList('[]'), "");
+  // Anything that is not a JSON array passes through untouched, so this is safe on any field that
+  // MIGHT be one.
+  assert.equal(csvList("Senior Level"), "Senior Level");
+  assert.equal(csvList(null), null);
+  assert.equal(csvList(120000), "120000");
+  // Malformed JSON shows what is STORED rather than nothing — losing the value to a parse error
+  // would be worse than showing it awkwardly.
+  assert.equal(csvList('["unterminated'), '["unterminated');
 });

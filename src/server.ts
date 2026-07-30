@@ -32,7 +32,7 @@ import { closeTypeahead } from "./signals/metaPage.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
-import { asIso, publicSource, csvCell as cell } from "./payload.ts";
+import { asIso, publicSource, csvCell as cell, csvList } from "./payload.ts";
 import { safeFetch, ownerFetch } from "./safeFetch.ts";
 import { resolveCompanyBatch, resolveMissingDomains, autoResolveAfterFetch } from "./domainResolver.ts";
 import { randomUUID } from "node:crypto";
@@ -1069,7 +1069,10 @@ export function startServer(port: number): import("node:http").Server {
     let rows: ReturnType<typeof dbAdminJobsForExport>;
     try { rows = dbAdminJobsForExport(adminFilter(req.query as Record<string, unknown>)); }
     catch (e) { return res.status(400).json({ error: (e as Error).message }); } // bad filter → 400, not 500
-    const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "technologies", "posted_at", "first_seen_at", "url", "description"];
+    // seniority…salary_currency are ADDED at the end, deliberately: a CSV consumer with a saved
+    // column mapping keeps working when new fields append, and breaks when they are inserted.
+    const cols = ["company", "title", "location", "state", "remote", "status", "source", "domain", "matches", "clients", "technologies", "posted_at", "first_seen_at", "url", "description",
+      "seniority", "commitment", "workplace_type", "max_salary", "salary_currency"];
     const lines = rows.map((r) => {
       // The stored description column (scraped JD, or composed from hiring.cafe's structured fields)
       // — the same text the dashboard shows. raw.description alone is blank for keyword-search jobs.
@@ -1078,6 +1081,8 @@ export function startServer(port: number): import("node:http").Server {
         company: r.company, title: r.title, location: r.location, state: r.state, remote: r.remote ? "yes" : "no",
         status: r.status, source: publicSource(r.source), domain: r.domain, matches: r.matchCount, clients: r.clients,
         technologies: r.technologies, posted_at: asIso(r.postedAt), first_seen_at: asIso(r.seenAt), url: r.url, description,
+        seniority: r.seniority, commitment: csvList(r.commitment), workplace_type: r.workplaceType,
+        max_salary: r.compMax, salary_currency: r.currency,
       };
       return cols.map((c) => cell(rec[c])).join(",");
     });
