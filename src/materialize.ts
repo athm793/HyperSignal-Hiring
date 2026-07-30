@@ -3,7 +3,7 @@
 //   Corporate + Local   → hiring.cafe + Craigslist + SimplyHired (local-SMB reach; best-effort filters)
 import type { ClientConfig, SourceConfig } from "./types.ts";
 import { buildSearchState, locationLabel } from "./hiringcafeFilters.ts";
-import { countryFromLocation, usStateFromLocation } from "./geo.ts";
+import { countryFromLocation, usStateFromLocation, placeFromLocation } from "./geo.ts";
 
 const DUMMY_INTERVAL = "0 * * * *"; // per-client cron drives timing; adapters ignore this
 
@@ -83,7 +83,9 @@ const DEPTH_PAGES: Record<string, { hc: number; cl: number; sh: number }> = {
  * England. A US state token is just as decisive as the word "Germany", so it counts too.
  */
 export function labelCountry(label: string): string | null {
-  return countryFromLocation(label) ?? (usStateFromLocation(label) ? "US" : null);
+  return countryFromLocation(label)
+    ?? (usStateFromLocation(label) ? "US" : null)
+    ?? placeFromLocation(label);
 }
 
 /**

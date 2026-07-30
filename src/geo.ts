@@ -5,7 +5,13 @@
 // parsing "Wilmington, DE" as Delaware while refusing to read "Berlin, DE" as Delaware, and the
 // only safe way to do that is to be *confident* about Berlin and *silent* about everything else.
 //
-// PURE — no imports, no db access — so src/db.ts can call it during the boot migration.
+// No db access, so src/db.ts can call it during the boot migration. Its one import is src/places.ts,
+// a GENERATED table of every country, subdivision and city in
+// dr5hn/countries-states-cities-database whose name is unambiguous worldwide. That is the source of
+// truth for place names; the hand-written lists below are kept only where they are richer than the
+// dataset (native spellings, informal aliases) and are consulted FIRST.
+
+import { EXTRA_COUNTRY_NAMES, subdivisionCc, cityCc } from "./places.ts";
 
 // ── country detection ───────────────────────────────────────────────────────────────────────────
 
@@ -100,7 +106,12 @@ const lc = (s: string) => s.trim().toLowerCase();
 // ONE combined regex over every country alias, longest-first, with letter boundaries on both sides.
 // Boundaries are non-negotiable: a plain substring test read "Indianapolis, IN" as India. A single
 // pass also keeps makeJob() cheap — this runs once per ingested job.
-const NAME_TO_CC = new Map(COUNTRY_NAMES.map(([n, cc]) => [n, cc]));
+// The curated aliases above win; the generated list fills what they never covered. Measured on the
+// live jobs table, the hand-written 98 had no entry for Puerto Rico, Costa Rica, Cyprus, Malta,
+// Cambodia, the Dominican Republic, Ecuador, the Bahamas or El Salvador — all of which appeared in
+// stored locations that spelled the country out in full and still resolved to nothing.
+const NAME_TO_CC = new Map<string, string>(EXTRA_COUNTRY_NAMES);
+for (const [n, cc] of COUNTRY_NAMES) NAME_TO_CC.set(n, cc);
 const COUNTRY_RE = new RegExp(
   `(?<!\\p{L})(?:${[...NAME_TO_CC.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?!\\p{L})`,
   "giu",
@@ -122,12 +133,24 @@ export function countryFromLocation(loc: string | null | undefined): string | nu
   // collide constantly. That reproduced the exact "Berlin, DE filed as Delaware" bug this function
   // exists to prevent, one input class over. Inside one address a 2-letter code belongs to that
   // address's country, so only a genuine list separator can introduce a second region.
-  const parts = String(loc).split(/[\/;|\n]/).map((s) => s.trim()).filter(Boolean);
+  // A lowercase "or" separates alternatives just as a slash or semicolon does — ATS boards write
+  // "Accra or Bogota or Cape Town or Dubai" with no punctuation at all, and without this the guard
+  // below sees one part and cannot fire. Case-sensitive: "OR" is Oregon (see LIST_OF_ALTERNATIVES).
+  const parts = String(loc).split(/[\/;|\n]|\bor\b/).map((s) => s.trim()).filter(Boolean);
   const saysUS = (p: string) =>
     countryOnly(p) === "US"
     || /\b(?:US|USA|U\.S\.?A?\.?)\b/.test(p)          // "Remote (US)" names no city and no state
     || (countryOnly(p) === null && usStateFromLocation(p) !== null);
   if (parts.length > 1 && parts.some(saysUS)) return null;
+  // The same reasoning, generalised past the US. Only ONE alternative in a shortlist may happen to
+  // be a country NAME, and step 1 above then answers for the whole list on the strength of it:
+  // "Beijing or Hanoi or Mumbai or Shanghai or Singapore" resolved to Singapore, because Singapore
+  // is the only one of the five that is also a country. Reading each part separately shows five
+  // different countries, which is no answer at all.
+  if (parts.length > 1) {
+    const perPart = new Set(parts.map(countryOnly).filter(Boolean) as string[]);
+    if (perPart.size > 1) return null;
+  }
   return cc;
 }
 
@@ -166,6 +189,41 @@ export function usStateFromLocation(loc: string | null | undefined): string | nu
   return null;
 }
 
+/**
+ * Is this country-name match merely part of a longer place name? ("wales" inside "New South Wales")
+ *
+ * Checked per match rather than by masking every subdivision in the string up front: there are
+ * 6,478 of them and building one alternation regex out of that would be a large object compiled on
+ * a hot path, for a question that only arises when a country name actually matched.
+ *
+ * The enclosing phrase must be STRICTLY LONGER than the match. Testing the bare match would mask
+ * every country whose name is also a region somewhere in its own territory — "Mexico City, Mexico"
+ * would stop resolving.
+ */
+/**
+ * A location written as a shortlist of alternatives, which has no single country: "Accra or Bogota
+ * or Cape Town or Dubai", "Africa or Asia or Europe or North America". ATS boards put these in the
+ * location field routinely.
+ *
+ * CASE-SENSITIVE, and that is the whole subtlety. "OR" is Oregon's abbreviation, so a
+ * case-insensitive test reads "Portland, OR" as a list and throws away a perfectly good location.
+ * A prose "or" between place names is lowercase; the state code is not.
+ */
+const LIST_OF_ALTERNATIVES = /\bor\b/;
+
+function partOfLongerPlace(low: string, at: number, hit: string): boolean {
+  const WORDS = 3;   // "new south wales" is three; nothing useful is longer
+  const before = low.slice(0, at).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const after = low.slice(at + hit.length).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  for (let n = 1; n <= WORDS && n <= before.length; n++) {
+    if (subdivisionCc([...before.slice(-n), hit].join(" "))) return true;
+  }
+  for (let n = 1; n <= WORDS && n <= after.length; n++) {
+    if (subdivisionCc([hit, ...after.slice(0, n)].join(" "))) return true;
+  }
+  return false;
+}
+
 function countryOnly(loc: string | null | undefined): string | null {
   const raw = (loc ?? "").trim();
   if (!raw) return null;
@@ -179,6 +237,11 @@ function countryOnly(loc: string | null | undefined): string | null {
   const named = new Set<string>();
   COUNTRY_RE.lastIndex = 0;
   for (const m of low.matchAll(COUNTRY_RE)) {
+    // A country name that sits INSIDE a longer region name is not a second country. "New South
+    // Wales, Australia" matched both "wales" (GB) and "australia" (AU), the two-country guard below
+    // saw a conflict, and every posting in Australia's most populous state resolved to no country
+    // at all — 20 in the live data, all correctly spelling out "Australia".
+    if (partOfLongerPlace(low, m.index!, m[0])) continue;
     named.add(NAME_TO_CC.get(m[0])!);
     if (m[0].length > best.length) best = m[0];
   }
@@ -250,4 +313,58 @@ export function stripLegalSuffix(s: string): string {
     out = next;
   }
   return out || s.trim();
+}
+
+/**
+ * Country implied by a SUBDIVISION name in a free-text location — "Windsor, Ontario" → CA.
+ *
+ * Backed by src/subdivisions.ts, generated from dr5hn/countries-states-cities-database and holding
+ * only names that are unique across every country in that dataset. Names that occur in two
+ * countries ("Victoria", "Georgia", "Central") are absent, because they decide nothing.
+ *
+ * Two rules make this safe to consult:
+ *
+ *   A US state wins, always. "Birmingham, AL", "Manchester, NH" and "Paris, TX" all name a region
+ *   that also exists abroad — birmingham, paris, rome, milan, vienna and dublin are ALL in the
+ *   table as foreign subdivisions — so a US state token anywhere in the string stops this cold.
+ *   Callers get that for free by ordering their checks; deriveCountry does it explicitly.
+ *
+ *   Segments are read RIGHT TO LEFT. A location is written narrowest-first ("City, Region,
+ *   Country"), so the rightmost recognised name is the broadest and the most trustworthy. Read
+ *   left to right, "London, Ontario" matches London-the-GB-region first and lands in England —
+ *   which is the exact class of bug this is here to close.
+ */
+export function placeFromLocation(loc: string | null | undefined): string | null {
+  const raw = (loc ?? "").trim();
+  if (!raw) return null;
+  // A location written as a LIST OF ALTERNATIVES is not a location. ATS boards emit whole
+  // shortlists in this field — "Accra or Bogota or Cape Town or Dubai or Dakar or Freetown",
+  // "Africa or Asia or Europe or North America" — and no country is the right answer for any of
+  // them. Splitting on "or" and requiring agreement is not enough on its own, because only one name
+  // in a list of ten may be in the table and it then answers alone: that first string resolved to
+  // Mauritius. The list SHAPE is the evidence, so it stops here. ("and" is not a separator — it
+  // occurs inside real place names.)
+  if (LIST_OF_ALTERNATIVES.test(raw)) return null;
+  const segs = raw.split(/[,/;|\n]/).map((s) => foldDiacritics(s).toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim()).filter(Boolean);
+  // Two tiers, and a SUBDIVISION anywhere in the string beats a CITY anywhere in it — a region is
+  // the more decisive of the two, so "Springfield, Ontario" resolves on Ontario.
+  //
+  // Within a tier, DISAGREEMENT MEANS SILENCE. Postings routinely list a dozen places at once
+  // ("Accra or Bogota or Cape Town or Dubai or Dakar…"), and answering those means picking one city
+  // out of ten and presenting it as the job's country. Measured on the live table: without this,
+  // such a listing resolved to Mauritius. The same rule countryOnly already applies to two country
+  // names, applied one tier down.
+  for (const lookup of [subdivisionCc, cityCc]) {
+    const found = new Set<string>();
+    for (const s of segs) { const cc = lookup(s); if (cc) found.add(cc); }
+    if (found.size === 1) return [...found][0]!;
+    if (found.size > 1) return null;   // named several places in different countries — unknowable
+  }
+  return null;
+}
+
+/** Is this location a shortlist of alternatives rather than one place? See LIST_OF_ALTERNATIVES. */
+export function isListOfAlternatives(loc: string | null | undefined): boolean {
+  return LIST_OF_ALTERNATIVES.test(String(loc ?? ""));
 }

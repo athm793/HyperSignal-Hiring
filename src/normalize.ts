@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { countryFromLocation, usStateFromLocation, CC_TLDS } from "./geo.ts";
+import { countryFromLocation, usStateFromLocation, placeFromLocation, isListOfAlternatives, CC_TLDS } from "./geo.ts";
 import type { RawJob } from "./types.ts";
 
 export function jobId(source: string, externalId: string): string {
@@ -28,7 +28,20 @@ export function deriveState(location: string | null): string | null {
  *  live insert path did not, so 375 rows ended up with a state and a NULL country — dropped by a
  *  Country=US filter while the State facet still showed them in NY/CA/TX. Same rule on both paths. */
 export function deriveCountry(location: string | null, state?: string | null): string | null {
-  return countryFromLocation(location) ?? ((state || deriveState(location)) ? "US" : null);
+  // Order is load-bearing. An explicit country wins; then a US state, because dozens of US place
+  // names are also foreign region names (birmingham, paris, rome, milan, vienna and dublin are all
+  // in the subdivision table); only then a subdivision, which is what finally gives a country to
+  // "Windsor, Ontario" and "Bangalore, Karnataka". Subdivisions come LAST and can only fill a
+  // blank — they never override an answer either stronger rule already gave.
+  const named = countryFromLocation(location);
+  if (named) return named;
+  // A shortlist of alternatives has no country, and the US fallback must not answer for one either.
+  // "Beijing or Hanoi or Mumbai or Shanghai or Shenzhen or Singapore" mentions no US place at all,
+  // yet strings of this shape were resolving to US because deriveState found "Texas" or "Arizona"
+  // somewhere in a sibling alternative. A structurally-supplied `state` still counts — that comes
+  // from the source's own field, not from scanning prose.
+  if (!state && location && isListOfAlternatives(location)) return null;
+  return ((state || deriveState(location)) ? "US" : null) ?? placeFromLocation(location);
 }
 
 export function looksRemote(...fields: (string | null | undefined)[]): boolean {
