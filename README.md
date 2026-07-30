@@ -23,7 +23,7 @@ sends you:
   fire.
   **One exception:** app presence also emits `app-stale` on the very first scan. Staleness (an app
   with no update in 18 months) is computed from the app's own current state, not from a diff, so it
-  fires with no baseline — see the "fires regardless of baseline" comment at `appPresence.ts:127`.
+  fires with no baseline — see the "fires regardless of baseline" comment at `appPresence.ts:204`.
   A brand-new watchlist can therefore receive an `app-stale` signal immediately.
 - **Event producers (3 of 13)** — hiring velocity, WARN notices and Product Hunt. These have no
   baseline — they never call `dbGetDomainState`/`dbReplaceDomainState` (the state helpers; grepping
@@ -39,7 +39,7 @@ have no prior baseline in a check and therefore contribute **no signals** to it 
 current-state *facts* in the grid. **Five** producers can add signals to a check, not three: the 3
 event producers (velocity, WARN, Product Hunt), plus **news and GDELT**, which emit their current
 matched items as signals when `ctx.snapshot` is set — and `signalCheck.ts` sets it on every check
-(`news.ts:177`, `gdelt.ts:125`, `signalCheck.ts:70`). A check also runs
+(`news.ts:189`, `gdelt.ts:161`, `signalCheck.ts:70`). A check also runs
 `readonly`, so it never advances the shared monitoring baseline and a watchlist on the same domain
 does not miss its next diff.
 
@@ -243,10 +243,10 @@ npm run typecheck         # tsc --noEmit
 npm run probe             # re-probe every candidate source live
 ```
 
-**Configuration:** `.env.example` lists all **31** environment variables the code actually reads,
+**Configuration:** `.env.example` lists all **34** environment variables the code actually reads,
 each commented out and showing its real built-in default — so an untouched copy changes nothing.
 Copy it to `.env` and uncomment only what you want to override; `src/env.ts` loads that file before
-anything else starts (no dependency — it is ~20 lines over `node:fs`). A variable already set in
+anything else starts (no dependency — it is ~40 lines over `node:fs`). A variable already set in
 your shell always wins over the file, so `HOST=0.0.0.0 npm start` still works as a one-off.
 
 Dashboard: http://localhost:4000 — filter matches by client / source / state /
@@ -324,8 +324,11 @@ confirm the endpoint works.
 
 ## Dashboard views
 
-The left sidebar switches between **Client Monitoring** (keyword searches), **Account Monitoring**
-(domain watchlists), **Account Checking**, and the **Jobs database**. Within a monitoring feature, the
+The left sidebar has nine entries. **Home** is where the app opens: one unified list of accounts to
+work, pooled across Client and Account monitoring rather than scoped to either. The rest are
+**Signals** (feed + saved checks), **Client Monitoring** (keyword searches), **Account Monitoring**
+(domain watchlists), **Account Checking**, the **Jobs database**, **Technologies**, **System**, and
+the **Guide**. Within a monitoring feature, the
 segmented tabs pick **All** (every match for that feature, with a Client column) or a **single monitor**
 (scopes the whole dashboard to it). The active tab + selection **persist across reload/restart**.
 
@@ -334,9 +337,10 @@ matched (not the global scan total), alongside total matches, open now, and comp
 
 **Filtering.** Quick filters: **remote**, **state**, **status**, **seniority**, recency, and search.
 Plus an **Advanced filter** builder in every view — stack conditions over ANY field (title, company,
-**description**, location, seniority, status, source, state, remote, posted, **salary min/max + salary
-currency**, and — in the Jobs database —
-the **monitor** that produced the job), combine them with **ALL / ANY** groups and **nesting**, with a
+**description**, location, seniority, status, source, state, **country** (ISO alpha-2, derived only
+when certain — see above), industry, remote, posted, **salary min/max + salary currency**, years of
+experience, company size, tools, detected **technology**, and — in the Jobs database — the **monitor**
+that produced the job: 21 fields in all. Combine them with **ALL / ANY** groups and **nesting**, with a
 **case-sensitive** toggle. It compiles to parameterized SQL for the monitoring + Jobs-database views and
 runs client-side over Account-Check results — the same tree, evaluated identically (injection-safe: only
 a fixed field/op registry is ever emitted). The active filter persists per view. The UI intentionally
@@ -456,7 +460,9 @@ Endpoints: `GET /api/admin/jobs` (filtered + paginated), `GET /api/admin/jobs/:i
 
 ```
 one standardized search → materialize onto each source → adapters
-  (craigslist | browser: simplyhired/hiringcafe/hcorg[/org/<domain>])
+  (craigslist | browser: simplyhired/hiringcafe/hcorg[/org/<domain>]
+   | direct ATS: greenhouse/lever/ashby/smartrecruiters/personio/workable/recruitee
+   | remote boards: remoteok/weworkremotely)
   → normalize → raw_jobs (SQLite, dedup by source+external_id)
   → matcher (exclude words/companies · keyword any/all · match-in · seniority ·
              remote · date-posted → match_reason)
@@ -566,8 +572,11 @@ you will never see a city or an ATS vendor here:
 | `weworkremotely` | the free WeWorkRemotely feed |
 
 The finer-grained originals (`hcorg`, `craigslist:<city>`, `ats:<vendor>:<slug>` — vendors
-`greenhouse`, `lever`, `ashby`, `workable`, `recruitee`, `smartrecruiters`, `personio`) exist in
-`raw_jobs.source` and in the CSV export, just not in the webhook.
+`greenhouse`, `lever`, `ashby`, `workable`, `recruitee`, `smartrecruiters`, `personio`) exist ONLY in
+the `raw_jobs.source` column. Both the webhook **and both CSV exports** coarsen it through the same
+`publicSource()` helper (`src/payload.ts`), so a rule keyed on `ats:greenhouse` or `craigslist:austin`
+matches nothing in a downloaded file. This paragraph previously claimed the CSV kept the detail; it
+does not, and never did — query the database directly if you need the vendor.
 
 ### `signals.new` — new company signals
 
