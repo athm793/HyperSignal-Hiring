@@ -72,7 +72,7 @@ test("verifyBoard refuses a domain it cannot normalize", () => {
 // fetch is stubbed here rather than calling dbSaveAtsProbe directly, because the defect being pinned
 // is in how `probed` is ACCUMULATED across the conditional second wave — a test that hands the list
 // in by hand cannot see it. (One did not, and a mutation that under-reported the second wave passed.)
-import { discoverAtsBoards } from "./ats.ts";
+import { discoverAtsBoards, fetchSmartRecruiters } from "./ats.ts";
 
 /** Serve every ATS endpoint a 404, except any host substring listed in `serve`. */
 async function withStubbedAts<T>(serve: Record<string, unknown>, fn: () => Promise<T>): Promise<T> {
@@ -172,4 +172,86 @@ test("one slug timing out does not excuse a vendor that cleanly 404d the other",
     () => discoverAtsBoards("acme-corp.example"));
   assert.ok(probed.includes("greenhouse" as never),
     "the second slug answered 404, so greenhouse's miss is still real");
+});
+
+// ---------------------------------------------------------------------------------------------
+// SmartRecruiters job text.
+//
+// Found by measuring the stored table, not by reading the fetcher: every other ATS vendor sat at
+// 100% description coverage and SmartRecruiters at 0 of 464. Its LIST response carries no jobAd key
+// at all — the text is on /postings/<id> under jobAd.sections. matcher.ts folds the description into
+// the keyword haystack, so every SmartRecruiters posting was matching on its title alone, and the
+// webhook and CSV shipped an empty body.
+// ---------------------------------------------------------------------------------------------
+
+const SR_LIST = {
+  content: [{
+    id: "111", name: "Trade Compliance Coordinator",
+    company: { name: "Expeditors", identifier: "Expeditors" },
+    location: { city: "Seattle", region: "WA", country: "us" }, releasedDate: "2026-07-01T00:00:00.000Z",
+  }],
+};
+const SR_DETAIL = {
+  id: "111", name: "Trade Compliance Coordinator",
+  jobAd: { sections: {
+    jobDescription: { text: "<p>Summary: coordinate <b>customs</b> filings.</p>" },
+    qualifications: { text: "<p>Bachelor's degree required.</p>" },
+    additionalInformation: { text: "<p>52 hours training per year.</p>" },
+    companyDescription: { text: "<p>Expeditors is a global logistics company.</p>" },
+  } },
+};
+
+/** Serve the SmartRecruiters list and detail endpoints separately, counting detail hits. */
+async function withSmartRecruiters<T>(fn: () => Promise<T>): Promise<{ result: T; detailCalls: number }> {
+  const real = globalThis.fetch;
+  let detailCalls = 0;
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(typeof input === "string" ? input : (input as Request).url);
+    if (/\/postings\/\d+/.test(url)) { detailCalls++; return Response.json(SR_DETAIL); }
+    if (url.includes("/postings?")) return Response.json(SR_LIST);
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+  try { return { result: await fn(), detailCalls }; } finally { globalThis.fetch = real; }
+}
+
+test("a SmartRecruiters posting gets its job text from the detail endpoint", async () => {
+  const { result, detailCalls } = await withSmartRecruiters(() => fetchSmartRecruiters("Expeditors", "expeditors.com", { maxPages: 1 }));
+  assert.equal(result.length, 1);
+  assert.equal(detailCalls, 1, "the list alone has no text, so the detail must be fetched");
+  const d = result[0]!.description ?? "";
+  assert.match(d, /coordinate customs filings/, "HTML is flattened to readable text");
+  assert.match(d, /Bachelor's degree/, "qualifications are included too");
+  assert.doesNotMatch(d, /<p>|<b>/, "no markup reaches the stored description");
+});
+
+test("the company boilerplate goes last, not first", async () => {
+  // It is repeated verbatim on every posting. Leading with it would make the keyword haystack and
+  // the webhook preview open with marketing copy instead of the actual role.
+  const { result } = await withSmartRecruiters(() => fetchSmartRecruiters("Expeditors", null, { maxPages: 1 }));
+  const d = result[0]!.description ?? "";
+  assert.ok(d.indexOf("Summary") < d.indexOf("global logistics company"), d.slice(0, 80));
+});
+
+test("a discovery probe does NOT fetch descriptions", async () => {
+  // Discovery only asks whether the board exists. Paying one request per posting for that would
+  // make the EU wave's wall time explode, and every one of those jobs is thrown away.
+  const { result, detailCalls } = await withSmartRecruiters(() => fetchSmartRecruiters("Expeditors", null, { existenceOnly: true }));
+  assert.equal(result.length, 1, "the board is still detected");
+  assert.equal(detailCalls, 0);
+  assert.equal(result[0]!.description ?? null, null);
+});
+
+test("a failed detail fetch leaves that job's description null rather than failing the board", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(typeof input === "string" ? input : (input as Request).url);
+    if (/\/postings\/\d+/.test(url)) return new Response("boom", { status: 500 });
+    if (url.includes("/postings?")) return Response.json(SR_LIST);
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const jobs = await fetchSmartRecruiters("Expeditors", null, { maxPages: 1 });
+    assert.equal(jobs.length, 1, "the posting itself still comes through");
+    assert.equal(jobs[0]!.description ?? null, null);
+  } finally { globalThis.fetch = real; }
 });

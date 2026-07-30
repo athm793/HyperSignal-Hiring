@@ -175,7 +175,55 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
   // Not on a discovery probe: that deliberately reads one page, so "there is more" is the expected
   // answer, not a truncation worth reporting.
   if (truncated && !opts?.existenceOnly) console.warn(`[ats] smartrecruiters:${slug} hit the ${pages}-page ceiling at ${out.length} postings — the board has more`);
+  if (!opts?.existenceOnly) await enrichSmartRecruitersDescriptions(slug, out);
   return out;
+}
+
+/**
+ * Fill in the job text, which the LISTING endpoint does not carry.
+ *
+ * Found by measuring the stored table rather than by reading this code: every other ATS vendor sits
+ * at 100% description coverage and SmartRecruiters sat at 0 of 464. Its list response has no `jobAd`
+ * key at all — the text lives on /postings/<id>, under jobAd.sections as four separate HTML blocks
+ * (companyDescription, jobDescription, qualifications, additionalInformation).
+ *
+ * A missing description is not cosmetic here. matcher.ts folds the description into the keyword
+ * haystack, so a posting without one can only be matched on its title, and the webhook and CSV ship
+ * an empty body. Every SmartRecruiters job was quietly matching on title alone.
+ *
+ * One request per posting, so it is bounded three ways: skipped entirely on a discovery probe,
+ * capped, and run through a small semaphore. A failure leaves that job's description null — exactly
+ * what it was before this existed — rather than failing the whole board.
+ */
+const SR_DESC_MAX = Math.max(0, Number(process.env.SR_DESC_MAX ?? 200));
+const SR_DESC_CONCURRENCY = 6;
+async function enrichSmartRecruitersDescriptions(slug: string, jobs: RawJob[]): Promise<void> {
+  if (!SR_DESC_MAX || !jobs.length) return;
+  const targets = jobs.slice(0, SR_DESC_MAX);
+  if (jobs.length > SR_DESC_MAX) {
+    console.warn(`[ats] smartrecruiters:${slug} fetched ${jobs.length} postings but only the first ${SR_DESC_MAX} got a description (SR_DESC_MAX)`);
+  }
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < targets.length; i = next++) {
+      const j = targets[i]!;
+      const id = String(j.externalId).replace(/^sr:/, "");
+      try {
+        const d = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings/${encodeURIComponent(id)}`);
+        const sections = d?.jobAd?.sections ?? {};
+        // Order matters: the role comes first, then what they want, then the extras. The company
+        // blurb goes LAST because it is boilerplate repeated on every posting, and putting it first
+        // would make the keyword haystack and the webhook preview open with marketing copy.
+        const text = ["jobDescription", "qualifications", "additionalInformation", "companyDescription"]
+          .map((k) => htmlToText(sections[k]?.text)).filter(Boolean).join("\n\n");
+        if (text) {
+          j.description = text;
+          if (j.raw && typeof j.raw === "object") (j.raw as Record<string, unknown>).description = text;
+        }
+      } catch { /* best-effort: this job keeps the null description it already had */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SR_DESC_CONCURRENCY, targets.length) }, () => worker()));
 }
 
 /** Personio: <slug>.jobs.personio.de/xml — the public board feed of the dominant German-speaking HR
