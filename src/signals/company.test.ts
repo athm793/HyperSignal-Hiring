@@ -329,3 +329,49 @@ test("a ONE-WORD company is left to the phrase list, not the word rule", () => {
     assert.equal(isUsableCompanyName(s), false, `listed furniture: ${JSON.stringify(s)}`);
   }
 });
+
+// ── cleanTitle must decode HTML, and strip furniture from the FRONT as well as the back ──────────
+//
+// Both found by resolving a 120-domain sample of the real watchlist and checking, with
+// companyEntityMatches, whether the resolved name could match the company it belongs to. Neither
+// produces a WRONG match — they produce a permanent SILENT MISS, which is harder to notice: the
+// producer runs, finds nothing, and reports "no filings" or "no notices" for a company it was never
+// able to search for correctly.
+
+test("a title's HTML entities are decoded, or the name can never match its company", () => {
+  // Five of the sampled 120 were this shape, ~50 across the full watchlist. companyEntityMatches
+  // folds punctuation to spaces, so "&amp;" becomes the token "amp" and breaks the prefix:
+  // "Air &amp; Sea International" vs "Air & Sea International Inc" was verified FALSE beforehand.
+  assert.equal(cleanTitle("Air &amp; Sea International", "airseaintl.net"), "Air & Sea International");
+  assert.ok(companyEntityMatches(cleanTitle("Air &amp; Sea International", "airseaintl.net"),
+    "Air & Sea International Inc"), "and now it matches the real entity");
+  // A numeric entity is a SEPARATOR, so decoding also lets the brand/tagline split do its job:
+  // "Film Logic &#8211; Los Angeles-based Time Critical…" becomes an en dash and splits.
+  assert.equal(cleanTitle("Film Logic &#8211; Los Angeles-based Time Critical Logistics", "filmlogicchb.com"), "Film Logic");
+  assert.equal(cleanTitle("NRL &#8211; Your Freight Gate", "nrllogistics.com"), "NRL");
+});
+
+test("LEADING page furniture is stripped, not just trailing", () => {
+  // TITLE_JUNK only ever matched a separator FOLLOWED by the word, so "Cloud Monitoring | Home" was
+  // handled and "Home - Dolphin Logistics Inc." was not. Three of the sampled 120, ~30 across the
+  // watchlist, and each fails to match its own company because the name starts with a word the
+  // company's does not: "Home - Dolphin Logistics Inc." vs "Dolphin Logistics Inc" was FALSE.
+  assert.equal(cleanTitle("Home - Dolphin Logistics Inc.", "dolphin-usa.com"), "Dolphin Logistics Inc.");
+  assert.equal(cleanTitle("Home - Golden Logistics Solutions LLC", "gogoldenlogistics.com"), "Golden Logistics Solutions LLC");
+  assert.equal(cleanTitle("Home - CURA", "shipcura.com"), "CURA");
+  // "Welcome to X" is the one furniture prefix followed by a WORD, so the separator rule cannot see
+  // it. Its own narrow pattern, rather than loosening that rule — which would eat "Home Depot".
+  assert.equal(cleanTitle("Welcome to Regal Customer Broker", "regalbrokers.com"), "Regal Customer Broker");
+  assert.equal(cleanTitle("Welcome to the Port of Tacoma", "portoftacoma.com"), "Port of Tacoma");
+  assert.ok(companyEntityMatches(cleanTitle("Home - Dolphin Logistics Inc.", "dolphin-usa.com"),
+    "Dolphin Logistics Inc"), "and now it matches");
+});
+
+test("a real company whose name STARTS with a furniture word keeps it", () => {
+  // The separator is required after the word, which is the whole guard: a real name continues with a
+  // space, page furniture continues with a dash or a bar. Getting this wrong would turn a fix for
+  // wrong names into a source of them — the trap the CDN-vendor list documents falling into once.
+  assert.equal(cleanTitle("Home Depot", "homedepot.com"), "Home Depot");
+  assert.equal(cleanTitle("Welcome Break Group", "welcomebreak.co.uk"), "Welcome Break Group");
+  assert.equal(cleanTitle("Homepage Digital Ltd", "homepagedigital.com"), "Homepage Digital Ltd");
+});

@@ -4,6 +4,7 @@
 import { db } from "../db.ts";
 import { foldDiacritics, stripLegalSuffix } from "../geo.ts";
 import { safeFetch } from "../safeFetch.ts";
+import { decodeEntities } from "../normalize.ts";
 
 const cache = new Map<string, string>();
 
@@ -125,7 +126,36 @@ function isAllFurniture(collapsed: string): boolean {
 /** Exported for tests: this is where the title-path stoplists are enforced, and a guard whose only
  *  caller does network I/O is a guard nothing can prove. */
 export function cleanTitle(t: string, domain: string): string {
-  let s = t.replace(/\s+/g, " ").trim();
+  // DECODE FIRST, before anything looks at the string. A <title> is HTML, so its separators and
+  // ampersands arrive encoded, and every step below reasons about literal characters.
+  //
+  // Measured live across a 120-domain sample of the watchlist: five resolved to a name carrying a raw
+  // entity — "Air &amp; Sea International", "Film Logic &#8211; Los Angeles…", "IGH Group &#8211; One
+  // Stop Shop", "NRL &#8211; Your Freight Gate", "Magno International - Minority owned…&amp;…" —
+  // roughly 50 across the full 1,280. None of them can ever match the company they belong to:
+  // companyEntityMatches folds punctuation to spaces, so "Air &amp; Sea International" becomes
+  // "air amp sea international" and the stray "amp" breaks the prefix against "Air & Sea
+  // International Inc". Verified false before this line existed.
+  //
+  // Decoding also does real work for the SPLIT below: "&#8211;" becomes an en dash, which is a
+  // separator this function already knows how to reason about, so "Film Logic – Los Angeles-based
+  // Time Critical Logistic Solutions" now resolves to "Film Logic" instead of the whole tagline.
+  let s = (decodeEntities(t) ?? t).replace(/\s+/g, " ").trim();
+  // Leading furniture, which had no handler at all — TITLE_JUNK strips the word only when it follows
+  // a separator, so "Cloud Monitoring | Home" was cleaned and "Home - Dolphin Logistics Inc." was
+  // not. Three of the sampled 120 were that shape ("Home - Dolphin Logistics Inc.", "Home - Golden
+  // Logistics Solutions LLC", "Home - CURA"), ~30 across the watchlist, and each one fails to match
+  // its own company for the same reason: the name now begins with a word the company's name does not.
+  //
+  // A separator is REQUIRED after the word, which is what keeps "Home Depot" and "Welcome Break"
+  // intact — a real name continues with a space, not with a dash.
+  s = s.replace(/^(home|homepage|welcome|official site|official website)\s*[|–—·:-]\s*/i, "").trim();
+  // "Welcome to <company>" — the one furniture prefix that is followed by a WORD rather than a
+  // separator, so the rule above cannot see it. Found by re-running the same 120 domains after the
+  // fix and finding one survivor: regalbrokers.com resolved to "Welcome to Regal Customer Broker".
+  // Kept as its own narrow pattern rather than by loosening the separator requirement above, which
+  // would immediately start eating "Home Depot".
+  s = s.replace(/^welcome\s+to\s+(the\s+)?/i, "").trim();
   // Titles are usually "Brand | Tagline" or "Tagline | Brand" — the brand can sit on EITHER side
   // (Datadog: "Cloud Monitoring as a Service | Datadog"). Prefer the side that matches the domain
   // stem; if neither matches, take the SHORTER side (brands are short, taglines are long).
