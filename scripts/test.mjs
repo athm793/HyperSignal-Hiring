@@ -43,6 +43,7 @@ const files = [
   "src/techSeed.test.ts",
   "src/signals/velocity.test.ts",
   "src/signals/warn.test.ts",
+  "src/signals/appPresence.test.ts",
   "src/signals/company.test.ts",
   "src/signals/classify.test.ts",
   "src/signals/gdelt.test.ts",

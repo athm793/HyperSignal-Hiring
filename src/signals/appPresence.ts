@@ -4,11 +4,58 @@
 // Facts = current apps + freshness; diffs → app-published (a new app appearing after baseline) and
 // app-stale (>18 months without an update — a dying app is a signal too, month-bucketed dedup).
 import { dbGetDomainState, dbReplaceDomainState, dbDomainCountries } from "../db.ts";
+import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const STALE_MONTHS = 18;
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0)";
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** Play's no-JS payload mixes app titles and developer names into the same aria-labels, so unlike
+ *  the App Store there is no seller field to test. Word-bounded containment is the most this
+ *  evidence supports — it is weaker than the iOS check and deliberately so. */
+const labelNamesCompany = (label: string, company: string): boolean => {
+  const c = norm(company);
+  if (c.length < 4) return false;                       // same floor the name matchers use
+  return new RegExp(`(^| )${c.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}( |$)`).test(norm(label));
+};
+
+/** Shape of an iTunes Search result, narrowed to the fields ownership is decided on. */
+export interface StoreApp { trackName: string; sellerName: string }
+
+/**
+ * Which search result, if any, is THIS company's app.
+ *
+ * Exported and called from check() rather than written inline, so a test exercises the real rule.
+ * The first version of the test reproduced this logic instead of importing it, and gutting the
+ * matcher in the source to `filter(() => true)` left all 213 tests green — a test that mirrors the
+ * code it is meant to guard is not a guard.
+ *
+ * OWNERSHIP IS A PROPERTY OF THE SELLER, NOT OF THE APP'S TITLE. The rule used to accept a result on
+ * any of three arms — seller contains the company, company contains the seller, or the app NAME
+ * starts with the company — none word-bounded and none with a length floor. Of the 14 app-stale
+ * signals on the live feed, 10 were about an unrelated app (verified against the live API):
+ *
+ *   Airgroup (freight)         -> "Airgroup: All In One Gym"  by HOTSOFT TECHNOLOGY
+ *   Fcbf (customs brokers)     -> "FCBF Church"               by CHRISTIAN FREEDOM BIBLE FELLOWSHIP
+ *   Compass Forwarding         -> "Compass & Altimeter"       by an individual
+ *   Counselor                  -> "ASCA School Counselor"     by American School Counselor Association
+ *
+ * The app-name arm is gone: anyone may call an app anything, so its title is not evidence of who
+ * published it. Only the seller is, and that is a name-vs-name question — companyEntityMatches, the
+ * same test EDGAR and Companies House use, bringing a length floor, legal-suffix stripping and
+ * word-bounded prefix semantics.
+ *
+ * Then take the CLOSEST seller, not the first that matches. The prefix rule holds in both directions,
+ * so a shorter related entity also qualifies: "NTT DATA Business Solutions" matched "NTT DATA Inc",
+ * which the API returns first, over "NTT DATA Business Solutions AG", the actual publisher.
+ */
+export function pickCompanyApp<T extends StoreApp>(company: string, results: T[]): T | undefined {
+  const cn = norm(company);
+  return results
+    .filter((r) => companyEntityMatches(company, r.sellerName ?? ""))
+    .sort((a, b) => Math.abs(norm(a.sellerName ?? "").length - cn.length)
+                  - Math.abs(norm(b.sellerName ?? "").length - cn.length))[0];
+}
 
 /** Storefronts to search for one company: its own countries (ccTLD + job locations) first, then US.
  *  Both stores are per-country catalogues — a German-only app is simply absent from the US
@@ -30,7 +77,6 @@ export const appPresenceProducer: SignalProducer = {
     const facts: Record<string, string> = {};
     const state: Record<string, string> = {};
     const measured = { ios: false, android: false }; // did we get a DEFINITIVE answer this scan?
-    const q = norm(company);
     const { fronts, hinted } = storefronts(domain, company);
 
     // iOS — iTunes Search API, across the company's own storefronts (match seller or app name)
@@ -45,7 +91,25 @@ export const appPresenceProducer: SignalProducer = {
         if (!res.ok) continue;
         anyOk = true;
         const data = await res.json() as { results?: ItunesApp[] };
-        hit = (data.results ?? []).find((r) => norm(r.sellerName).includes(q) || q.includes(norm(r.sellerName)) || norm(r.trackName).startsWith(q));
+        // OWNERSHIP IS A PROPERTY OF THE SELLER, NOT OF THE APP'S TITLE.
+        //
+        // This used to accept a result on any of three tests — seller contains the company, company
+        // contains the seller, or the app's NAME starts with the company — none word-bounded and none
+        // with a length floor. Of the 14 app-stale signals inspected on the live feed, 10 were about
+        // an unrelated app:
+        //
+        //   airgroup.com (freight)   -> "Airgroup All In One Gym"
+        //   fcbf.com (customs)       -> "FCBF Church"
+        //   djpowers.com (freight)   -> a Chinese DJ turntable app
+        //   nttdata-solutions.com    -> "makira"
+        //   compassfwd.com AND compasslogisticsmarine.com -> both "Compass Altimeter"
+        //
+        // The app-name arm is gone entirely: anyone may call an app anything, so its title is not
+        // evidence that this company published it. Only the seller is, and the right question there
+        // is name-vs-name — companyEntityMatches, the same test EDGAR and Companies House use, which
+        // brings a length floor, legal-suffix stripping and word-bounded prefix semantics with it.
+        // "Compass Forwarding" is not a prefix of "Compass Altimeter" in either direction.
+        hit = pickCompanyApp(company, data.results ?? []);
         if (hit) break; // found in one storefront — no need to try the rest
       }
       if (anyOk) {
@@ -57,6 +121,11 @@ export const appPresenceProducer: SignalProducer = {
           const updated = hit.currentVersionReleaseDate ? hit.currentVersionReleaseDate.slice(0, 10) : null;
           facts["iOS app"] = hit.trackName + (updated ? ` (updated ${updated})` : "");
           state["ios"] = String(hit.trackId);
+          // WHICH app was matched, recorded on the signal so a wrong attribution is visible without
+          // opening the store link. The old detail carried only { lastUpdated }, so "iOS app hasn't
+          // been updated since 2024-02" gave no way to notice it was about someone else's app.
+          state["iosName"] = hit.trackName ?? "";
+          state["iosSeller"] = hit.sellerName ?? "";
           if (updated) state["iosUpdated"] = updated;
           if (hit.trackViewUrl) state["iosUrl"] = hit.trackViewUrl;
         } else facts["iOS app"] = hinted ? `none in the ${fronts.join("/")} App Store` : "none in the US App Store — this company's region is unknown, so other stores weren't checked";
@@ -78,8 +147,10 @@ export const appPresenceProducer: SignalProducer = {
         // all → the page shape changed → report nothing rather than guess.
         const labels = [...html.matchAll(/aria-label="([^"]{2,120})"/g)].map((m) => m[1]!.toLowerCase());
         if (labels.length) { // no labels at all = page shape changed → NOT a definitive answer
-          const cq = company.toLowerCase();
-          const hit = /\/store\/apps\/details\?id=/.test(html) && labels.some((l) => l.includes(cq));
+          // `l.includes(cq)` was a raw substring test with no length floor and no word boundary —
+          // the same looseness the iOS arm had above, so "Compass" matched "Compass Altimeter" and a
+          // two-letter company matched almost everything.
+          const hit = /\/store\/apps\/details\?id=/.test(html) && labels.some((l) => labelNamesCompany(l, company));
           measured.android = hit || hinted; // same rule as iOS: a miss in a store they may not use proves nothing
           if (hit) { facts["Android app"] = "found on Google Play"; state["android"] = "1"; }
           else facts["Android app"] = hinted ? `none on Google Play (${fronts[0]})` : "none on Google Play (US) — this company's region is unknown, so other stores weren't checked";
@@ -100,7 +171,7 @@ export const appPresenceProducer: SignalProducer = {
     // lookup wipes the row and the next successful scan false-fires "app-published". Only a definitive
     // measurement is allowed to change (or clear) a platform's stored state. The per-platform "checked"
     // marker (_ck:<plat>) is carried too, so we remember we'd definitively measured that platform.
-    if (!measured.ios) for (const k of ["ios", "iosUpdated", "iosUrl", "_ck:ios"]) { const v = prior.get(k); if (v != null) state[k] = v; }
+    if (!measured.ios) for (const k of ["ios", "iosUpdated", "iosUrl", "iosName", "iosSeller", "_ck:ios"]) { const v = prior.get(k); if (v != null) state[k] = v; }
     if (!measured.android) for (const k of ["android", "_ck:android"]) { const v = prior.get(k); if (v != null) state[k] = v; }
     // The scan-level markers are only re-written when something WAS measured, so a scan that measured
     // nothing must carry them or dbReplaceDomainState drops them — losing _fronts would then look
@@ -136,7 +207,8 @@ export const appPresenceProducer: SignalProducer = {
         signals.push({
           dedupKey: `app-stale:${domain}:${new Date().toISOString().slice(0, 7)}`, type: "app-stale",
           title: `iOS app hasn't been updated since ${state["iosUpdated"]} (${Math.round(ageMo)}mo)`,
-          company, url: state["iosUrl"] ?? null, detail: { lastUpdated: state["iosUpdated"] },
+          company, url: state["iosUrl"] ?? null,
+          detail: { lastUpdated: state["iosUpdated"], app: state["iosName"] ?? null, publisher: state["iosSeller"] ?? null },
         });
       }
     }
