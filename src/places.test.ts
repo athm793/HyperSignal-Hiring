@@ -110,3 +110,20 @@ test("placeFromLocation reads regions before cities, and refuses to guess betwee
   assert.equal(placeFromLocation(""), null);
   assert.equal(placeFromLocation(null), null);
 });
+
+test("a shortlist of alternatives has no STATE either", () => {
+  // The state half of the same rule. usStateFromLocation scans for the FIRST state token it can
+  // find, so "Alabama or Alaska or Arizona or Arkansas or …" — a job open in ANY US state — came
+  // back as Alabama, and "Accra or Bogota or Cape Town or Dubai" came back as Washington because
+  // one of the later alternatives contained a "WA". 569 stored rows are that shape.
+  assert.equal(deriveState("Alabama or Alaska or Arizona or Arkansas"), null);
+  assert.equal(deriveState("Aberdeen or Maryland or Pennsylvania or Virginia"), null);
+  assert.equal(deriveState("Accra or Bogota or Cape Town or Dubai or Dakar"), null);
+});
+
+test("a single US location still yields its state", () => {
+  // The guard must not cost the normal case, and must not trip on Oregon's abbreviation.
+  assert.equal(deriveState("Austin, TX"), "TX");
+  assert.equal(deriveState("Portland, OR"), "OR");
+  assert.equal(deriveState("Seattle, Washington"), "WA");
+});

@@ -18,6 +18,11 @@ export function deriveState(location: string | null): string | null {
   // US state, so a surviving non-US answer here means the location really is foreign.
   const cc = countryFromLocation(location);
   if (cc && cc !== "US") return null;
+  // A shortlist of alternatives has no single state either, and usStateFromLocation scans for the
+  // FIRST state token it can find — so "Alabama or Alaska or Arizona or Arkansas or …", which is a
+  // job open in any US state, came back as Alabama. 154 rows in the live table are that shape. The
+  // country rule in deriveCountry says the same thing one level up; this is the state half of it.
+  if (isListOfAlternatives(location)) return null;
   return usStateFromLocation(location);
 }
 
