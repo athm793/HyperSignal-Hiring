@@ -2025,6 +2025,33 @@ const upgradeDesc = db.prepare("UPDATE raw_jobs SET raw = ?, description = ?, co
  */
 const learnDomain = db.prepare("UPDATE raw_jobs SET domain = ? WHERE id = ? AND ? <> '' AND (domain IS NULL OR domain = '')");
 
+/**
+ * And the same for the COMPANY NAME, which completes the set: description, domain, company are the
+ * three things a later sighting can know that the first one didn't, and until now only the first
+ * could be learned.
+ *
+ * Company is the identity every NAME-keyed producer matches on — EDGAR, Companies House, WARN, news,
+ * app listings all take a name, not a domain — so a row without one contributes to none of them and
+ * shows a blank employer in the dashboard. 105 rows are in that state today, every one of them from
+ * a Lever, Ashby or Personio board: those APIs genuinely do not return a company name (verifyBoard
+ * says so in as many words), while Greenhouse, SmartRecruiters and hiring.cafe all do.
+ *
+ * That matters because those routes overlap. 3,866 stored hiring.cafe rows have an apply URL on a
+ * direct ATS board we also scrape ourselves, and both routes derive the same URL-based dedup key, so
+ * the two sightings collapse onto ONE row. Whichever arrived first wins the insert — and when that
+ * is the ATS route, the hiring.cafe sighting that follows carries the company name straight into the
+ * dedup branch, where it was read for the description and dropped for the name.
+ *
+ * HONEST SCOPE: this repairs nothing in the current database. I checked — all 105 company-less rows
+ * carry purely Lever/Ashby-shaped raw with no hiring.cafe enrichment, so the naming sighting has not
+ * actually arrived for any of them yet. It is shipped because the asymmetry is the bug: two of the
+ * three learnable fields heal and the third silently does not, which is exactly the shape that made
+ * the domain case unrecoverable for 6,162 rows before anyone noticed.
+ *
+ * Same rule as its siblings: FILL, NEVER CORRECT. Only NULL/'' is written to.
+ */
+const learnCompany = db.prepare("UPDATE raw_jobs SET company = ? WHERE id = ? AND ? <> '' AND (company IS NULL OR TRIM(company) = '')");
+
 /** Insert a job if new (and stamp last_seen_at); if it already exists, refresh last_seen_at.
  *  Returns true when it was newly inserted (not a dupe). App-wide dedup: a posting already stored
  *  under a different row (another source/board with the same canonical dedup_key) is treated as a
@@ -2037,9 +2064,16 @@ export function upsertJob(j: RawJob): boolean {
   if (canon) { // dupe of an existing posting → touch it, and let it learn what it lacked
     (j.status === "closed" ? touchClosed : touchJob).run(canon.id);
     learnDomain.run(j.domain ?? "", canon.id, j.domain ?? "");
+    const co = (j.company ?? "").trim();
+    // company is an INDEXED field, so learning one has to reindex or the job stays unfindable by the
+    // name it just acquired. `||` short-circuits, so this must sit BEFORE the description test rather
+    // than after it — otherwise a sighting that teaches only the name skips the resync entirely.
+    const learned = Number(learnCompany.run(co, canon.id, co).changes) > 0;
     // A row that just LEARNED a description is the case retagTech exists for: the insert path
     // tagged the pre-enrichment summary, and this is where the full text arrives.
-    if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, canon.id).changes) > 0) { ftsSyncFromRow(canon.id); retagTech(canon.id); }
+    const gotDesc = !!desc && Number(upgradeDesc.run(rawStr, desc, rawStr, canon.id).changes) > 0;
+    if (gotDesc) retagTech(canon.id);
+    if (learned || gotDesc) ftsSyncFromRow(canon.id);
     return false;
   }
   const res = insertJob.run(
@@ -2049,8 +2083,10 @@ export function upsertJob(j: RawJob): boolean {
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
     learnDomain.run(j.domain ?? "", j.id, j.domain ?? "");   // an /org/ re-scan knows the domain a keyword hit didn't
+    const co = (j.company ?? "").trim();
+    learnCompany.run(co, j.id, co);                          // ...and a naming source knows the employer an ATS API doesn't
     if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, j.id).changes) > 0) retagTech(j.id);
-    ftsSyncFromRow(j.id);
+    ftsSyncFromRow(j.id);                                    // unconditional here, so both learns are indexed
   } else {
     ftsSync(j.id, j.title, j.company ?? null, desc); // newly inserted → index it
     tagTech?.(j.id, `${j.title} ${desc ?? ""}`);     // detect technologies mentioned (lazy import avoids a cycle)
