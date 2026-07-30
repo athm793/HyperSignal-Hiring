@@ -294,3 +294,54 @@ export async function deliverCheckSignals(checkId: string, webhook: string | und
   if (!hook) { markSignalsDelivered(rows.map((r) => Number(r.id))); return 0; }
   return postSignalRows(hook, rows, `check:${checkId.slice(0, 8)}`);
 }
+
+/**
+ * Deliver anything a previous run left behind, at boot.
+ *
+ * deliver() for MATCHES is called from exactly one place — the end of a successful fetch
+ * (ingest.ts). So a fetch that is interrupted part-way persists its matches and never delivers
+ * them, and the only thing that will ever pick them up is that same client's NEXT completed fetch.
+ * Nothing surfaces the backlog: the dashboard shows the matches (it reads the matches table, not the
+ * delivered flag), so the app looks entirely healthy while the webhook never receives them.
+ *
+ * This is not a rare edge. The app quits itself when the dashboard closes, and interruption is the
+ * normal way a run ends: on the live database 5 of the 11 recorded fetch runs are marked
+ * "interrupted — the app stopped before this run finished". One of them left 933 matches for a
+ * realtime client undelivered, and because that client's schedule is "09:00 daily" and the app is
+ * rarely running at 09:00, they had been sitting there for five days.
+ *
+ * db.ts already reconciles those interrupted RUNS at boot (reconcileOrphanedRuns) — it relabels the
+ * run row and stops there. This is the other half: reconcile the WORK the interrupted run produced.
+ * It sits alongside resumeAccountChecks(), which is the same idea for a different kind of work.
+ *
+ * REALTIME CLIENTS ONLY, deliberately. Their contract is "send it as soon as we have it", so a
+ * queued match is unambiguously late. A scheduled client's contract is "send it at the digest time",
+ * and flushing at boot would break that promise rather than keep it — their backlog is the digest
+ * cron's to own.
+ *
+ * Nothing new is invented here: deliver()/deliverSignals() are the same functions the fetch path
+ * calls, with the same batching, the same 2xx-gated marking and the same stop-on-first-failure. The
+ * only thing that changes is WHEN they run, so a webhook that is down at boot simply leaves the
+ * backlog queued exactly as it does today.
+ */
+export async function flushPendingDeliveries(clients: ClientConfig[]): Promise<void> {
+  for (const client of clients) {
+    if (client.active === false || !isRealtime(client)) continue;
+    const matches = countUndelivered(client.name);
+    const signals = countUndeliveredSignals(client.name);
+    if (!matches && !signals) continue;
+    // Say what is being retried and why. A silent flush of a five-day-old backlog looks, from the
+    // receiving end, like a burst of duplicates with no explanation.
+    console.log(`[deliver] ${client.name}: ${matches} match(es) + ${signals} signal(s) left undelivered by an earlier run — sending now`);
+    // A BOOT-SAFETY BACKSTOP, and worth being precise about what it does and does not do. An
+    // unreachable webhook is already handled inside deliver() itself, which logs, records the
+    // failure and returns — it does not throw, and a mutation test confirms removing this catch
+    // changes nothing for that case. What is left is everything else: a DB error, a malformed
+    // stored config, a bug in a batch. Those would otherwise escape into the boot sequence and take
+    // the dashboard down with them, for a backlog that is safely queued on disk either way.
+    try { if (matches) await deliver(client); }
+    catch (e) { console.error(`[deliver] ${client.name}: match backlog failed — ${(e as Error).message} (still queued; the next fetch retries)`); }
+    try { if (signals) await deliverSignals(client); }
+    catch (e) { console.error(`[deliver] ${client.name}: signal backlog failed — ${(e as Error).message} (still queued)`); }
+  }
+}

@@ -8,6 +8,7 @@ import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
 import { startSlowQueue } from "./signals/slowQueue.ts";
+import { flushPendingDeliveries } from "./delivery.ts";
 import { registerTechTagger, dbMigrate } from "./db.ts";
 import { seedTechnologiesIfEmpty } from "./techSeed.ts";
 import { tagJobTech, backfillTech, techReady, techTagsStale } from "./techDetect.ts";
@@ -62,6 +63,10 @@ setTimeout(async () => {
     console.log(`Loaded ${clients.length} client(s): ${clients.map((c) => c.name).join(", ") || "(none)"}`);
     resumeAccountChecks();   // re-launch any account check paused by a prior graceful shutdown
     startSlowQueue();        // drip through work owed to rate-limited producers, left over from any prior run
+    // Matches/signals a previous run persisted but never got to deliver. Not awaited: a slow or dead
+    // webhook must not hold the dashboard on its loading screen, and the backlog stays queued either
+    // way. See flushPendingDeliveries for why this is needed at all.
+    void flushPendingDeliveries(clients).catch((e) => console.error("[deliver] boot flush failed:", (e as Error).message));
     markReady();             // dashboard reveals
     console.log(`Scheduler live. Dashboard: http://localhost:${port}`);
     if (process.env.INITIAL_FETCH === "1") {

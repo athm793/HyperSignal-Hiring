@@ -115,3 +115,88 @@ test("dates are emitted as ISO instants, whatever SQLite handed us", () => {
   assert.equal(s.posted_at, "2026-07-01T00:00:00.000Z");
   assert.equal(s.matched_at, null, "a null date stays null — never coerced to the epoch");
 });
+
+// ── flushPendingDeliveries: the backlog an interrupted run leaves behind ──────────────────────────
+//
+// These use the real DB module (tests run against a throwaway SIGNAL_DB), because the whole point of
+// the function is which ROWS it picks up, and a mocked counter would prove nothing about that.
+import { flushPendingDeliveries } from "./delivery.ts";
+import { db, upsertJob } from "./db.ts";
+
+/** A match that a fetch persisted and never delivered — what an interrupted run leaves behind. */
+function pendingMatch(client: string, id: string): void {
+  upsertJob({ id, source: "test", externalId: id, title: "Engineer", company: "Acme",
+    location: "Austin, TX", state: "TX", remote: false, url: `https://x.test/${id}`, postedAt: null, raw: {} });
+  db.prepare("INSERT OR REPLACE INTO matches (job_id, client, match_reason, delivered) VALUES (?, ?, 'test', 0)").run(id, client);
+}
+const undelivered = (client: string): number =>
+  Number((db.prepare("SELECT COUNT(*) c FROM matches WHERE client = ? AND delivered = 0").get(client) as { c: number }).c);
+/** Remove BOTH the matches and the jobs they point at.
+ *
+ *  Test files run in separate processes against ONE shared SIGNAL_DB, and matches.job_id is a foreign
+ *  key onto raw_jobs. Leaving a row behind here made velocity.test.ts fail with "FOREIGN KEY
+ *  constraint failed" when it cleared raw_jobs — a failure in a file that had nothing to do with the
+ *  change. Deliberately not a hidden global hook: these tests create the rows, so they remove them. */
+function wipe(client: string, ...ids: string[]): void {
+  db.prepare("DELETE FROM matches WHERE client = ?").run(client);
+  for (const id of ids) db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
+}
+
+test("a realtime client's stranded backlog is delivered at boot", async () => {
+  // The bug: deliver() is called from ONE place, the end of a successful fetch. An interrupted run
+  // therefore leaves its matches queued until that client fetches again — on the live database, 933
+  // of them for five days, with the dashboard showing them the whole time so nothing looked wrong.
+  const c = { name: "flush-realtime", active: true, delivery: { mode: "realtime", webhook_url: "" } } as never;
+  wipe("flush-realtime", "flush-rt-1", "flush-rt-2");
+  pendingMatch("flush-realtime", "flush-rt-1");
+  pendingMatch("flush-realtime", "flush-rt-2");
+  assert.equal(undelivered("flush-realtime"), 2);
+  await flushPendingDeliveries([c]);
+  assert.equal(undelivered("flush-realtime"), 0, "the backlog must be retired at boot, not at the next fetch");
+  wipe("flush-realtime", "flush-rt-1", "flush-rt-2");
+});
+
+test("a SCHEDULED client is left alone — its digest owns the timing", async () => {
+  // Not an oversight, the point of the rule. "Send at 09:00" is a promise; flushing at boot breaks
+  // it rather than keeping it. Only "send it as soon as we have it" is violated by a queued match.
+  const c = { name: "flush-sched", active: true, delivery: { mode: "scheduled", webhook_url: "", schedule: "0 9 * * *" } } as never;
+  wipe("flush-sched", "flush-sc-1");
+  pendingMatch("flush-sched", "flush-sc-1");
+  await flushPendingDeliveries([c]);
+  assert.equal(undelivered("flush-sched"), 1, "a digest client's backlog belongs to its digest cron");
+  wipe("flush-sched", "flush-sc-1");
+});
+
+test("an inactive client is left alone", async () => {
+  // A paused client should not start POSTing again just because the app restarted.
+  const c = { name: "flush-off", active: false, delivery: { mode: "realtime", webhook_url: "" } } as never;
+  wipe("flush-off", "flush-off-1");
+  pendingMatch("flush-off", "flush-off-1");
+  await flushPendingDeliveries([c]);
+  assert.equal(undelivered("flush-off"), 1);
+  wipe("flush-off", "flush-off-1");
+});
+
+test("one client's dead webhook does not strand the next client's backlog", async () => {
+  // The flush is sequential, so an unreachable endpoint on client A must not cost client B its
+  // delivery. Note what this does and does not prove: deliver() absorbs webhook failures itself, so
+  // this passes because of THAT, not because of the try/catch in flushPendingDeliveries — removing
+  // that catch leaves the suite green, which is how the catch came to be documented as a backstop
+  // for non-network failures rather than as the thing protecting this case.
+  const bad = { name: "flush-bad", active: true, delivery: { mode: "realtime", webhook_url: "https://127.0.0.1:9/none" } } as never;
+  const ok = { name: "flush-ok", active: true, delivery: { mode: "realtime", webhook_url: "" } } as never;
+  wipe("flush-bad", "flush-bad-1"); wipe("flush-ok", "flush-ok-1");
+  pendingMatch("flush-bad", "flush-bad-1");
+  pendingMatch("flush-ok", "flush-ok-1");
+  await flushPendingDeliveries([bad, ok]);          // must not reject
+  assert.equal(undelivered("flush-bad"), 1, "the unreachable one stays queued for the next retry");
+  assert.equal(undelivered("flush-ok"), 0, "...and the healthy one still went out");
+  wipe("flush-bad", "flush-bad-1"); wipe("flush-ok", "flush-ok-1");
+});
+
+test("a client with nothing pending is a no-op", async () => {
+  const c = { name: "flush-empty", active: true, delivery: { mode: "realtime", webhook_url: "" } } as never;
+  wipe("flush-empty");
+  await flushPendingDeliveries([c]);
+  assert.equal(undelivered("flush-empty"), 0);
+});
