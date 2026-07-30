@@ -238,7 +238,7 @@ npm run cycle             # run one ingest cycle and exit (verification)
 npm run start             # serve the dashboard on :4000 and schedule all sources — does NOT
                           #   run a cycle at boot; the first fetch happens on its schedule
 INITIAL_FETCH=1 npm run start   # …and run one cycle immediately at boot as well
-npm test                  # unit tests (geo, company matching, news/GDELT classification)
+npm test                  # unit tests — source adapters, signal producers, matching, DB paths
 npm run typecheck         # tsc --noEmit
 npm run probe             # re-probe every candidate source live
 ```
