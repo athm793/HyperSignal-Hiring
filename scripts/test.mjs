@@ -28,6 +28,7 @@ const files = [
   "src/delivery.test.ts",
   "src/domainBackfill.test.ts",
   "src/backfillMatches.test.ts",
+  "src/materialize.test.ts",
   "src/dbBulk.test.ts",
   "src/dates.test.ts",
   "src/dbOrphanRuns.test.ts",

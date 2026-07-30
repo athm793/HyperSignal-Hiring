@@ -3,30 +3,64 @@
 //   Corporate + Local   → hiring.cafe + Craigslist + SimplyHired (local-SMB reach; best-effort filters)
 import type { ClientConfig, SourceConfig } from "./types.ts";
 import { buildSearchState, locationLabel } from "./hiringcafeFilters.ts";
-import { countryFromLocation } from "./geo.ts";
+import { countryFromLocation, usStateFromLocation } from "./geo.ts";
 
 const DUMMY_INTERVAL = "0 * * * *"; // per-client cron drives timing; adapters ignore this
 
-// Map a human location label → a Craigslist city subdomain (local mode only).
-const CITY_MAP: Record<string, string> = {
-  "new york": "newyork", "los angeles": "losangeles", "san francisco": "sfbay", "bay area": "sfbay",
-  chicago: "chicago", houston: "houston", miami: "miami", atlanta: "atlanta", dallas: "dallas",
-  seattle: "seattle", boston: "boston", denver: "denver", phoenix: "phoenix", austin: "austin",
-  philadelphia: "philadelphia", "san diego": "sandiego", portland: "portland", "washington": "washingtondc",
-  "las vegas": "lasvegas", nashville: "nashville", charlotte: "charlotte", orlando: "orlando", detroit: "detroit",
+// Map a human location label → a Craigslist city site (local mode only).
+//
+// Every entry carries its COUNTRY, and that is not decoration. Dozens of these names exist in more
+// than one country, and the lookup used to be a bare substring test that returned the first key in
+// insertion order — so "Birmingham, AL" matched the UK's Birmingham. Verified against the live site
+// while sweeping: that search returns postings in Dudley, in the English West Midlands, and they
+// would have been presented to the user as local matches for Alabama. "Manchester, NH" reached
+// England, "Paris, TX" reached France, "Vancouver, WA" reached British Columbia, and "Berlin, CT"
+// reached Germany. The country now has to agree before a city site is used.
+const CITY_MAP: Record<string, { site: string; cc: string }> = {
+  "new york": { site: "newyork", cc: "US" }, "los angeles": { site: "losangeles", cc: "US" },
+  "san francisco": { site: "sfbay", cc: "US" }, "bay area": { site: "sfbay", cc: "US" },
+  chicago: { site: "chicago", cc: "US" }, houston: { site: "houston", cc: "US" },
+  miami: { site: "miami", cc: "US" }, atlanta: { site: "atlanta", cc: "US" },
+  dallas: { site: "dallas", cc: "US" }, seattle: { site: "seattle", cc: "US" },
+  boston: { site: "boston", cc: "US" }, denver: { site: "denver", cc: "US" },
+  phoenix: { site: "phoenix", cc: "US" }, austin: { site: "austin", cc: "US" },
+  philadelphia: { site: "philadelphia", cc: "US" }, "san diego": { site: "sandiego", cc: "US" },
+  portland: { site: "portland", cc: "US" }, washington: { site: "washingtondc", cc: "US" },
+  "las vegas": { site: "lasvegas", cc: "US" }, nashville: { site: "nashville", cc: "US" },
+  charlotte: { site: "charlotte", cc: "US" }, orlando: { site: "orlando", cc: "US" },
+  detroit: { site: "detroit", cc: "US" },
   // Craigslist runs city sites outside the US too — without these, a search for London or Berlin
   // silently fell back to scraping five US cities and returned irrelevant local ads.
-  london: "london", manchester: "manchester", birmingham: "birmingham", glasgow: "glasgow", dublin: "dublin",
-  berlin: "berlin", munich: "munich", hamburg: "hamburg", frankfurt: "frankfurt",
-  paris: "paris", amsterdam: "amsterdam", brussels: "brussels", zurich: "zurich", geneva: "geneva",
-  madrid: "madrid", barcelona: "barcelona", rome: "rome", milan: "milan", lisbon: "lisbon",
-  stockholm: "stockholm", copenhagen: "copenhagen", oslo: "oslo", helsinki: "helsinki", warsaw: "warsaw", prague: "prague", vienna: "vienna",
-  toronto: "toronto", vancouver: "vancouver", montreal: "montreal", calgary: "calgary", ottawa: "ottawa",
-  sydney: "sydney", melbourne: "melbourne", brisbane: "brisbane", perth: "perth", auckland: "auckland",
-  tokyo: "tokyo", singapore: "singapore", "hong kong": "hongkong", seoul: "seoul", bangkok: "bangkok",
-  mumbai: "mumbai", delhi: "delhi", bangalore: "bangalore", chennai: "chennai", pune: "pune",
-  "mexico city": "mexicocity", "sao paulo": "saopaulo", "são paulo": "saopaulo", "buenos aires": "buenosaires",
-  "tel aviv": "telaviv", dubai: "dubai", "cape town": "capetown", johannesburg: "johannesburg",
+  london: { site: "london", cc: "GB" }, manchester: { site: "manchester", cc: "GB" },
+  birmingham: { site: "birmingham", cc: "GB" }, glasgow: { site: "glasgow", cc: "GB" },
+  dublin: { site: "dublin", cc: "IE" },
+  berlin: { site: "berlin", cc: "DE" }, munich: { site: "munich", cc: "DE" },
+  hamburg: { site: "hamburg", cc: "DE" }, frankfurt: { site: "frankfurt", cc: "DE" },
+  paris: { site: "paris", cc: "FR" }, amsterdam: { site: "amsterdam", cc: "NL" },
+  brussels: { site: "brussels", cc: "BE" }, zurich: { site: "zurich", cc: "CH" },
+  geneva: { site: "geneva", cc: "CH" }, madrid: { site: "madrid", cc: "ES" },
+  barcelona: { site: "barcelona", cc: "ES" }, rome: { site: "rome", cc: "IT" },
+  milan: { site: "milan", cc: "IT" }, lisbon: { site: "lisbon", cc: "PT" },
+  stockholm: { site: "stockholm", cc: "SE" }, copenhagen: { site: "copenhagen", cc: "DK" },
+  oslo: { site: "oslo", cc: "NO" }, helsinki: { site: "helsinki", cc: "FI" },
+  warsaw: { site: "warsaw", cc: "PL" }, prague: { site: "prague", cc: "CZ" },
+  vienna: { site: "vienna", cc: "AT" },
+  toronto: { site: "toronto", cc: "CA" }, vancouver: { site: "vancouver", cc: "CA" },
+  montreal: { site: "montreal", cc: "CA" }, calgary: { site: "calgary", cc: "CA" },
+  ottawa: { site: "ottawa", cc: "CA" },
+  sydney: { site: "sydney", cc: "AU" }, melbourne: { site: "melbourne", cc: "AU" },
+  brisbane: { site: "brisbane", cc: "AU" }, perth: { site: "perth", cc: "AU" },
+  auckland: { site: "auckland", cc: "NZ" },
+  tokyo: { site: "tokyo", cc: "JP" }, singapore: { site: "singapore", cc: "SG" },
+  "hong kong": { site: "hongkong", cc: "HK" }, seoul: { site: "seoul", cc: "KR" },
+  bangkok: { site: "bangkok", cc: "TH" },
+  mumbai: { site: "mumbai", cc: "IN" }, delhi: { site: "delhi", cc: "IN" },
+  bangalore: { site: "bangalore", cc: "IN" }, chennai: { site: "chennai", cc: "IN" },
+  pune: { site: "pune", cc: "IN" },
+  "mexico city": { site: "mexicocity", cc: "MX" }, "sao paulo": { site: "saopaulo", cc: "BR" },
+  "são paulo": { site: "saopaulo", cc: "BR" }, "buenos aires": { site: "buenosaires", cc: "AR" },
+  "tel aviv": { site: "telaviv", cc: "IL" }, dubai: { site: "dubai", cc: "AE" },
+  "cape town": { site: "capetown", cc: "ZA" }, johannesburg: { site: "johannesburg", cc: "ZA" },
 };
 const DEFAULT_CL_CITIES = ["newyork", "losangeles", "chicago", "houston", "miami"];
 
@@ -41,18 +75,47 @@ const DEPTH_PAGES: Record<string, { hc: number; cl: number; sh: number }> = {
   deep:     { hc: 250, cl: 60, sh: 90 },
 };
 
-function deriveCities(label?: string): string[] {
+/**
+ * Which country a search label is about, or null when it genuinely cannot be told.
+ *
+ * countryFromLocation only recognises explicit country names and codes, so "Birmingham, AL" comes
+ * back null — and null used to mean "no constraint", which is what let an Alabama search reach
+ * England. A US state token is just as decisive as the word "Germany", so it counts too.
+ */
+export function labelCountry(label: string): string | null {
+  return countryFromLocation(label) ?? (usStateFromLocation(label) ? "US" : null);
+}
+
+/**
+ * Label → the Craigslist city sites to scrape. Exported for tests: the ambiguity here is the
+ * failure, and it is invisible from the outside — a wrong site returns real postings, just for the
+ * wrong continent.
+ */
+export function deriveCities(label?: string): string[] {
   if (!label) return DEFAULT_CL_CITIES;
   const low = label.toLowerCase();
-  for (const [k, v] of Object.entries(CITY_MAP)) if (low.includes(k)) return [v];
-  // A location we KNOW is outside the US and can't map to a Craigslist city gets NO Craigslist
-  // source. The US-cities fallback would otherwise scrape New York for a search about Lisbon and
-  // present the results as local matches.
-  const cc = countryFromLocation(label);
-  if (cc && cc !== "US") {
+  const cc = labelCountry(label);
+  // Earliest position first, then longest. A location label names the CITY first and the wider
+  // region after it, so position is the stronger signal: "Seattle, Washington" must pick Seattle,
+  // even though "washington" is the longer key and would otherwise send it to Washington DC.
+  // Length breaks ties at the same position, so "San Francisco Bay Area" is not decided by whether
+  // "san francisco" happens to be written before "bay area" in the object above.
+  const named = Object.entries(CITY_MAP)
+    .map(([k, v]) => ({ k, v, at: low.indexOf(k) }))
+    .filter((x) => x.at >= 0)
+    .sort((a, b) => a.at - b.at || b.k.length - a.k.length);
+  // The country has to agree. When the label names one, only a city in that country is eligible;
+  // "Birmingham, AL" then finds no eligible city rather than reaching for the UK's.
+  const eligible = cc ? named.filter((x) => x.v.cc === cc) : named;
+  if (eligible.length) return [eligible[0]!.v.site];
+  if (cc === "US") return DEFAULT_CL_CITIES;   // a US place with no city site of its own
+  if (cc) {
+    // Outside the US with no city site: no Craigslist source at all. The US-cities fallback would
+    // otherwise scrape New York for a search about Lisbon and present the results as local matches.
     console.log(`[craigslist] no city site for "${label}" (${cc}) — skipping Craigslist for this search`);
     return [];
   }
+  // Country genuinely unknown and no city matched — the historical default.
   return DEFAULT_CL_CITIES;
 }
 
