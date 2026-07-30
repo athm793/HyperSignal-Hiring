@@ -1161,7 +1161,9 @@ export function dbPurgeOrphans(): number {
 // under version "1" it was not, and the comment above cheerfully invited the next person to do it.
 // "3": PLATFORM_HOSTS gained 16 vendors that were only visible AFTER a re-derive (they sat one level
 // down, behind an outer platform, so the many-employers-per-host detector could not see them).
-const DOMAIN_RULES_VERSION = "3";
+// "4": PLATFORM_HOSTS gained nine vendors found by NAME rather than by employer count — a vendor used
+// by only one of your companies is invisible to the many-employers detector at any threshold.
+const DOMAIN_RULES_VERSION = "4";
 /** Fill in raw_jobs.domain from the posting URL. Converges: after the one-shot re-derive it only
  *  visits rows that have never been computed, so a config reload does no work at all.
  *

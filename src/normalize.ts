@@ -98,6 +98,22 @@ const PLATFORM_HOSTS = new Set([
   "entertimeonline.com", "join.com", "brightmove.com", "careerplug.com", "cloud.sap",
   "deel.com", "pageuppeople.com", "ttcportals.com", "appone.com", "comparably.com",
   "fountain.com", "jobsoid.com", "phenompro.com", "selectminds.com", "wizehire.com", "hrsmart.com",
+  //
+  // FIFTH PASS, and it closes a BLIND SPOT in the detector rather than adding more of the same.
+  //
+  // The many-employers-per-host count cannot see a vendor that only one of YOUR companies happens to
+  // use: with a single employer against it, a shared ATS looks exactly like an employer's own site.
+  // hireclick.com is the case that exposed it — 596 Nexstar Media Group postings filed under it, one
+  // employer, invisible at any threshold. Found instead by name: a stored employer domain whose HOST
+  // is named after recruiting (recruit/hire/career/talent/apply/workforce/applicant/ats/payroll),
+  // then confirmed vendor-by-vendor. Both tests are needed — neither finds the other's cases.
+  "hireclick.com", "talentlyft.com", "prismhr-hire.com", "workforceready.eu", "gohire.io",
+  "applicantpool.com", "atsondemand.com", "careers-page.com", "rippling-ats.com",
+  // Matched the same name heuristic and are deliberately NOT platforms: mann-hummel-careers.com,
+  // flix.careers and intasaccordcareers.com are the EMPLOYER'S OWN careers domain. Blocking those
+  // would throw away a correct employer attribution to fix a problem they do not have. Also left out:
+  // careerswith-us.com and gnahiring.com, which read as generic but could not be confirmed either way
+  // on one employer and four jobs — an unconfirmed guess here costs a real domain.
   // Deliberately NOT added, though they also carry several company names: fedex.com (10),
   // lynden.com (7), fnsusa.com, landstar.com, evansdelivery.com, glovisusa.com, odysseylogistics.com,
   // worldpac.com, egetrans.com, cbxglobal.com, dunavant.com and bbe.ca carry genuine SUBSIDIARIES or

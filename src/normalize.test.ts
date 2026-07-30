@@ -137,3 +137,30 @@ test("isPlatformDomain still trusts real employers that share a domain with subs
   for (const d of ["comeet.com", "silkroad.com", "entertimeonline.com", "cloud.sap", "us.com", "co.uk", "com.sg"])
     assert.equal(isPlatformDomain(d), true, `${d} cannot belong to one company`);
 });
+
+// ── PLATFORM_HOSTS fifth pass: vendors the employer-count detector cannot see ──────────────────
+//
+// The many-employers-per-host detector needs several distinct employers on one domain. A vendor that
+// only ONE of your companies uses looks exactly like that company's own website, at any threshold.
+// hireclick.com exposed it: 596 Nexstar Media Group postings filed under it, one employer, invisible.
+//
+// The second test is the one that matters most. An over-eager blocklist is worse than a missing
+// entry: blocking an employer's own careers domain throws away a correct attribution to fix a problem
+// it does not have.
+test("a recruiting vendor used by a single employer is still a platform, not their website", () => {
+  for (const host of ["hireclick.com", "talentlyft.com", "prismhr-hire.com", "workforceready.eu",
+                      "gohire.io", "applicantpool.com", "atsondemand.com", "careers-page.com", "rippling-ats.com"])
+    assert.equal(extractDomain(`https://acme.${host}/jobs/1`), null,
+      `${host} is a shared ATS — attributing it to the employer aims every signal check at the vendor`);
+});
+
+test("an employer's OWN careers domain is never blocked", () => {
+  // These matched the same name heuristic that found the vendors above and were rejected by hand.
+  // If a future pass adds one of them, this fails.
+  for (const [host, expected] of [
+    ["mann-hummel-careers.com", "mann-hummel-careers.com"],
+    ["flix.careers", "flix.careers"],
+    ["intasaccordcareers.com", "intasaccordcareers.com"],
+  ] as const) assert.equal(extractDomain(`https://www.${host}/openings`), expected,
+    `${host} is the employer's own careers site — blocking it discards a correct domain`);
+});
