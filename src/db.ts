@@ -334,10 +334,29 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_job_tech_tech ON job_technologies(tech_id);
 `);
 
-// A 'running' row can only be live in memory; after a restart there's no run behind it, so any
-// row still marked running at boot is orphaned — mark it stopped (its partial results are kept).
-db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
-db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
+/**
+ * A 'running' row can only be live in memory; after a restart there's no run behind it, so any row
+ * still marked running at boot is orphaned — mark it stopped (its partial results are kept).
+ *
+ * fetch_runs belongs here too and was missed. It has no status column — a run is "still going" when
+ * finished_at is NULL — and runSource wraps everything in try/catch, so the only way a row stays open
+ * is the process dying mid-run (a crash, a kill, or the auto-shutdown). Production had 5 of 11 runs
+ * stuck open, three of them started exactly on a scheduled half-hour. The System panel showed every
+ * one as "running…" with a live "duration" of now-minus-started_at, which had been climbing for days.
+ *
+ * finished_at is set to started_at rather than now: the run did NOT finish at boot, and dating it now
+ * would report a duration that includes however long the app was switched off. The real end time is
+ * unrecoverable, so the error column says so — a 0s duration next to an explicit "interrupted" chip
+ * reads as "no measurement", which is the truth, where a large invented number would not.
+ */
+export function reconcileOrphanedRuns(): void {
+  db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
+  db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
+  db.exec(`UPDATE fetch_runs SET finished_at = started_at,
+             error = 'interrupted — the app stopped before this run finished (end time unknown)'
+           WHERE finished_at IS NULL`);
+}
+reconcileOrphanedRuns();
 
 // Additive migration: matches.dismissed — soft-hide a match from the dashboard (reversible;
 // the raw job stays in the DB and other searches keep it). Added here, NOT in the CREATE above,
