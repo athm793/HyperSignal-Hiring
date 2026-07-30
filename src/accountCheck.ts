@@ -22,6 +22,8 @@ const MAX_RETRIES = Math.max(0, Number(process.env.ACCOUNT_RETRIES ?? 3));      
 const _adm = process.env.ACCOUNT_DESC_MAX;
 const DESC_MAX = (_adm == null || _adm === "") ? Infinity : Math.max(0, Number(_adm));
 // Parallel description fetches: env override, else the speed-dial profile (gentle 4 / normal 8 / aggressive 12).
+// Same batch size ingest.ts uses, for the same reason — see record() below.
+const CHUNK = 50;
 const descConcurrency = () => process.env.ACCOUNT_DESC_CONCURRENCY
   ? Math.max(1, Number(process.env.ACCOUNT_DESC_CONCURRENCY)) : gateDescConcurrency();
 /** Read-side freshness for account_cache. Exported so the daily maintenance evicts on exactly
@@ -151,17 +153,34 @@ export async function runAccountCheck(
   let descBudget = scrapeDesc ? DESC_MAX : 0; // per-run ceiling on detail-page fetches
 
   // Turn a domain's jobs into its result (matcher applies role/seniority/date/geo/keyword filters).
-  const record = (it: AcItem, jobs: RawJob[], errors: string[] = []): AccountHit[] => {
+  const record = async (it: AcItem, jobs: RawJob[], errors: string[] = []): Promise<AccountHit[]> => {
     // Persist every checked company's openings into the main jobs DB (Admin). Jobs this run NEWLY
     // inserts get stamped with the check's origin tag, so the Jobs database's "Matched by" filter can
     // isolate (and bulk-clean) exactly what this check brought in. Pre-existing rows keep their
     // original attribution — a bad check must not make older data deletable under its name.
-    // One transaction, not one per row. Autocommitting each upsert measured 2.9x slower (289ms vs
-    // 100ms per 500 jobs) and this loop — unlike ingest's — never yields, so the dashboard is frozen
-    // for the whole run. ingest.ts does the same thing correctly; this is that pattern.
-    dbTransaction(() => {
-      for (const j of jobs) { if (upsertJob(j) && opts.originTag) dbTagJobOrigin(j.id, opts.originTag); }
-    });
+    // CHUNKED AND YIELDING, which is the half of ingest.ts's pattern this function was missing.
+    //
+    // One transaction beats one per row — autocommitting each upsert measured 2.9x slower (289ms vs
+    // 100ms per 500 jobs) — and that part was adopted. The yield was not, and the comment here used to
+    // say so and leave it: "this loop — unlike ingest's — never yields, so the dashboard is frozen for
+    // the whole run." It was right, and node:sqlite being synchronous is what makes it matter: a block
+    // here is not a slow response, it is every pending response frozen, plus the progress stream.
+    //
+    // Measured on the real saved check (1,280 domains x 30.9 jobs/domain average): the cache-replay
+    // path below called this once per domain with no await anywhere between them, so ~39,500 upserts
+    // ran as ONE uninterrupted block — about 7.9 seconds of dead dashboard, and ~60s at the
+    // ACCOUNT_MAX ceiling of 10,000 domains. The fetch path had the same problem per company, just
+    // smaller: fedex.com alone is 2,885 jobs, roughly 0.6s.
+    //
+    // CHUNK matches ingest.ts deliberately. The transaction still spans a batch, so the fsync saving
+    // is kept; only the loop is broken up.
+    for (let c = 0; c < jobs.length; c += CHUNK) {
+      const batch = jobs.slice(c, c + CHUNK);
+      dbTransaction(() => {
+        for (const j of batch) { if (upsertJob(j) && opts.originTag) dbTagJobOrigin(j.id, opts.originTag); }
+      });
+      if (c + CHUNK < jobs.length) await new Promise((r) => setImmediate(r));
+    }
     const hits: AccountHit[] = [];
     const names = new Set<string>();
     const seen = new Set<string>(); // collapse the same posting listed twice (e.g. two ATS boards)
@@ -207,11 +226,16 @@ export async function runAccountCheck(
     })));
   };
 
-  // cache hits → record immediately (instant); the rest go to the fetch queue
+  // cache hits → record immediately (no network); the rest go to the fetch queue.
+  //
+  // The await is load-bearing, not decoration. Every domain in this loop is a cache HIT, so there was
+  // no network call to break it up and nothing else yielded either — the whole replay ran as one
+  // synchronous block before the first real await further down. "Instant" was true of the network and
+  // false of the dashboard.
   const toFetch: AcItem[] = [];
   const cachedHits: AccountHit[] = [];
   for (const it of items) {
-    if (cached.has(it.key)) { cachedHits.push(...record(it, cached.get(it.key) as RawJob[])); done++; }
+    if (cached.has(it.key)) { cachedHits.push(...await record(it, cached.get(it.key) as RawJob[])); done++; }
     else toFetch.push(it);
   }
   if (done) onProgress?.({ checked: done, total, found, totalHits, newHits: cachedHits });
@@ -235,7 +259,7 @@ export async function runAccountCheck(
       await enrichDescriptions(jobs);   // optional full descriptions on matched jobs
       dbSetAccountCache(it.key, jobs);  // persist (incl. any scraped descriptions) so re-runs are free
     }
-    const hits = record(it, jobs, errors);
+    const hits = await record(it, jobs, errors);
     done++;
     onProgress?.({ checked: done, total, found, totalHits, newHits: hits });
   })));
