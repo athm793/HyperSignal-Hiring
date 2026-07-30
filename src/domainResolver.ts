@@ -7,7 +7,7 @@
 // candidate that doesn't prove itself. Fetches go through safeFetch (SSRF-guarded).
 import { safeFetch } from "./safeFetch.ts";
 import { companyNameMatches } from "./signals/company.ts";
-import { normalizeOrgDomain } from "./normalize.ts";
+import { normalizeOrgDomain, registrable } from "./normalize.ts";
 import { dbCompaniesMissingDomain, dbSetCompanyDomain, dbGetCompanyDomain, dbMarkResolveFailed, dbCompanyCountries } from "./db.ts";
 import { CC_TLDS, foldDiacritics, transliterate, stripLegalSuffix } from "./geo.ts";
 
@@ -116,6 +116,66 @@ export async function autoResolveAfterFetch(batch = 15): Promise<void> {
   finally { autoResolveBusy = false; }
 }
 
+/**
+ * Remove the candidate domain from a site name before that name is used as evidence.
+ *
+ * The whole verification is "does this homepage call itself the company we're looking for". A PARKED
+ * or FOR-SALE domain defeats that, because a parking page's title IS the domain name — and the domain
+ * name is what we guessed FROM the company name. The evidence is circular, so a parked domain passes
+ * almost by construction. Two real cases from the live backlog:
+ *
+ *   Circana   → circana.net   "circana.net | fruits"
+ *   Nightfall → nightfall.in  "Buy nightfall.in – Premium Domain Name for Your Brand | DaaZ"
+ *
+ * Both were accepted; circana.com and nightfall.ai are the real sites. Only the FULL domain is
+ * stripped, never the bare label — removing "nightfall" would also gut the genuine
+ * "Nightfall: AI Data Security…" and reject the right answer.
+ */
+export function stripSelfReference(siteName: string, domain: string): string {
+  const d = domain.replace(/^www\./, "");
+  return siteName.replace(new RegExp(`(?:www\\.)?${d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "gi"), " ")
+    .replace(/\s+/g, " ").trim();
+}
+
+/** Registrar and broker parking pages, which announce themselves in the title. Belt and braces
+ *  alongside stripSelfReference — this catches a parked page that also happens to carry the brand. */
+// "nightfall.io - nightfall Resources and Information." is the stock Bodis/registrar template, and it
+// survives stripSelfReference because the bare label still reads as a word afterwards.
+const PARKED = /\b(?:buy this domain|domain (?:name )?(?:is )?for sale|premium domain|this domain (?:may be|is) for sale|parked (?:free )?(?:at|by)|domain parking|inquire about this domain|make an offer|resources and information|is coming soon)\b|\b(?:sedo|afternic|hugedomains|dan\.com|daaz|namecheap marketplace)\b/i;
+export function looksParked(siteName: string): boolean { return PARKED.test(siteName); }
+
+/**
+ * Does this fetched homepage prove the domain belongs to the company? Pure, so every rule below is
+ * testable without a network — the fetch stays in verify().
+ *
+ * Three gates, in order of how badly each one failed on the live backlog:
+ *
+ *  1. LANDED ELSEWHERE. A response whose final URL is on a different registrable domain is not this
+ *     candidate's site. nightfall.co redirects to nightfall.games — a tabletop RPG publisher whose
+ *     title honestly reads "Nightfall Games", so a name check alone files it as the AI-security
+ *     company Nightfall. www↔apex and http→https stay inside the same registrable domain.
+ *  2. PARKED. Registrar and broker pages announce themselves.
+ *  3. SELF-REFERENCE. The remaining name must still identify the company once the candidate's own
+ *     address is removed from it — see stripSelfReference.
+ *
+ * All three fail closed. A wrong domain is worse than none: company_domains feeds the DNS, tech,
+ * subdomain, news, ads, WARN and filings producers, so one bad row aims all of them at a stranger.
+ */
+export function pageProvesCompany(input: {
+  domain: string; finalUrl?: string; siteNames: string[]; wanted: string[];
+}): boolean {
+  const { domain, finalUrl, siteNames: raw, wanted } = input;
+  if (finalUrl) {
+    try {
+      const landed = registrable(new URL(finalUrl).hostname);
+      if (landed && landed !== registrable(domain)) return false;
+    } catch { /* unparseable final URL — fall through to the content checks */ }
+  }
+  if (raw.some(looksParked)) return false;
+  const names = raw.map((n) => stripSelfReference(n, domain)).filter(Boolean);
+  return names.some((n) => wanted.some((w) => companyNameMatches(w, n) || companyNameMatches(n, w)));
+}
+
 /** Resolve one company name → a VERIFIED bare domain, or null if none of the candidates prove out.
  *  Tries candidates in order, stopping at the first whose homepage identifies as the company. */
 export async function resolveCompanyDomain(company: string): Promise<string | null> {
@@ -133,7 +193,7 @@ export async function resolveCompanyDomain(company: string): Promise<string | nu
       const res = await safeFetch(`https://${domain}`, { headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(6000) });
       if (!res.ok) return null;
       const html = (await res.text()).slice(0, 40000);
-      return siteNames(html).some((n) => n && wanted.some((w) => companyNameMatches(w, n) || companyNameMatches(n, w))) ? domain : null;
+      return pageProvesCompany({ domain, finalUrl: res.url, siteNames: siteNames(html), wanted }) ? domain : null;
     } catch { return null; }   // unreachable / blocked / timeout
   };
   const cands = domainCandidates(name, countries)
