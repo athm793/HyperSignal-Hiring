@@ -62,3 +62,51 @@ test("verifyBoard keeps a distinctive slug whose board is branded as a product",
 test("verifyBoard refuses a domain it cannot normalize", () => {
   assert.equal(verifyBoard("", "anything", [job("Anything", "https://example.com/1")]), false);
 });
+
+// ── Which vendors a discovery run reports as actually contacted ───────────────────────────────
+//
+// Discovery runs two waves: the three US vendors, and the four non-US ones ONLY if the first wave
+// found nothing. The caller records a negative marker for every vendor it is told was probed, so
+// over-reporting writes "we checked and it wasn't there" about requests that were never sent.
+//
+// fetch is stubbed here rather than calling dbSaveAtsProbe directly, because the defect being pinned
+// is in how `probed` is ACCUMULATED across the conditional second wave — a test that hands the list
+// in by hand cannot see it. (One did not, and a mutation that under-reported the second wave passed.)
+import { discoverAtsBoards } from "./ats.ts";
+
+/** Serve every ATS endpoint a 404, except any host substring listed in `serve`. */
+async function withStubbedAts<T>(serve: Record<string, unknown>, fn: () => Promise<T>): Promise<T> {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(typeof input === "string" ? input : (input as Request).url);
+    for (const [needle, body] of Object.entries(serve))
+      if (url.includes(needle)) return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+  try { return await fn(); } finally { globalThis.fetch = real; }
+}
+
+test("when nothing is found, BOTH waves ran and all seven vendors are reported as probed", async () => {
+  const { boards, probed } = await withStubbedAts({}, () => discoverAtsBoards("nowhere-ats.example"));
+  assert.equal(boards.length, 0);
+  assert.deepEqual([...probed].sort(),
+    ["ashby", "greenhouse", "lever", "personio", "recruitee", "smartrecruiters", "workable"],
+    "every vendor was contacted, so every miss is a real, recordable negative");
+});
+
+test("when the first wave hits, ONLY the first wave is reported as probed", async () => {
+  // A Greenhouse board whose apply URL is on the domain itself, so verifyBoard accepts it.
+  const gh = { jobs: [{ id: 1, title: "Engineer", absolute_url: "https://boards.greenhouse.io/x/jobs/1", company_name: "Hitco", location: { name: "NY" } }] };
+  const { boards, probed } = await withStubbedAts({ "boards-api.greenhouse.io": gh }, () => discoverAtsBoards("hitco.example"));
+  assert.deepEqual(boards.map((b) => b.vendor), ["greenhouse"]);
+  assert.deepEqual([...probed].sort(), ["ashby", "greenhouse", "lever"],
+    "the EU wave never ran — naming it here would record four requests that were never sent");
+  for (const v of ["workable", "personio", "recruitee", "smartrecruiters"])
+    assert.equal(probed.includes(v as never), false, `${v} must not be reported as probed`);
+});
+
+test("a domain with no usable slug reports nothing probed", async () => {
+  const { boards, probed } = await withStubbedAts({}, () => discoverAtsBoards(""));
+  assert.deepEqual(boards, []);
+  assert.deepEqual(probed, [], "no request was made, so no negative may be recorded");
+});

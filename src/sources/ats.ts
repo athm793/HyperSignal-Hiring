@@ -387,13 +387,27 @@ async function probe(vendor: AtsVendor, slug: string, domain: string): Promise<{
   } catch { return null; }
 }
 
-/** Discover which ATS boards a domain publishes. Probes each vendor × candidate-slug in parallel and
- *  returns every hit (a company can post on more than one ATS). Caller caches positives + negatives. */
-export async function discoverAtsBoards(domain: string): Promise<Array<{ vendor: AtsVendor; slug: string }>> {
+/**
+ * Discover which ATS boards a domain publishes. Probes each vendor × candidate-slug in parallel and
+ * returns every hit (a company can post on more than one ATS), together with the vendors actually
+ * contacted.
+ *
+ * `probed` exists because the second wave is conditional. When the US wave hits, the EU vendors are
+ * never contacted at all — but the caller was recording a negative marker for all seven regardless,
+ * so the cache asserted "we checked Workable, Personio, Recruitee and SmartRecruiters and found
+ * nothing" about four requests that were never sent. That is the exact failure the comment above
+ * dbSaveAtsProbe warns of ("reads as 'we checked and it wasn't there'"); the atomicity half of it was
+ * fixed and this half was not. It also laundered real negatives: a genuine 7-day-old miss got its
+ * timestamp rewritten to "just now" every time an unrelated vendor hit, so it never aged out into a
+ * real re-probe.
+ */
+export async function discoverAtsBoards(domain: string): Promise<{ boards: Array<{ vendor: AtsVendor; slug: string }>; probed: AtsVendor[] }> {
   const slugs = candidateSlugs(domain);
-  if (!slugs.length) return [];
+  if (!slugs.length) return { boards: [], probed: [] };
   const byVendor = new Map<AtsVendor, { vendor: AtsVendor; slug: string }>();
+  const probed: AtsVendor[] = [];
   const runWave = async (vendors: AtsVendor[]) => {
+    probed.push(...vendors);
     const results = await Promise.all(vendors.flatMap((v) => slugs.map((s) => probe(v, s, domain))));
     // First hit per vendor (don't double-count hyphen/no-hyphen variants of the same board).
     for (const r of results) if (r && !byVendor.has(r.vendor)) byVendor.set(r.vendor, r);
@@ -402,7 +416,7 @@ export async function discoverAtsBoards(domain: string): Promise<Array<{ vendor:
   // Second wave only when the first found nothing: a company already on Greenhouse isn't also on
   // Personio, so existing (mostly US) watchlists pay zero extra requests for the wider coverage.
   if (!byVendor.size) await runWave(EU_WAVE);
-  return [...byVendor.values()];
+  return { boards: [...byVendor.values()], probed };
 }
 
 /** Cache-first discovery: returns the domain's live boards, probing (and caching pos+neg) on a miss. */
@@ -411,9 +425,9 @@ export async function discoverAndCacheAts(domain: string): Promise<Array<{ vendo
   if (!dom) return [];
   const cached = dbGetAtsBoards(dom); // rows within TTL (positive 24h, negative 7d)
   if (cached.length) return cached.filter((r) => r.found && r.slug).map((r) => ({ vendor: r.vendor as AtsVendor, slug: r.slug! }));
-  const found = await discoverAtsBoards(dom);
-  dbSaveAtsProbe(dom, found);
-  return found;
+  const { boards, probed } = await discoverAtsBoards(dom);
+  dbSaveAtsProbe(dom, boards, probed);
+  return boards;
 }
 
 /** Build `ats` source configs for a set of domains (cache-first discovery). Used by watchlists +

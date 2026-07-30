@@ -1259,18 +1259,29 @@ export function dbGetAtsBoards(domain: string): AtsBoardRow[] {
   if (!Number.isFinite(newest) || Date.now() - newest > ttlDays * 86400e3) return [];
   return rows.map(({ checkedAt: _drop, ...r }) => r);
 }
-/** Persist a probe result set: the found boards, plus negative markers for vendors that returned nothing. */
-const ATS_VENDORS = ["greenhouse", "lever", "ashby", "smartrecruiters", "personio", "workable", "recruitee"];
+/**
+ * Persist a probe result set: the found boards, plus negative markers for the vendors that were
+ * ACTUALLY CONTACTED and returned nothing.
+ *
+ * `probed` is required rather than defaulted to "all vendors" precisely because that default was the
+ * bug. Discovery runs the four non-US vendors only when the three US ones find nothing, so a domain
+ * with a Greenhouse board never has Workable, Personio, Recruitee or SmartRecruiters contacted — yet
+ * all four were being written as found=0, and dbGetAtsBoards then reports the whole domain as freshly
+ * checked. Two harms: the cache answers "not on Workable" about a request never sent, and a genuine
+ * negative gets its timestamp rewritten to "just now" every re-probe, so it never ages out into a
+ * real check. Recording only what was asked keeps the domain's rows consistently stamped, which is
+ * what dbGetAtsBoards's whole-domain freshness rule above depends on.
+ */
 /** Record one domain's ATS probe: a row per vendor, hit or miss. ONE transaction — as 7-14
  *  autocommits it was an fsync per row (measured 3.7x slower over 500 domains), against this
  *  file's own pattern everywhere else. It also makes the probe atomic: a half-written probe used
  *  to leave some vendors recorded and others not, which reads as "we checked and it wasn't there". */
-export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; slug: string }>): void {
+export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; slug: string }>, probed: readonly string[]): void {
   const hitV = new Set(found.map((f) => f.vendor));
   db.exec("BEGIN");
   try {
     for (const f of found) atsUpsert.run(domain, f.vendor, f.slug, 1);
-    for (const v of ATS_VENDORS) if (!hitV.has(v)) atsUpsert.run(domain, v, null, 0);
+    for (const v of probed) if (!hitV.has(v)) atsUpsert.run(domain, v, null, 0);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
