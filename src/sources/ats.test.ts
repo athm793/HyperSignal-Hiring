@@ -255,3 +255,159 @@ test("a failed detail fetch leaves that job's description null rather than faili
     assert.equal(jobs[0]!.description ?? null, null);
   } finally { globalThis.fetch = real; }
 });
+
+// ── nameTheEmployer: giving Lever/Ashby/Personio rows the employer they never carry ──────────────
+//
+// Three of the seven vendors return no company name (Lever and Ashby never, Personio usually), while
+// Greenhouse, SmartRecruiters, Workable and Recruitee do. That asymmetry left 105 rows in the live
+// database with a blank employer, 99 of them matched to a client and on screen. It is not cosmetic:
+// company is the identity every NAME-keyed producer matches on — EDGAR, Companies House, WARN, news,
+// app listings all take a name, never a domain — so a nameless row feeds none of them.
+//
+// The answer was already known. A board is DISCOVERED for a domain, and resolveCompanyName is the
+// same function every producer uses to turn that domain into a name; using anything else would let
+// the dashboard and the producers disagree about what one company is called.
+import { nameTheEmployer, atsAdapter, attributableName } from "./ats.ts";
+import { db as atsDb } from "../db.ts";
+import type { RawJob as AtsRawJob } from "../types.ts";
+
+const mk = (id: string, company: string | null): AtsRawJob => ({
+  id, source: "ats:ashby:x", externalId: id, title: "Driver", company,
+  location: null, state: null, remote: false, url: `https://jobs.ashbyhq.com/x/${id}`,
+  postedAt: null, domain: null, raw: {},
+} as AtsRawJob);
+
+/** Seed our OWN jobs table so resolveCompanyName answers from step 1 and never touches the network.
+ *  That is also the realistic path: whenever hiring.cafe has already named this employer, naming an
+ *  ATS board costs nothing at all. */
+function seedName(domain: string, company: string): void {
+  atsDb.prepare(`INSERT OR REPLACE INTO raw_jobs (id, external_id, source, title, company, url, domain, status, seen_at)
+    VALUES (?, ?, 'hiringcafe', 'Seed', ?, ?, ?, 'open', datetime('now'))`)
+    .run(`seed-${domain}`, `seed-${domain}`, company, `https://seed.test/${domain}`, domain);
+}
+const unseed = (domain: string): void => { atsDb.prepare("DELETE FROM raw_jobs WHERE id = ?").run(`seed-${domain}`); };
+
+test("a nameless board gets the employer's real name, from the domain it was discovered for", async () => {
+  seedName("acmefreight.test", "Acme Freight Ltd");
+  const out = await nameTheEmployer([mk("a", null), mk("b", null)], "acmefreight.test", "ashby", "acme");
+  assert.deepEqual(out.map((j) => j.company), ["Acme Freight Ltd", "Acme Freight Ltd"]);
+  unseed("acmefreight.test");
+});
+
+test("a name the vendor DID supply is never replaced", async () => {
+  // Fill, never correct — the same rule as the learn-on-resight statements in db.ts. Greenhouse and
+  // SmartRecruiters name their jobs, and their name is the authoritative one for that posting.
+  seedName("mixedco.test", "Mixedco Holdings");
+  const out = await nameTheEmployer([mk("a", "Vendor Name"), mk("b", null)], "mixedco.test", "greenhouse", "mixed");
+  assert.deepEqual(out.map((j) => j.company), ["Vendor Name", "Mixedco Holdings"]);
+  unseed("mixedco.test");
+});
+
+test("a fully-named board keeps its names", async () => {
+  // Note what this does NOT prove. The early return beside this case is a COST guard: removing it
+  // changes no assertion here, because with no blank job there is nothing to write either way. It
+  // saves a homepage fetch per board per cycle for the four vendors that never needed naming, and
+  // the comment in ats.ts says so rather than implying a test is watching it.
+  const out = await nameTheEmployer([mk("a", "Known Co")], "never-resolved.test", "greenhouse", "k");
+  assert.deepEqual(out.map((j) => j.company), ["Known Co"]);
+});
+
+test("no domain means no name", async () => {
+  // A board configured by slug alone (extraBoards) has nothing to resolve FROM, and inventing one
+  // from the slug is the wrong-employer attribution verifyBoard exists to prevent. Same honesty as
+  // above: the `!domain` guard is a cost guard — without it the resolver throws internally on a
+  // null and is caught, so the outcome is the same and only the wasted call differs.
+  const out = await nameTheEmployer([mk("a", null)], null, "lever", "somebody");
+  assert.equal(out[0]!.company, null);
+});
+
+test("the jobs survive even when naming fails", async () => {
+  // Fail-soft, like every other step in this file. Returning them unnamed is what happens today and
+  // is strictly better than dropping a board's postings because a homepage would not load.
+  const out = await nameTheEmployer([mk("a", null)], "", "lever", "x");
+  assert.equal(out.length, 1, "an unnamed job is still a job");
+});
+
+test("atsAdapter actually applies it — the whole feature is the wiring", async () => {
+  // The helper being correct proves nothing if nobody calls it, and a mutation that simply returned
+  // the unnamed jobs from atsAdapter left the suite green. This drives the real adapter against a
+  // stubbed Lever board — Lever being one of the three vendors that never names an employer.
+  seedName("wiredco.test", "Wired Co Logistics");
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (u: string | URL | Request) => {
+    const url = String(u);
+    if (!url.includes("api.lever.co")) throw new Error(`unexpected fetch: ${url}`);
+    return new Response(JSON.stringify([
+      { id: "L1", text: "Class A Driver", hostedUrl: "https://jobs.lever.co/wiredco/L1", categories: {} },
+    ]), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const jobs = await atsAdapter({ type: "ats", interval: "", vendor: "lever", slug: "wiredco", domain: "wiredco.test" } as never);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0]!.company, "Wired Co Logistics", "the adapter must name it, not just the helper");
+  } finally { globalThis.fetch = real; unseed("wiredco.test"); }
+});
+
+// ── attributableName: the gate that stops a homepage <title> becoming a company ──────────────────
+//
+// Added after running the naming step against all 58 REAL name-less boards in the install, where 12
+// resolved to something that is not a company name. Shipping without this would have written those
+// into raw_jobs.company — and because resolveCompanyName's most-trusted source is the most-seen
+// company string in raw_jobs for that domain, each bad name would have come straight back as the
+// authoritative answer on the next call, permanently, without the homepage being consulted again.
+
+test("a homepage title that is not about this company is refused", async () => {
+  // Every one of these is a real observed value from the live run, not an invented example.
+  for (const [domain, title] of [
+    ["blueengine.org", "403 - Forbidden"],                                    // an error page
+    ["almabase.com", "Grow Your Donor Base"],                                 // a tagline
+    ["unlearn.ai", "Streamline Clinical Trials with AI and Digital Twins"],   // a tagline
+  ] as const) {
+    assert.equal(attributableName(title, domain), null, `${domain}: ${title}`);
+  }
+});
+
+test("a title that IS about this company is kept, furniture and all", async () => {
+  // The bar is attribution, not beauty. "Caseware AI Platform" names the right company and is what
+  // every signal producer already uses for that domain — rewriting it here would make the dashboard
+  // and the producers disagree about what one company is called.
+  assert.equal(attributableName("Caseware AI Platform", "caseware.com"), "Caseware AI Platform");
+  assert.equal(attributableName("Home - Transmodal", "transmodal.net"), "Home - Transmodal");
+  assert.equal(attributableName("Shepherd University", "shepherd.edu"), "Shepherd University");
+  assert.equal(attributableName("AutoFi", "autofi.com"), "AutoFi");
+});
+
+test("a refused title falls back to the domain, never to nothing and never to a guess", async () => {
+  // The stem is the weakest name available and the only one that CANNOT be about another company,
+  // because it is the company's own domain.
+  seedName("blueengine.test", "403 - Forbidden");
+  const out = await nameTheEmployer([mk("a", null)], "blueengine.test", "lever", "blueengine");
+  assert.equal(out[0]!.company, "Blueengine", "an error page must not become an employer");
+  unseed("blueengine.test");
+});
+
+test("a stem too short to attribute anything refuses rather than guesses", async () => {
+  // "ey.com", "g2.com" — the same 4-character distinctiveness floor companyEntityMatches applies.
+  //
+  // The example has to be one that WOULD pass containment, or the test proves nothing about the
+  // floor: "Ernst & Young Global" happens not to contain "ey" as a substring, so it is refused with
+  // or without it. A mutation test is what exposed that first attempt as vacuous. "Big 2 Media"
+  // folds to "big2media", which really does contain "g2" — so only the floor stops g2.com from
+  // being handed a completely unrelated company's name.
+  assert.equal(attributableName("Big 2 Media", "g2.com"), null, "two characters attribute nothing");
+  assert.equal(attributableName("Ernst & Young Global", "ey.com"), null);
+  assert.equal(attributableName("Almabase Inc", "almabase.com"), "Almabase Inc", "...but a real stem still works");
+});
+
+test("entity-encoded titles are decoded before anything looks at them", async () => {
+  // Observed live: heartworksvt.com resolves to "Heartworks Early Education: VT&#039;s Choice…".
+  // Without decoding, the raw entity would be stored and shown — the same defect the stored-jobs
+  // repair fixed for titles and companies coming from feeds.
+  // The domain must be one the decoded name is ATTRIBUTABLE to, or the gate falls back to the stem
+  // and the assertion passes whether or not anything was decoded — which is exactly how the first
+  // version of this test managed to be vacuous.
+  seedName("heartworks.test", "Heartworks &amp; Co");
+  const out = await nameTheEmployer([mk("a", null)], "heartworks.test", "lever", "hw");
+  assert.equal(out[0]!.company, "Heartworks & Co", "the entity must be decoded, not stored raw");
+  unseed("heartworks.test");
+});

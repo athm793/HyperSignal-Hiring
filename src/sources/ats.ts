@@ -9,9 +9,10 @@
 // at low volume (a watchlist refresh), which is exactly what these public boards are built for. No
 // proxies, no keys, no cost — ever.
 import { load } from "cheerio";
-import { makeJob, normalizeOrgDomain, registrable } from "../normalize.ts";
+import { makeJob, normalizeOrgDomain, registrable, decodeEntities } from "../normalize.ts";
 import { foldDiacritics, stripLegalSuffix } from "../geo.ts";
 import { dbGetAtsBoards, dbSaveAtsProbe } from "../db.ts";
+import { resolveCompanyName } from "../signals/company.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 // Vendors are probed in two waves (see discoverAtsBoards): the three US-centric ones first, and the
@@ -547,6 +548,104 @@ export async function atsSourcesForDomains(domains: string[], maxPages: number, 
 
 // ───────────────────────── adapter ─────────────────────────
 
+/** "blue-engine.org" → "Blue Engine". Always about the right company, because it IS the company's
+ *  own domain — the weakest name available and the only one that cannot be about someone else. */
+function prettyStem(domain: string): string {
+  return domain.split(".")[0]!.split(/[-_]/).filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+/**
+ * Is this resolved string actually THIS company's name, or is it the homepage's marketing copy?
+ *
+ * resolveCompanyName falls back to the homepage <title>, and a <title> is written for search engines,
+ * not for us. Run live against all 58 real name-less boards in the install, 12 came back unusable:
+ *
+ *   blueengine.org   -> "403 - Forbidden"                          an error page, stored as a company
+ *   almabase.com     -> "Grow Your Donor Base"                     a tagline, no company in it at all
+ *   unlearn.ai       -> "Streamline Clinical Trials with AI and…"  the same
+ *   stedi.org        -> "Home - STEDI.org, Substitute Teaching…"   page furniture cleanTitle missed
+ *   heartworksvt.com -> "Heartworks Early Education: VT&#039;s…"   entity-encoded, hence decodeEntities
+ *
+ * Writing those into `company` would be bad on its own, and there is a second-order reason it would
+ * be much worse than it looks: resolveCompanyName's FIRST and most-trusted source is the most-seen
+ * company string in our own raw_jobs for that domain. So a tagline written here comes back as the
+ * authoritative name on the next call, forever, without the homepage ever being consulted again. A
+ * bad name would cement itself.
+ *
+ * The test is the one this codebase already uses to decide whether a board belongs to a company
+ * (verifyBoard): the name and the domain stem must be about the same thing. Anything else is
+ * discarded in favour of the stem — a weaker name, but one that cannot be about a different company.
+ * "Caseware AI Platform" keeps its resolved form (it contains the stem); "403 - Forbidden" becomes
+ * "Blueengine"; "Grow Your Donor Base" becomes "Almabase".
+ *
+ * Returns null when nothing about the resolved string ties it to this domain.
+ */
+export function attributableName(resolved: string, domain: string): string | null {
+  const name = (resolved ?? "").trim();
+  if (!name) return null;
+  const fold = (s: string) => foldDiacritics(stripLegalSuffix(s.toLowerCase())).replace(/[^a-z0-9]+/g, "");
+  const stem = fold(domain.split(".")[0] ?? "");
+  const n = fold(name);
+  if (!stem || !n) return null;
+  // A 1-3 character stem ("ey.com", "g2.com") is not distinctive enough to attribute anything with —
+  // the same length floor companyEntityMatches applies, for the same reason.
+  if (stem.length < 4) return null;
+  return n.includes(stem) || stem.includes(n) ? name : null;
+}
+
+/**
+ * Give the employer a NAME on boards whose vendor does not supply one.
+ *
+ * Lever and Ashby return no company name at all, and Personio only sometimes does (its `subcompany`
+ * field is usually empty). Greenhouse, SmartRecruiters, Workable and Recruitee all do. So a third of
+ * the vendors leave every row with a blank employer — 105 of them in the live database, 99 of those
+ * matched to a client and on screen right now with an empty column.
+ *
+ * That blank is not cosmetic. Company is the identity every NAME-keyed producer matches on: EDGAR,
+ * Companies House, WARN, news and app listings take a name, never a domain. A nameless row
+ * contributes to none of them.
+ *
+ * We already know the answer. A board is DISCOVERED for a specific domain, so `cfg.domain` is the
+ * company whose careers page this is, and resolveCompanyName is the same function every signal
+ * producer already uses to turn that domain into a name. Using anything else here would let the
+ * dashboard and the producers disagree about what one company is called.
+ *
+ * It is cheap. resolveCompanyName tries our OWN jobs table first — the most-seen company string on
+ * that domain — so whenever hiring.cafe has already named this employer the answer costs nothing at
+ * all. Only a domain we have never named falls through to one 6s homepage fetch, memoised per
+ * process, and this runs once per BOARD rather than once per job (16 boards in the live install).
+ *
+ * FILL, NEVER CORRECT, matching the two learn-on-resight statements in db.ts: a job the vendor DID
+ * name keeps that name. The resolver is only consulted when at least one job lacks one, so a
+ * fully-named board costs nothing.
+ */
+// Exported for tests only: the vendor asymmetry it corrects is invisible from atsAdapter, which needs
+// a live board to reach it.
+export async function nameTheEmployer(jobs: RawJob[], domain: string | null, vendor: string, slug: string): Promise<RawJob[]> {
+  // Both of these are COST guards, not correctness guards, and a mutation test is what established
+  // the difference — removing either leaves every assertion in this file green. Without them the
+  // resolver still returns nothing usable (a null domain throws inside it and is caught; a
+  // fully-named board has no blank job to write to), so the observable result is identical. What
+  // they buy is not making the call: one homepage fetch per board per fetch cycle, for the four
+  // vendors that never needed naming and for boards configured by slug with no domain to resolve
+  // from. Stated as cost rather than left looking like safety, so nobody "simplifies" them away
+  // expecting a test to object.
+  if (!domain || !jobs.length) return jobs;
+  const blank = jobs.filter((j) => !j.company || !j.company.trim());
+  if (!blank.length) return jobs;
+  let resolved = "";
+  // Fail-soft, like every other step in this file: a homepage that will not load costs the NAME, not
+  // the jobs. Returning them unnamed is what happens today and is strictly better than dropping them.
+  try { resolved = decodeEntities(await resolveCompanyName(domain)) ?? ""; }
+  catch (e) { console.warn(`[ats] ${vendor}:${slug} could not name ${domain}: ${(e as Error).message}`); return jobs; }
+  const name = attributableName(resolved, domain) ?? prettyStem(domain);
+  if (!name) return jobs;
+  for (const j of blank) j.company = name;
+  console.log(`[ats] ${vendor}:${slug} named ${blank.length} job(s) "${name}" from ${domain}`);
+  return jobs;
+}
+
 /** type: ats — { vendor, slug, domain?, enabled? }. Pulls one company's live jobs from one ATS board. */
 export async function atsAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (cfg.enabled === false) return [];
@@ -558,7 +657,7 @@ export async function atsAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   try {
     const jobs = await fetcher(slug, domain, { maxPages: Number(cfg.maxPages) || undefined });
     console.log(`[ats] ${vendor}:${slug} → ${jobs.length} jobs`);
-    return jobs;
+    return await nameTheEmployer(jobs, domain, vendor, slug);
   } catch (e) {
     console.warn(`[ats] ${vendor}:${slug} failed: ${(e as Error).message}`);
     return [];
