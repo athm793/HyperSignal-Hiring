@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fixMojibake, extractDomain, isPlatformDomain } from "./normalize.ts";
+import { fixMojibake, extractDomain, isPlatformDomain, decodeEntities, makeJob } from "./normalize.ts";
 
 // The repair has to be safe in BOTH directions. Failing to fix garbled text is a cosmetic bug;
 // "fixing" text that was already correct is data corruption, so most of these guard that side.
@@ -163,4 +163,55 @@ test("an employer's OWN careers domain is never blocked", () => {
     ["intasaccordcareers.com", "intasaccordcareers.com"],
   ] as const) assert.equal(extractDomain(`https://www.${host}/openings`), expected,
     `${host} is the employer's own careers site — blocking it discards a correct domain`);
+});
+
+// ---------------------------------------------------------------------------------------------
+// HTML entities in plain-text fields.
+//
+// Several feeds hand back HTML-escaped text in fields that are not HTML. Measured live against
+// RemoteOK while sweeping: the title "BUSINESS &amp; SUPPORT" and the employer "NHS Ayrshire &amp;
+// Arran" were stored, displayed and exported exactly like that.
+//
+// On the COMPANY field this is not cosmetic. That string is the identity every name-keyed producer
+// matches on, so "NHS Ayrshire &amp; Arran" can never match the real "NHS Ayrshire & Arran" in a
+// WARN notice, an SEC filing, a news headline or an App Store listing — the company just silently
+// produces no signals.
+// ---------------------------------------------------------------------------------------------
+
+test("HTML entities are decoded out of title, company and location", () => {
+  const j = makeJob({
+    source: "remoteok", externalId: "1", title: "BUSINESS &amp; SUPPORT",
+    company: "NHS Ayrshire &amp; Arran", location: "Glasgow &amp; Clyde", url: "https://x.test/1",
+  });
+  assert.equal(j.title, "BUSINESS & SUPPORT");
+  assert.equal(j.company, "NHS Ayrshire & Arran");
+  assert.equal(j.location, "Glasgow & Clyde");
+});
+
+test("named, decimal and hex entities all decode", () => {
+  assert.equal(decodeEntities("R&amp;D &lt;Lead&gt;"), "R&D <Lead>");
+  assert.equal(decodeEntities("Caf&eacute; Nero"), "Café Nero");
+  assert.equal(decodeEntities("Tom &amp; Jerry&#39;s"), "Tom & Jerry's");
+  assert.equal(decodeEntities("&#8217;Round Midnight"), "\u2019Round Midnight");
+  assert.equal(decodeEntities("&#x1F600; ok"), "\u{1F600} ok");
+});
+
+test("text with no entity is returned untouched", () => {
+  // The fast path: the overwhelming majority of titles contain no "&" at all.
+  assert.equal(decodeEntities("Senior Engineer"), "Senior Engineer");
+  assert.equal(decodeEntities("R&D"), "R&D", "a bare ampersand is not an entity");
+  assert.equal(decodeEntities(null), null);
+  assert.equal(decodeEntities(""), "");
+});
+
+test("an unknown or malformed entity stays literal rather than becoming junk", () => {
+  // Guessing here would corrupt real text. A surrogate or out-of-range code point must not become
+  // U+FFFD, and an entity we do not know must survive as written.
+  // Short enough to match the entity pattern and reach the lookup — "&notanentity;" is 11 chars and
+  // fails the regex first, so it would prove nothing about what happens on a lookup miss.
+  assert.equal(decodeEntities("&frasl; &amp;"), "&frasl; &");
+  assert.equal(decodeEntities("&notanentity; &amp;"), "&notanentity; &");
+  assert.equal(decodeEntities("&#0;"), "&#0;");
+  assert.equal(decodeEntities("&#xD800;"), "&#xD800;", "a lone surrogate is not a scalar value");
+  assert.equal(decodeEntities("&#x110000;"), "&#x110000;", "past the last code point");
 });

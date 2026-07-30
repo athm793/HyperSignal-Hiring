@@ -241,6 +241,45 @@ const MOJIBAKE = /[Â-ô][-¿]/;
  *   • re-encoding the result must reproduce the input exactly, so the transform is provably lossless.
  * Genuine Latin-1 text like "Café" fails the first two tests and is returned untouched.
  */
+// The handful of HTML entities that actually turn up in job feeds, plus numeric ones. Not a full
+// entity table on purpose: this runs on a title, a company and a location, not on a document, and
+// the long tail of named entities does not appear in those fields.
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—",
+  lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", hellip: "…",
+  reg: "®", copy: "©", trade: "™", deg: "°", eacute: "é", uuml: "ü", ouml: "ö", auml: "ä", szlig: "ß",
+};
+
+/**
+ * Decode HTML entities in a plain-text field.
+ *
+ * Several feeds hand back HTML-escaped text in fields that are not HTML. Measured live on the remote
+ * boards: RemoteOK returns the title "BUSINESS &amp; SUPPORT" and the employer "NHS Ayrshire &amp;
+ * Arran", and both were stored and displayed exactly like that.
+ *
+ * It matters most on the COMPANY field, which is not just cosmetic there — it is the identity every
+ * name-keyed producer matches on. "NHS Ayrshire &amp; Arran" can never match the real "NHS Ayrshire
+ * & Arran" in a WARN notice, an SEC filing, a news headline or an App Store listing, so the company
+ * silently produces no signals at all.
+ *
+ * Runs BEFORE fixMojibake, because a numeric entity can encode a byte that mojibake repair would
+ * then misread.
+ */
+export function decodeEntities(s: string | null | undefined): string | null {
+  if (!s) return s ?? null;
+  if (!s.includes("&")) return s;                       // the overwhelmingly common case, untouched
+  return s.replace(/&(#x?[0-9a-f]+|[a-z][a-z0-9]{1,9});/gi, (whole, body: string) => {
+    if (body[0] === "#") {
+      const cp = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      // Reject anything that is not a sane scalar value; a bad numeric entity stays literal rather
+      // than becoming U+FFFD or throwing.
+      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return whole;
+      try { return String.fromCodePoint(cp); } catch { return whole; }
+    }
+    return NAMED_ENTITIES[body.toLowerCase()] ?? whole; // an entity we do not know stays as written
+  });
+}
+
 export function fixMojibake(s: string | null | undefined): string | null {
   if (!s) return s ?? null;
   if (!MOJIBAKE.test(s)) return s;
@@ -286,7 +325,9 @@ export function makeJob(input: {
   url: string; postedAt?: string | null; remote?: boolean;
   domain?: string | null; dedupKey?: string | null; expiresAt?: string | null; status?: "open" | "closed"; raw?: unknown;
 }): RawJob {
-  const location = fixMojibake(input.location ?? null);
+  // Entities first, then mojibake repair: a numeric entity can encode a byte that the mojibake
+  // heuristic would otherwise misread as a latin1/utf8 mix-up.
+  const location = fixMojibake(decodeEntities(input.location ?? null));
   // Canonical identity of the posting: the source's own collapse key (same role across ATS boards) if
   // given, else the apply URL (same posting via different sources/scans), else the source-scoped id.
   const dedupKey = ((input.dedupKey && input.dedupKey.trim())
@@ -296,8 +337,8 @@ export function makeJob(input: {
     id: jobId(input.source, input.externalId),
     source: input.source,
     externalId: input.externalId,
-    title: fixMojibake((input.title ?? "").trim()) ?? "",
-    company: fixMojibake(input.company?.trim() || null),
+    title: fixMojibake(decodeEntities((input.title ?? "").trim())) ?? "",
+    company: fixMojibake(decodeEntities(input.company?.trim() || null)),
     location,
     state: deriveState(location),
     country: deriveCountry(location), // no structured state on this input — deriveCountry derives it
