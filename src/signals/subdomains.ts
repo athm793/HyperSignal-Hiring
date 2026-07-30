@@ -66,6 +66,7 @@ export const subdomainsProducer: SignalProducer = {
   key: "subdomains",
   label: "New subdomains",
   description: "Certificate-transparency watch (crt.sh) — a new app./shop./docs. subdomain = a new product surface.",
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     if (ctx.stop?.()) return { facts: {}, signals: [] };
     const prior = dbGetDomainState(domain, "subdomains");

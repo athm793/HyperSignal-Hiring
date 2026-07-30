@@ -156,6 +156,7 @@ export const warnProducer: SignalProducer = {
   label: "WARN layoff notices",
   description: "State-filed advance layoff notices (43 states + DC via Big Local News, plus a live NY feed), matched by company name with employee counts + closure/layoff type.",
   needsCompany: true,
+  flagged: true,
   async check(_domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { WARN: "no company name resolved" }, signals: [] };

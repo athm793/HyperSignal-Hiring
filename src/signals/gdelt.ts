@@ -77,6 +77,7 @@ export const gdeltProducer: SignalProducer = {
   description: "Funding headlines from GDELT's worldwide news index — regional and non-English press the Google News editions miss. Free, no key.",
   needsCompany: true,
   paceMs: PACE_MS,   // scheduled scans queue this producer instead of waiting on it — see types.ts
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { GDELT: "no company name resolved" }, signals: [] };

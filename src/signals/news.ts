@@ -109,6 +109,7 @@ export const newsProducer: SignalProducer = {
   label: "Company news",
   description: "Google News headlines classified into leadership, funding, layoffs, expansion, partnership, launch.",
   needsCompany: true,
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { News: "no company name resolved" }, signals: [] };

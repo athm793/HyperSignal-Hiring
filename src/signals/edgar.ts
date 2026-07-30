@@ -107,6 +107,7 @@ export const edgarProducer: SignalProducer = {
   label: "SEC filings (funding)",
   description: "Form D raises, 8-K events, S-1 IPO prep — from the official free SEC EDGAR API. US companies.",
   needsCompany: true,
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     // No flag: without a name nothing was measured, so leave the last real answer standing.

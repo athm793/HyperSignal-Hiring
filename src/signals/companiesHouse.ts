@@ -82,6 +82,7 @@ export const companiesHouseProducer: SignalProducer = {
   label: "UK filings (Companies House)",
   description: "New share-issue filings (SH01) at UK Companies House — the official UK fundraise proxy. Needs a free API key (Settings).",
   needsCompany: true,
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const key = dbGetSettings().companiesHouseKey.trim();
     if (!key) return { facts: { "Companies House": "no API key — add one in Settings" }, signals: [] }; // inert, fail closed

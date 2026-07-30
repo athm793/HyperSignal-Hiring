@@ -71,6 +71,7 @@ export const appPresenceProducer: SignalProducer = {
   label: "Mobile app presence",
   description: "Ships an iOS/Android app? Last updated when? Official free Apple API + a public Play probe.",
   needsCompany: true,
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { Apps: "no company name resolved" }, signals: [] };

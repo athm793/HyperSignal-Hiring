@@ -81,6 +81,7 @@ export const dnsProducer: SignalProducer = {
   key: "dns",
   label: "DNS / email tools",
   description: "MX + SPF records reveal the email provider and authorized sending tools (Klaviyo, Outreach, HubSpot…). Pure DNS, most reliable.",
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const facts: Record<string, string> = {};
     const state: Record<string, string> = {};

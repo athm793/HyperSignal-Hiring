@@ -55,6 +55,7 @@ export const velocityProducer: SignalProducer = {
   key: "velocity",
   label: "Hiring velocity",
   description: "Posting acceleration, genuinely-new locations, and chronic reposts — from postings we've collected. Rate/location signals require 60+ days of history so they're not artifacts of when we started watching.",
+  flagged: true,
   async check(domain): Promise<ProducerResult> {
     const rows = db.prepare(
       `SELECT title, location, status, COALESCE(posted_at, seen_at) AS at, seen_at AS seen FROM raw_jobs WHERE domain = ?`,

@@ -414,7 +414,10 @@ export function startServer(port: number): import("node:http").Server {
 
   // ---- Signals: the multi-signal feed (non-hiring sales signals) + producer catalog ----
   app.get("/api/signals/producers", (_req, res) => {
-    res.json({ items: SIGNAL_PRODUCERS.map((p) => ({ key: p.key, label: p.label, description: p.description })) });
+    // `flagged` says whether this producer writes a current-state domain_flags row, i.e. whether it
+    // can appear in the "Company signal" filter. Served from the producer registry so the front end
+    // stops keeping a second, hand-written list that drifted out of sync with it in both directions.
+    res.json({ items: SIGNAL_PRODUCERS.map((p) => ({ key: p.key, label: p.label, description: p.description, flagged: !!p.flagged })) });
   });
   // Meta Ad Library regions, from the ONE list in src/signals/adActivity.ts. Both the Settings
   // default and the per-check picker are built from this, so they can't drift.

@@ -935,7 +935,8 @@ function loadTechnologiesView() {
         // over the browse list. The review reproduced exactly this.
         const tok = loadToken("techView");
         let items = [];
-        try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
+        try { items = await techLookup(q); }
+        catch { techViewRender([], "Couldn\u2019t reach the dictionary just now — the engine may be busy. Try again in a moment."); return; }
         if (loadStale("techView", tok)) return;
         techViewRender(items, "No match in the dictionary.");
         renderTechPager(); // hides the pager in search mode
@@ -2440,7 +2441,28 @@ function toastUndo(msg, onUndo) {
   setTimeout(kill, 6000);
 }
 // Sidebar NEW badges: per-kind unseen counts (matches found after each kind's seen watermark).
+//
+// COALESCED, because a single page load called this three times — the boot line, and markSeen()
+// once per view the router settles through — for FIVE identical requests to /api/matches/unseen,
+// measured on a cold load. Each one is a COUNT over the matches join, and node:sqlite is
+// synchronous, so four of those five were the server blocking itself to recompute a number it had
+// just computed. They also all landed in the same 300ms window as every other boot request.
+//
+// A call that arrives while one is in flight waits for it instead of starting another. It only
+// re-runs afterwards if the watermarks actually MOVED while the request was out — which is the one
+// case where the in-flight answer is genuinely stale, and is what markSeen() does.
+let unseenInFlight = null, unseenWatermarks = "";
 async function refreshUnseenBadges() {
+  const marks = (localStorage.getItem("se_seen:k:search") || "") + "|" + (localStorage.getItem("se_seen:k:watchlist") || "");
+  if (unseenInFlight) {
+    if (marks === unseenWatermarks) return unseenInFlight;   // same question, already being asked
+    await unseenInFlight;                                    // moved mid-flight → ask again, once
+  }
+  unseenWatermarks = marks;
+  unseenInFlight = unseenBadgesNow();
+  try { return await unseenInFlight; } finally { unseenInFlight = null; }
+}
+async function unseenBadgesNow() {
   const badge = (view, n) => {
     const btn = document.querySelector(`.side-item[data-view="${view}"]`); if (!btn) return;
     let b = btn.querySelector(".side-badge");
@@ -2909,6 +2931,30 @@ new MutationObserver((muts) => {
 enhanceAllSelects(); // initial pass over everything already in the DOM
 
 // Type-ahead Technology quick-filter (toolbar pill). Unlike buildMultiselect's fixed options, this
+// "No match in the dictionary." was printed whenever `items` came back empty — and `items` came back
+// empty on ANY failure, because the fetch was wrapped in a bare `catch {}`. A request that never
+// reached the server, or timed out because the engine was mid-scan, was reported to the user as a
+// confident statement about the dictionary's CONTENTS. Typing "Oracle" or "SAP" — both of which the
+// dictionary holds, with 40 other matches each — would intermittently say they do not exist.
+//
+// Intermittently is the tell, and it is what makes this worth fixing rather than shrugging at: the
+// same search works a second later, so nobody suspects the request. They conclude the dictionary is
+// missing things and stop trusting the picker.
+//
+// Now the two outcomes are told apart. fjson carries the 20s timeout and the one retry every other
+// loader on this page already uses; a failure says so and offers to try again.
+const TECH_LOOKUP_FAILED =
+  '<div class="tech-ms-empty">Couldn\u2019t reach the dictionary just now — the engine may be busy.' +
+  ' <button type="button" class="lnk" data-tech-retry>Try again</button></div>';
+/** Wire the failure state's Try again button back to whatever produced it. */
+function wireTechRetry(box, again) {
+  const b = box.querySelector('[data-tech-retry]');
+  if (b) b.onclick = again;
+}
+/** Ask the dictionary. Throws on failure so the caller can say so, instead of returning []. */
+async function techLookup(q) {
+  return (await fjson("/api/technologies?q=" + encodeURIComponent(q))).items || [];
+}
 // searches the 24k-technology dictionary live via /api/technologies and lets you pick several — the
 // table then filters to jobs mentioning ANY of them. `sel` is a shared array of technology NAMES.
 function buildTechFilter(panelId, btnId, sel, onChange) {
@@ -2929,8 +2975,9 @@ function buildTechFilter(panelId, btnId, sel, onChange) {
     const q = input.value.trim(); clearTimeout(t);
     if (q.length < 2) { resBox.innerHTML = ""; return; }
     t = setTimeout(async () => {
-      let items = [];
-      try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
+      let items = [], failed = false;
+      try { items = await techLookup(q); } catch { failed = true; }
+      if (failed) { resBox.innerHTML = TECH_LOOKUP_FAILED; wireTechRetry(resBox, () => input.dispatchEvent(new Event("input"))); return; }
       const shown = items.filter(it => !sel.includes(it.name));
       resBox.innerHTML = shown.length ? shown.map(it => `<button type="button" class="tech-ms-opt" data-add="${esc(it.name)}"><span class="tech-ms-nm">${esc(it.name)}</span>${it.category ? `<span class="tech-ms-cat">${esc(it.category)}</span>` : ""}</button>`).join("")
         : `<div class="tech-ms-empty">No match in the dictionary.</div>`;
@@ -3474,8 +3521,9 @@ function buildTechPicker(containerId, sel) {
     const q = input.value.trim(); clearTimeout(t);
     if (q.length < 2) { results.innerHTML = ""; return; }
     t = setTimeout(async () => {
-      let items = [];
-      try { items = (await (await fetch("/api/technologies?q=" + encodeURIComponent(q))).json()).items || []; } catch { /* best-effort */ }
+      let items = [], failed = false;
+      try { items = await techLookup(q); } catch { failed = true; }
+      if (failed) { results.innerHTML = TECH_LOOKUP_FAILED; wireTechRetry(results, () => input.dispatchEvent(new Event("input"))); return; }
       const shown = items.filter(it => !sel.includes(it.name));
       results.innerHTML = shown.length ? shown.map(it => `<button type="button" class="tech-ms-opt" data-add="${esc(it.name)}"><span class="tech-ms-nm">${esc(it.name)}</span>${it.category ? `<span class="tech-ms-cat">${esc(it.category)}</span>` : ""}</button>`).join("") : `<div class="tech-ms-empty">No match in the dictionary.</div>`;
       results.querySelectorAll('[data-add]').forEach(b => b.onclick = () => add(b.dataset.add));
@@ -4565,11 +4613,39 @@ $("acRun").onclick = async () => {
 
 // ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
 const adm = { offset: 0, limit: 15, total: 0, sel: new Set(), editing: null, seniSel: [], techSel: [], signalSel: [], sort: null, dir: "desc" };
-// Producers that expose a current-state flag → filterable as a "Company signal" (must match src/signals keys).
-const FILTERABLE_SIGNALS = [
-  ["velocity", "Heavily hiring"], ["ads", "Running Meta ads"], ["edgar", "Recently raised (SEC)"],
+// Producers that expose a current-state flag → filterable as a "Company signal".
+//
+// This was a hand-written list of six, and it disagreed with the engine in BOTH directions at once:
+//   "Running Meta ads" was offered here while adActivity returned no flag from any exit, so picking
+//     it matched nothing, ever — a filter that could only ever answer "none".
+//   dns, tech stack, subdomains, news, GDELT and Companies House all wrote flags, and none of them
+//     could be filtered on, because they were not in this list.
+// The producers now declare `flagged` themselves and /api/signals/producers serves it, so there is
+// one list and it cannot drift. These six stay as the pre-fetch default only, so the control is
+// never empty on first paint; loadFilterableSignals() replaces them the moment the registry lands.
+let FILTERABLE_SIGNALS = [
+  ["velocity", "Heavily hiring"], ["edgar", "Recently raised (SEC)"],
   ["warn", "Recent layoffs (WARN)"], ["ats", "Uses an ATS"], ["apps", "Has a mobile app"],
-]; // ph (Product Hunt) is an event, not a current state → not a filterable flag
+]; // ph (Product Hunt) is an event, not a current state → the producer opts out of `flagged`
+// Short filter labels. A producer the engine adds later still appears, under its own label, rather
+// than vanishing because nobody remembered to add it here.
+const SIGNAL_FILTER_LABEL = {
+  velocity: "Heavily hiring", ads: "Running Meta ads", edgar: "Recently raised (SEC)",
+  warn: "Recent layoffs (WARN)", ats: "Uses an ATS", apps: "Has a mobile app",
+  dns: "Uses an email/sending tool", tech: "Website tech detected", subdomains: "New subdomains",
+  news: "In the news", gdelt: "Funding in global news", companieshouse: "UK share allotment",
+};
+async function loadFilterableSignals() {
+  let items;
+  try { items = (await fjson("/api/signals/producers")).items || []; } catch { return; } // keep the default
+  const flagged = items.filter((p) => p.flagged);
+  if (!flagged.length) return;   // a registry that answered nothing must not empty the control
+  FILTERABLE_SIGNALS = flagged.map((p) => [p.key, SIGNAL_FILTER_LABEL[p.key] || p.label]);
+  // Rebuild both widgets in place. The selection arrays are shared by reference, so anything already
+  // ticked survives; only the option list and the trigger label repaint.
+  buildMultiselect("msSignalPanel", "msSignalBtn", FILTERABLE_SIGNALS, state.signalSel, "Company signal", resetAndLoad);
+  buildMultiselect("msAdmSignalPanel", "msAdmSignalBtn", FILTERABLE_SIGNALS, adm.signalSel, "Company signal", admReset);
+}
 const admSrcLabel = (s) => { s = String(s || "").split(":")[0]; return s === "hcorg" ? "Account/domain" : s === "hiringcafe" ? "Companies" : s; };
 function admFilterObj() {
   const f = {
@@ -5012,6 +5088,7 @@ buildTechFilter("msAdmTechPanel", "msAdmTechBtn", adm.techSel, admReset);
 // "Company signal" quick-filter (companies currently flagged for a sales signal) — matches + Jobs database.
 buildMultiselect("msSignalPanel", "msSignalBtn", FILTERABLE_SIGNALS, state.signalSel, "Company signal", resetAndLoad);
 buildMultiselect("msAdmSignalPanel", "msAdmSignalBtn", FILTERABLE_SIGNALS, adm.signalSel, "Company signal", admReset);
+void loadFilterableSignals();   // swap the five-item default for whatever the engine actually flags
 $("admMonitor").onchange = admReset; $("admHasDesc").onchange = admReset;
 
 // Client-side evaluator for Account Check results (mirrors the SQL compiler semantics).

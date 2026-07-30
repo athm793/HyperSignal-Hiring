@@ -10,6 +10,7 @@ export const atsSwitchProducer: SignalProducer = {
   key: "ats",
   label: "ATS in use",
   description: "Which applicant-tracking system (Greenhouse/Lever/Ashby) the company runs — and an alert when it switches.",
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     if (ctx.stop?.()) return { facts: {}, signals: [] };
     const boards = await discoverAndCacheAts(domain); // cached probe (positive 24h / negative 7d TTL)

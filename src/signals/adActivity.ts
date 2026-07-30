@@ -132,6 +132,7 @@ export const adActivityProducer: SignalProducer = {
   label: "Meta ad activity",
   description: "Is the company running Facebook/Instagram ads right now? Public Ad Library page, no account. Slower (real browser).",
   needsCompany: true,
+  flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { "Meta ads": "no company name resolved" }, signals: [] };

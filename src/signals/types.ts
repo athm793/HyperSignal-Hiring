@@ -66,5 +66,20 @@ export interface SignalProducer {
   // documented "could not determine" case) to decide the work is still owed and keep the item queued.
   // A paced producer that succeeds without a flag would be retried forever.
   paceMs?: number;
+  /**
+   * Does this producer answer a CURRENT-STATE question — one whose answer can flip back to false —
+   * and therefore write a `domain_flags` row you can filter accounts by?
+   *
+   * Declared here because the UI had its own hand-written list of six (`FILTERABLE_SIGNALS` in
+   * web/app.js) and the two drifted, in both directions at once. "Running Meta ads" was offered as a
+   * filter while adActivity returned no flag from any exit, so selecting it matched nothing, ever.
+   * Meanwhile dns, tech stack, subdomains, news, GDELT and Companies House all wrote flags that
+   * nothing in the UI would let you filter on. One list, owned by the producers, cannot drift.
+   *
+   * Product Hunt is the one producer that deliberately opts out: a launch is a one-day event, so a
+   * `hit` could never transition back to false and the row would be permanently stale. It stays a
+   * feed signal only. See the comment at the end of launches.ts.
+   */
+  flagged?: boolean;
   check(domain: string, ctx: ProducerCtx): Promise<ProducerResult>;
 }
