@@ -4,12 +4,28 @@
 // (src/sources/browser.ts) exactly like the hiring.cafe browser lane: real fingerprint, own
 // residential IP, strictly serial, fail-soft — any failure reports "unavailable" and never breaks
 // a run or touches stored state. Diffs → ads-started / ads-stopped.
+//
+// The measurement is PAGE-SCOPED, and that is the whole design. This producer first proves which
+// Meta advertiser page belongs to the domain (see ./metaPage.ts — the brand's own site names its
+// Facebook handle, and Meta's typeahead names each page's handle, so the two can be matched by
+// identity) and only then counts that page's ads. It used to run a keyword search for the company
+// name and report the hit count, which answers "how many ads mention this phrase" — a question with
+// a very different answer. On the live data that read 49% of every watched domain as an active
+// advertiser and pinned 43 of them at the Ad Library's 50,000-result ceiling.
+//
+// When the page cannot be proved, this producer says so and returns no flag. It never falls back to
+// the keyword count. A quiet "we don't know" is worth more than a confident wrong number.
 import { runPage } from "../sources/browser.ts";
 import { dbGetDomainState, dbReplaceDomainState, dbGetSettings } from "../db.ts";
+import { resolveAdvertiserPage, type SiteHandles } from "./metaPage.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const TTL_HOURS = 12;        // a browser session per domain is heavy — don't re-check within the window
 const PAGE_TIMEOUT = 30000;
+// How the stored reading was taken. Part of the comparison basis alongside the region: a keyword
+// count and a page-scoped count are not the same measurement, so a row written by the old method is
+// re-baselined rather than diffed against. Bump this whenever the measurement itself changes.
+const METHOD = "page";
 // The Ad Library stops counting at 50,000 and renders "~50,000 results" for anything above it. That
 // number is a CEILING, not a measurement, and it means the keyword search matched so much of the
 // library that nothing about this company can be read from it. Measured on the live data: 43 domains
@@ -58,9 +74,18 @@ const adScope = (override?: string): string =>
   normalizeAdRegion(override) ?? (dbGetSettings().adCountry || "ALL").toUpperCase();
 const scopeLabel = (cc: string) => (cc === "ALL" ? "worldwide" : cc);
 
-/** Public Ad Library search URL for a company — also emitted as each signal's source link. */
-const adLibraryUrl = (company: string, cc = adScope()) =>
-  `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${encodeURIComponent(cc)}&q=${encodeURIComponent(`"${company}"`)}&search_type=keyword_unordered&media_type=all`;
+/**
+ * The Ad Library URL for ONE advertiser's own ads — also emitted as each signal's source link, so
+ * the link a user clicks shows exactly what was counted.
+ *
+ * search_type=page + view_all_page_id is the whole fix. The old URL was a keyword search
+ * (q="<company>", search_type=keyword_unordered), which returns every advertiser whose ad copy
+ * contains the phrase. That is a different question from "is this company advertising", and the
+ * stored answers showed it: 43 domains at the 50,000-result ceiling and 49% of everything watched
+ * flagged as an active advertiser.
+ */
+export const adLibraryPageUrl = (pageId: string, cc = "ALL") =>
+  `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${encodeURIComponent(cc)}&view_all_page_id=${encodeURIComponent(pageId)}&search_type=page&media_type=all`;
 
 export const CEILING_NOTE = `too many matches to count — the search hit the Ad Library's ${RESULT_CAP.toLocaleString("en-US")}-result ceiling, so this name is too common a phrase to measure this way`;
 
@@ -92,9 +117,9 @@ export function parseAdReading(text: string): { count: number | null; note: stri
   return { count: null, note: "unrecognized page" };
 }
 
-/** Load the public search page for the company and read the active-ad picture from the rendered DOM. */
-async function adLibraryCount(company: string, cc: string): Promise<{ count: number | null; note: string }> {
-  const url = adLibraryUrl(company, cc);
+/** Load ONE advertiser's Ad Library page and read the active-ad picture from the rendered DOM. */
+async function adLibraryCount(pageId: string, cc: string): Promise<{ count: number | null; note: string }> {
+  const url = adLibraryPageUrl(pageId, cc);
   return runPage({ site: "metaads", timeoutMs: PAGE_TIMEOUT }, async (page) => {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: PAGE_TIMEOUT });
     await page.waitForTimeout(4500); // results hydrate client-side
@@ -118,7 +143,12 @@ export const adActivityProducer: SignalProducer = {
     // (default flipped US → worldwide, or the user picked a country), the stored history describes a
     // different question, so we re-baseline: measure, store, emit nothing this round.
     const priorScope = prior.get("scope") ?? "US"; // rows written before this setting existed were US
-    const sameScope = priorScope === cc;
+    // The METHOD is part of the basis too, exactly like the region. Everything stored before this
+    // producer resolved an advertiser page came from a keyword search — "ads whose copy mentions
+    // this name", not "ads by this company" — so it is not comparable to a page-scoped reading and
+    // must not be diffed against one. Treating it as comparable would fire an ads-stopped for every
+    // company whose old keyword count was inflated, which on this data was most of them.
+    const sameScope = priorScope === cc && prior.get("method") === METHOD;
     const checkedAt = prior.get("_checked");
     const cachedActive = Number(prior.get("active") ?? 0);
     // The cap guard has to hold on the CACHED path too, not only on a fresh reading. Rows written
@@ -131,8 +161,38 @@ export const adActivityProducer: SignalProducer = {
         flag: { hit: n > 0, summary: n > 0 ? `${n} active Meta ads` : "no active Meta ads" } };
     }
 
+    // ---- Which advertiser are we measuring? ----
+    // A cached page id is reused; the resolution costs a site fetch plus a typeahead call and a
+    // company's Facebook page does not move. Nothing else is cached, so a wrong id is bounded by
+    // the same identity check that produced it.
+    let pageId = prior.get("pageId") ?? "";
+    let pageName = prior.get("pageName") ?? "";
+    let via = prior.get("pageVia") ?? "";
+    let handles: SiteHandles | null = null;
+    if (!pageId) {
+      let r;
+      try { r = await serial(() => resolveAdvertiserPage(domain, company, cc === "ALL" ? "US" : cc)); }
+      catch (e) {
+        // A MetaSignatureError means Meta renamed the typeahead query and NOTHING can be matched
+        // until that is updated. It must read as broken, not as "this company has no page".
+        return { facts: { "Meta ads": `advertiser matching unavailable — ${(e as Error).message.slice(0, 120)}` }, signals: [] };
+      }
+      handles = r.handles;
+      if (!r.page) {
+        // No provable page. This is the branch that replaces the old keyword count, and it returns
+        // NO FLAG on purpose: "we could not identify their advertiser page" is not "they run no
+        // ads". Roughly half of small B2B companies link no social profile at all, and guessing
+        // from the name is precisely what produced 43 domains at the result ceiling.
+        const why = !handles.fetched ? "their website could not be read"
+          : (!handles.facebook && !handles.instagram) ? "their website links no Facebook or Instagram profile"
+          : "no Ad Library advertiser page matches the profile their website links to";
+        return { facts: { "Meta ads": `no advertiser page identified — ${why}` }, signals: [] };
+      }
+      pageId = r.page.pageId; pageName = r.page.name; via = r.via;
+    }
+
     let result: { count: number | null; note: string };
-    try { result = await serial(() => adLibraryCount(company, cc)); }
+    try { result = await serial(() => adLibraryCount(pageId, cc)); }
     catch (e) { return { facts: { "Meta ads": `unavailable (${(e as Error).message.split("\n")[0]!.slice(0, 40)})` }, signals: [] }; }
     if (result.count == null) {
       // Page shape changed / wall — report honestly, leave state untouched (no fake stop signals).
@@ -149,6 +209,9 @@ export const adActivityProducer: SignalProducer = {
     // The current active-ad count is a real measurement — that's the reliable value, shown as a fact.
     const facts: Record<string, string> = {
       "Meta ads": result.count > 0 ? `${result.count} active (${scopeLabel(cc)})` : "none active (worldwide)",
+      // Name the advertiser that was actually counted. The count is only as good as the page it
+      // came from, so the page is shown beside it rather than left implicit.
+      "Meta advertiser": `${pageName || pageId}${via ? ` (matched by their ${via === "fb" ? "Facebook" : "Instagram"} handle)` : ""}`,
     };
 
     // Transition signals only fire on a CONFIRMED change of on/off state — never on a single reading.
@@ -164,8 +227,11 @@ export const adActivityProducer: SignalProducer = {
     const confirm = curStatus === priorStatus ? priorConfirm + 1 : 1;
     const established = confirm >= 2 ? curStatus : (priorEstablished ?? "");
     const state: Record<string, string> = {
-      _checked: new Date().toISOString(), active: String(result.count), scope: cc,
+      _checked: new Date().toISOString(), active: String(result.count), scope: cc, method: METHOD,
       status: curStatus, confirm: String(confirm), established,
+      pageId, pageName, pageVia: via,
+      ...(handles?.facebook ? { fb: handles.facebook } : {}),
+      ...(handles?.instagram ? { ig: handles.instagram } : {}),
     };
     const signals: SignalDraft[] = [];
     if (priorEstablished && established && established !== priorEstablished) {
@@ -174,13 +240,13 @@ export const adActivityProducer: SignalProducer = {
         signals.push({
           dedupKey: `ads-started:${domain}:${month}`, type: "ads-started",
           title: `Now running Meta ads (${result.count} active) — none at the previous checks`, company,
-          url: adLibraryUrl(company, cc), detail: { active: result.count },
+          url: adLibraryPageUrl(pageId, cc), detail: { active: result.count, advertiser: pageName, pageId },
         });
       } else {
         signals.push({
           dedupKey: `ads-stopped:${domain}:${month}`, type: "ads-stopped",
           title: `No active Meta ads — was running some at the previous checks`, company,
-          url: adLibraryUrl(company, cc), detail: { active: 0 },
+          url: adLibraryPageUrl(pageId, cc), detail: { active: 0, advertiser: pageName, pageId },
         });
       }
     }

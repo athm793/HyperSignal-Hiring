@@ -28,6 +28,7 @@ import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, isAnyFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
 import { stopSchedules } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
+import { closeTypeahead } from "./signals/metaPage.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
@@ -87,6 +88,10 @@ export async function gracefulShutdown(reason: string): Promise<void> {
     for (let i = 0; i < 100 && slowWorkInFlight(); i++) await new Promise((r) => setTimeout(r, 100));
   } catch { /* best-effort */ }
   try { _srv?.close(); } catch { /* best-effort */ }                                                // stop accepting new connections
+  // The ad-activity producer keeps ONE Ad Library page warm to replay Meta's advertiser typeahead
+  // (see signals/metaPage.ts). It is idle-closed after 3 minutes, but a shutdown inside that window
+  // would leave a context open, so release it before closing the browsers that own it.
+  try { closeTypeahead(); } catch { /* best-effort */ }
   try { await closeBrowsers(); } catch (e) { console.error("[shutdown] browsers:", (e as Error).message); } // close Playwright (the one that leaks processes)
   try { dbCheckpoint(); } catch { /* best-effort */ }                                               // fold the WAL back into the main DB file
   console.log("[shutdown] state saved, background processes closed. Bye.");
