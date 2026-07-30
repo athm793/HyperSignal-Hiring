@@ -126,3 +126,108 @@ test("orphan purge drops matches for clients that no longer exist, and spares re
   db.prepare("DELETE FROM clients WHERE name = 'ret-real'").run();
   reset();
 });
+
+// ── account_cache eviction ────────────────────────────────────────────────────────────────────
+//
+// dbGetAccountCache filters on `fetched_at >= datetime('now', -ttl hours)`, so a row past the TTL can
+// never be returned again. Nothing deleted one. The table holds a row per company checked, each
+// carrying that company's whole job list as JSON, and it only ever grew.
+//
+// Measured on production before the eviction existed: 5,282 rows, 103.7 MB, and the count still
+// readable was ZERO — every row was already unreachable. That is ~10% of the 1,089 MB database file.
+//
+// The eviction runs on exactly the read clock. Shorter would throw away rows still in use; longer
+// leaves rows nothing can ever read. Both directions are asserted below.
+import { dbPurgeAccountCache, dbGetAccountCache, dbSetAccountCache } from "./db.ts";
+
+const cacheReset = () => db.prepare("DELETE FROM account_cache WHERE company_key LIKE 'ac-cache-%'").run();
+const ageCache = (key: string, hours: number) =>
+  db.prepare("UPDATE account_cache SET fetched_at = datetime('now', ?) WHERE company_key = ?").run(`-${hours} hours`, key);
+
+test("eviction removes what the reader can no longer see, and keeps what it can", () => {
+  cacheReset();
+  dbSetAccountCache("ac-cache-fresh", [{ id: 1 }]);
+  dbSetAccountCache("ac-cache-stale", [{ id: 2 }]);
+  ageCache("ac-cache-stale", 48);
+
+  // The fixture must actually be in the state the test claims, or the assertions below prove nothing.
+  const before = dbGetAccountCache(["ac-cache-fresh", "ac-cache-stale"], 12);
+  assert.equal(before.has("ac-cache-fresh"), true, "fixture: the fresh row must be readable");
+  assert.equal(before.has("ac-cache-stale"), false, "fixture: the stale row must already be unreadable");
+
+  assert.equal(dbPurgeAccountCache(12), 1, "exactly the unreadable row");
+  assert.equal(n("SELECT COUNT(*) c FROM account_cache WHERE company_key = 'ac-cache-stale'"), 0);
+  assert.equal(n("SELECT COUNT(*) c FROM account_cache WHERE company_key = 'ac-cache-fresh'"), 1,
+    "evicting a row the reader would still have used loses a real cache hit");
+  cacheReset();
+});
+
+test("nothing past the TTL survives an eviction", () => {
+  // The invariant, rather than a count: after evicting on the read clock, no row may remain that the
+  // reader could not return. This is what was false on production for every row in the table.
+  cacheReset();
+  for (const [k, h] of [["ac-cache-a", 13], ["ac-cache-b", 100], ["ac-cache-c", 1]] as const) {
+    dbSetAccountCache(k, []); ageCache(k, h);
+  }
+  dbPurgeAccountCache(12);
+  assert.equal(n("SELECT COUNT(*) c FROM account_cache WHERE fetched_at < datetime('now','-12 hours')"), 0);
+  assert.equal(n("SELECT COUNT(*) c FROM account_cache WHERE company_key LIKE 'ac-cache-%'"), 1, "the 1-hour-old row stays");
+  cacheReset();
+});
+
+test("an empty cached result is still a real cache entry and is evicted like any other", () => {
+  // "[]" means "checked, not hiring" — the whole point is to avoid re-querying. It is cheap to store
+  // but it is not free, and 4,399 of production's 5,282 rows were exactly this.
+  cacheReset();
+  dbSetAccountCache("ac-cache-empty", []);
+  ageCache("ac-cache-empty", 48);
+  assert.equal(dbPurgeAccountCache(12), 1);
+  cacheReset();
+});
+
+// ── the daily job actually runs the cleanup ───────────────────────────────────────────────────
+//
+// Every fix above is inert unless the 3am pass invokes it, and that pass logs to a console nobody
+// watches. An item quietly dropped from it has NO symptom — the table just keeps growing. A mutation
+// that stopped the maintenance calling dbPurgeAccountCache passed every other test in this file.
+import { runDailyMaintenance } from "./scheduler.ts";
+
+test("the daily maintenance pass evicts the account cache", () => {
+  cacheReset();
+  dbSetAccountCache("ac-cache-daily", [{ id: 1 }]);
+  ageCache("ac-cache-daily", 500);
+  assert.equal(n("SELECT COUNT(*) c FROM account_cache WHERE company_key = 'ac-cache-daily'"), 1, "fixture guard");
+
+  const did = runDailyMaintenance();
+
+  assert.ok(did.cache >= 1, "the daily pass must evict, not merely be capable of evicting");
+  assert.equal(n("SELECT COUNT(*) c FROM account_cache WHERE company_key = 'ac-cache-daily'"), 0);
+  cacheReset();
+});
+
+test("the daily maintenance pass closes stale jobs and prunes old run history", () => {
+  // The other two unattended items, asserted for the same reason.
+  reset();
+  seedAged("ret-daily-stale", 60);
+  db.prepare(`INSERT INTO fetch_runs (fetch_key, client, kind, started_at, finished_at)
+              VALUES ('ret-daily', 'ret-daily', 'search', datetime('now','-90 days'), datetime('now','-90 days'))`).run();
+
+  const did = runDailyMaintenance();
+
+  assert.ok(did.stale >= 1, "a job unseen for 60 days must be closed");
+  assert.ok(did.runs >= 1, "a 90-day-old run record must be pruned");
+  assert.equal(n("SELECT COUNT(*) c FROM fetch_runs WHERE client = 'ret-daily'"), 0);
+  reset();
+});
+
+test("the daily pass does NOT hard-delete jobs unless retention is set to delete", () => {
+  // The one destructive item is opt-in. Running it under the default setting would delete a user's
+  // data because a housekeeping job was reorganised.
+  reset();
+  seedAged("ret-daily-old", 400);
+  db.prepare("INSERT INTO settings (key, value) VALUES ('retentionMode','off') ON CONFLICT(key) DO UPDATE SET value='off'").run();
+  const did = runDailyMaintenance();
+  assert.equal(did.jobs, 0, "retentionMode is off — nothing may be hard-deleted");
+  assert.equal(n("SELECT COUNT(*) c FROM raw_jobs WHERE id = 'ret-daily-old'"), 1);
+  reset();
+});

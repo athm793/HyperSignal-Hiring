@@ -871,6 +871,24 @@ const upsertAccountCache = db.prepare(
 export function dbSetAccountCache(key: string, jobs: unknown[]): void {
   upsertAccountCache.run(key, JSON.stringify(jobs ?? []));
 }
+/**
+ * Evict cache rows past the read TTL. Returns how many went.
+ *
+ * dbGetAccountCache filters on `fetched_at >= datetime('now', -ttl hours)`, so a row older than that
+ * can never be returned again — but nothing ever deleted one. The table only grows, one row per
+ * company checked, each holding that company's full job list as JSON.
+ *
+ * Measured on production before this existed: 5,282 rows, 103.7 MB, every single one already past the
+ * 12-hour TTL and therefore unreachable. That is ~10% of the 1,089 MB database file held in rows no
+ * code path can read, and it grows with every account check.
+ *
+ * Evicting on exactly the read clock is the point: a shorter window would throw away rows still in
+ * use, a longer one leaves rows nothing can ever read.
+ */
+export function dbPurgeAccountCache(ttlHours: number): number {
+  return Number(db.prepare("DELETE FROM account_cache WHERE fetched_at < datetime('now', ?)")
+    .run(`-${Math.max(1, ttlHours)} hours`).changes);
+}
 
 // ---- Saved account-check searches (named, searchable, stoppable, exportable) ----
 export interface AccountSearchSummary {

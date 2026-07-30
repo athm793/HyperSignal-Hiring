@@ -3,7 +3,8 @@ import { runClientSources } from "./ingest.ts";
 import { deliver, deliverSignals, isRealtime } from "./delivery.ts";
 import { runClientSignals } from "./signals/index.ts";
 import { autoResolveAfterFetch } from "./domainResolver.ts";
-import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns } from "./db.ts";
+import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns, dbPurgeAccountCache } from "./db.ts";
+import { CACHE_TTL_HOURS } from "./accountCheck.ts";
 import type { ClientConfig } from "./types.ts";
 
 /** Anything the scheduler holds that can be torn down on reload (cron task, interval, or timeout).
@@ -144,18 +145,39 @@ export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stop
   return out;
 }
 
-/** Daily 3am maintenance: close expired/disappeared jobs, then (if enabled) hard-purge old ones. */
+/**
+ * The whole daily housekeeping pass, in one exported function so what it does can be asserted.
+ *
+ * Everything here runs unattended at 3am and nothing surfaces in the UI, so an item silently dropped
+ * from this list has no symptom at all — the growth or the staleness is just never cleaned. That is
+ * how account_cache reached 103.7 MB of rows no reader could return. A test that only proved
+ * dbPurgeAccountCache works would not have noticed if it were never called from here.
+ *
+ * Returns what it did rather than only logging it, so a caller — and the test — can see the counts.
+ */
+export function runDailyMaintenance(): { expired: number; stale: number; runs: number; cache: number; jobs: number } {
+  const swept = dbSweepClosed();
+  if (swept.expired || swept.stale) console.log(`[retention] closed ${swept.expired} expired + ${swept.stale} stale job(s)`);
+  const runs = dbPurgeRuns(30); // fetch-run history: keep 30 days
+  if (runs) console.log(`[retention] pruned ${runs} old fetch-run record(s)`);
+  // account_cache is READ with a TTL but was never evicted, so it only grew — one row per company
+  // checked, each holding that company's whole job list as JSON. On production all 5,282 rows
+  // (103.7 MB, ~10% of the database file) were already past the TTL and unreadable by any code path.
+  const cache = dbPurgeAccountCache(CACHE_TTL_HOURS);
+  if (cache) console.log(`[retention] evicted ${cache} stale account-cache row(s)`);
+  const s = dbGetSettings();
+  let jobs = 0;
+  if (s.retentionMode === "delete") {
+    jobs = dbPurgeOldJobs(s.retentionDays);
+    if (jobs) console.log(`[retention] purged ${jobs} job(s) older than ${s.retentionDays} days`);
+  }
+  return { expired: swept.expired, stale: swept.stale, runs, cache, jobs };
+}
+
+/** Daily 3am maintenance: close expired/disappeared jobs, evict stale caches, then (if enabled)
+ *  hard-purge old ones. */
 function startMaintenance(): void {
-  tasks.push(cron.schedule("0 3 * * *", () => {
-    const swept = dbSweepClosed();
-    if (swept.expired || swept.stale) console.log(`[retention] closed ${swept.expired} expired + ${swept.stale} stale job(s)`);
-    const prunedRuns = dbPurgeRuns(30); // fetch-run history: keep 30 days
-    if (prunedRuns) console.log(`[retention] pruned ${prunedRuns} old fetch-run record(s)`);
-    const s = dbGetSettings();
-    if (s.retentionMode !== "delete") return;
-    const removed = dbPurgeOldJobs(s.retentionDays);
-    if (removed) console.log(`[retention] purged ${removed} job(s) older than ${s.retentionDays} days`);
-  }));
+  tasks.push(cron.schedule("0 3 * * *", () => { runDailyMaintenance(); }));
 }
 
 /**

@@ -24,7 +24,10 @@ const DESC_MAX = (_adm == null || _adm === "") ? Infinity : Math.max(0, Number(_
 // Parallel description fetches: env override, else the speed-dial profile (gentle 4 / normal 8 / aggressive 12).
 const descConcurrency = () => process.env.ACCOUNT_DESC_CONCURRENCY
   ? Math.max(1, Number(process.env.ACCOUNT_DESC_CONCURRENCY)) : gateDescConcurrency();
-const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
+/** Read-side freshness for account_cache. Exported so the daily maintenance evicts on exactly
+ *  the same clock it reads on — an eviction window shorter than this would throw away rows still in
+ *  use, and one longer leaves rows nothing can ever read. */
+export const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
 
 /** Fetch ALL of one company's jobs: hiring.cafe /org/<domain> PLUS any direct ATS boards
  *  (Greenhouse/Lever/Ashby) the domain publishes (full descriptions, free). Deterministic — no name
