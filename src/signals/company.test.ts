@@ -252,3 +252,80 @@ test("a real title still survives the stoplists", () => {
   assert.equal(cleanTitle("Expeditors International", "expeditors.com"), "Expeditors International");
   assert.equal(cleanTitle("Cloud Monitoring as a Service | Datadog", "datadoghq.com"), "Datadog");
 });
+
+// ── the stoplist must survive PUNCTUATION, not just wording ──────────────────────────────────────
+//
+// GENERIC_TITLE already contained "403 forbidden". The lookup could not reach it: only surrounding
+// punctuation was stripped, so "403 - Forbidden" stayed a different string and Set.has is exact.
+//
+// Measured live across a 120-domain sample of the real watchlist, EIGHT domains resolved to
+// "403 - Forbidden" — ~85 across the full 1,280 — and every name-keyed producer was handed that as
+// the company's identity: EDGAR searched the SEC for it, WARN matched layoff notices against it, the
+// news producer queried it. All 85 also share ONE name, so anything that groups by name treats them
+// as a single entity. And the fallback that would have worked — the domain stem, "Ags", "Triumph" —
+// never ran, because the bad title had already been accepted.
+//
+// This is the same failure the list was written for (eleven companies resolving to "Home", 25 false
+// layoff signals per notice), arriving through a hyphen.
+
+test("a status page is refused however its punctuation is rendered", () => {
+  // One separator per case, because each was a fresh miss against a list that plainly meant to
+  // catch it — extending the list one variant at a time could never have won.
+  for (const s of ["403 - Forbidden", "403 – Forbidden", "403: Forbidden", "403 | Forbidden",
+                   "403  Forbidden", "Access | Denied", "Error: Not Found", "Page - Not Found"]) {
+    assert.equal(isUsableCompanyName(s), false, `should be refused: ${JSON.stringify(s)}`);
+  }
+});
+
+test("a status line is refused by COMPOSITION, not by enumeration", () => {
+  // Servers word these differently and no phrase list keeps up: two rounds of adding phrases still
+  // missed "Error: Not Found" (no status code) and "500 Internal Server Error" (status word fourth).
+  // The rule is now "every word here is furniture", which needs nothing added when nginx rewords.
+  for (const s of ["404 Not Found", "500 Internal Server Error", "502 Bad Gateway",
+                   "429 Too Many Requests", "503 Service Unavailable", "401 Unauthorized"]) {
+    assert.equal(isUsableCompanyName(s), false, `should be refused: ${JSON.stringify(s)}`);
+  }
+});
+
+test("one ordinary word saves a real company, which is the whole safety of the rule", () => {
+  // The over-reach risk is real and named in the CDN-vendor comment: a guard against wrong names
+  // that starts producing them is worse than no guard. Every one of these shares a word with a
+  // status page and is a real company.
+  for (const s of ["500 Startups", "500 Global", "404 Media", "Bad Robot", "Home Depot",
+                   "Under Armour", "Check Point Software", "Welcome Break", "Access Group",
+                   "Server Central", "Main Street Capital", "New Relic"]) {
+    assert.equal(isUsableCompanyName(s), true, `real company, must survive: ${JSON.stringify(s)}`);
+  }
+});
+
+test("collapsing punctuation does not reject punctuated real names", () => {
+  // The change only affects SET MEMBERSHIP — the function returns a boolean and never rewrites a
+  // name — so a company keeps its exact spelling either way.
+  for (const s of ["AT&T", "E-Corp", "Yahoo!", "Booking.com", "H-E-B", "Ben & Jerry's", "Rolls-Royce"]) {
+    assert.equal(isUsableCompanyName(s), true, `should be kept: ${JSON.stringify(s)}`);
+  }
+});
+
+test("cleanTitle drops a status page all the way to nothing, so the stem wins", () => {
+  // The end-to-end consequence: returning "" is what makes resolveCompanyName fall through to the
+  // domain stem, which is a usable name for the RIGHT company.
+  assert.equal(cleanTitle("403 - Forbidden", "isgtransport.com"), "");
+  assert.equal(cleanTitle("404 Not Found", "triumph.ca"), "");
+  // ...while a genuine title on the same path is untouched.
+  assert.equal(cleanTitle("ISG Transport", "isgtransport.com"), "ISG Transport");
+});
+
+test("a ONE-WORD company is left to the phrase list, not the word rule", () => {
+  // Why isAllFurniture bails on a single token. "Challenge", "Missing", "Gateway" and "Sentinel" are
+  // all furniture words in a status line and all plausible company names on their own. The exact
+  // one-word cases that really are furniture ("Home", "Welcome", "Untitled") are in GENERIC_TITLE,
+  // where each is a deliberate entry someone chose — that judgement belongs to the phrase list, not
+  // to a rule that infers it from a vocabulary assembled for multi-word status lines.
+  for (const s of ["Challenge", "Gateway", "Sentinel", "Access", "Server"]) {
+    assert.equal(isUsableCompanyName(s), true, `one word, plausible company: ${JSON.stringify(s)}`);
+  }
+  // ...and the one-word furniture the phrase list DOES name is still refused.
+  for (const s of ["Home", "Welcome", "Untitled", "Forbidden"]) {
+    assert.equal(isUsableCompanyName(s), false, `listed furniture: ${JSON.stringify(s)}`);
+  }
+});

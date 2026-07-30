@@ -59,13 +59,67 @@ const BUILDER_VENDOR = new Set([
 
 /** Is this string usable as a company's identity for name-keyed matching? */
 export function isUsableCompanyName(name: string | null | undefined): boolean {
-  // Strip surrounding punctuation before the lookup, or a dangling separator defeats the whole list:
-  // "Home |" is exactly what a half-cleaned title looks like, and it was in the real data.
-  const s = (name ?? "").toLowerCase()
-    .replace(/^[^\p{L}\p{N}]+/u, "").replace(/[^\p{L}\p{N}]+$/u, "")
-    .replace(/\s+/g, " ").trim();
+  // Punctuation is collapsed EVERYWHERE, not just at the ends, and that is the whole point.
+  //
+  // The list already contained "403 forbidden". The lookup did not reach it, because stripping only
+  // the surrounding punctuation left "403 - forbidden" — a different string — and Set.has is exact.
+  // Measured live across a 120-domain sample of the watchlist: EIGHT domains resolved to
+  // "403 - Forbidden" and handed that to every name-keyed producer as the company's identity, which
+  // is ~85 across the full 1,280. Every rendering of the same status page ("403 – Forbidden",
+  // "Error: Not Found", "Access | Denied") was a fresh miss against a list that plainly intended to
+  // catch it, so the list was being extended one punctuation variant at a time and could never win.
+  //
+  // Collapsing internal punctuation only affects SET MEMBERSHIP — this function returns a boolean and
+  // never rewrites the name — so a real company keeps its exact spelling. "AT&T" folds to "at t" and
+  // "E-Corp" to "e corp"; neither is in the list, so neither is affected.
+  const s = (name ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   if (s.length < 2) return false;
-  return !GENERIC_TITLE.has(s);
+  if (GENERIC_TITLE.has(s)) return false;
+  return !isAllFurniture(s);
+}
+
+/**
+ * Words that only ever appear in page furniture and status lines. A title made ENTIRELY of these is
+ * a server talking, not a company.
+ *
+ * A phrase list cannot win here and two rounds of trying proved it. "403 Forbidden" was already
+ * listed, and the live data still produced "403 - Forbidden"; adding separators then still missed
+ * "Error: Not Found" (no status code at all) and "500 Internal Server Error" (the status word is
+ * fourth, not first). Every server words these differently and every CDN re-words them again.
+ *
+ * Composition is the stable test: not "is this one of the phrases I thought of", but "is there a
+ * single word here that belongs to a company". Nothing needs to be added when nginx invents a new
+ * phrasing out of the same vocabulary.
+ *
+ * THE WHOLE STRING must be furniture, which is what keeps this from eating real names. One ordinary
+ * word saves it, and real companies always have one: "500 Startups" (startups), "404 Media" (media),
+ * "Bad Robot" (robot), "Home Depot" (depot), "Under Armour" (armour), "Check Point" (point),
+ * "Welcome Break" (break). All of those survive; "Access Denied", "Error Not Found" and "Site
+ * Maintenance" do not. The over-reach risk is real and named in the CDN-vendor comment below — a
+ * guard against wrong names that starts producing them is worse than no guard.
+ */
+const FURNITURE_WORDS = new Set([
+  // status lines
+  "forbidden", "unauthorized", "unauthorised", "denied", "access", "unavailable", "temporarily",
+  "timeout", "timed", "out", "gateway", "internal", "server", "error", "errors", "bad", "request",
+  "requests", "too", "many", "service", "not", "found", "page", "missing", "blocked",
+  // bot walls and interstitials
+  "just", "moment", "attention", "required", "please", "wait", "redirecting", "checking", "your",
+  "browser", "captcha", "verification", "security", "check", "challenge",
+  // placeholder and furniture pages
+  "home", "homepage", "welcome", "index", "main", "start", "untitled", "document", "default",
+  "official", "site", "website", "new", "landing", "coming", "soon", "under", "construction",
+  "maintenance", "test",
+]);
+
+/** True when every token is furniture (a 4xx/5xx status code counts as one). */
+function isAllFurniture(collapsed: string): boolean {
+  const tokens = collapsed.split(" ").filter(Boolean);
+  // A single token is GENERIC_TITLE's job — it holds the exact one-word cases and its list is
+  // deliberate. Applying the word rule to one token would reject a company called "Main" or "Start",
+  // which is a judgement the phrase list should own rather than this one.
+  if (tokens.length < 2) return false;
+  return tokens.every((t) => FURNITURE_WORDS.has(t) || /^[45]\d\d$/.test(t));
 }
 
 /** Exported for tests: this is where the title-path stoplists are enforced, and a guard whose only
