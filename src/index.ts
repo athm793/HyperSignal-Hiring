@@ -56,7 +56,8 @@ setTimeout(async () => {
     // Re-detect when there are no tags OR when the matching rules changed since they were written —
     // stored tags are a cache of those rules, and without the second test a rules fix never reaches
     // the 24k jobs already tagged.
-    if (techReady() && (dbJobTechCount() === 0 || techTagsStale())) backfillTech();
+    // Awaited, but it yields between batches now, so the loading screen keeps painting through it.
+    if (techReady() && (dbJobTechCount() === 0 || techTagsStale())) await backfillTech();
 
     const clients = init(); // seed YAML → DB, load, schedule, backfill
     if (!clients.length) console.error("No client configs found. Add one via the dashboard or in clients/*.yaml.");

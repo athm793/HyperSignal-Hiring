@@ -399,7 +399,10 @@ export function startServer(port: number): import("node:http").Server {
     const scope = req.query.client ? { client: String(req.query.client) } : { clients: namesOfKind(req.query.kind) };
     res.json({ items: dbTechLeaderboard(scope, 25) });
   });
-  app.post("/api/technologies/import", (req, res) => {
+  // async because backfillTech now yields between batches instead of holding the event loop for the
+  // whole re-detect. The request still waits for the real retagged count, but the rest of the app
+  // (and this dashboard) keeps responding while it runs.
+  app.post("/api/technologies/import", async (req, res) => {
     const text = typeof req.body?.text === "string" ? req.body.text : "";
     const mode = req.body?.mode === "replace" ? "replace" : "merge";
     if (!text.trim()) return res.status(400).json({ error: "no list content" });
@@ -407,7 +410,7 @@ export function startServer(port: number): import("node:http").Server {
       const rows = parseImport(text);
       if (!rows.length) return res.status(400).json({ error: "no technologies parsed from the input" });
       const n = importTechnologies(rows, mode);
-      const tagged = backfillTech(); // re-detect over existing jobs with the new dictionary
+      const tagged = await backfillTech(); // re-detect over existing jobs with the new dictionary
       res.json({ ok: true, imported: n, total: dbTechCount(), retagged: tagged });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });

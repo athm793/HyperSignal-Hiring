@@ -221,23 +221,60 @@ export function techTagsStale(): boolean {
   return ((metaGet.get("tech:rules") as { v: string } | undefined)?.v ?? null) !== TECH_RULES_VERSION;
 }
 
-export function backfillTech(): number {
+// Where an interrupted backfill got to, so the next boot resumes instead of starting over. Stored as
+// "<rules version>:<rowid>" — a cursor written by an older rule set is worthless and is ignored.
+const CURSOR_KEY = "tech:backfill:cursor";
+const readCursor = (): number => {
+  const v = (metaGet.get(CURSOR_KEY) as { v: string } | undefined)?.v ?? "";
+  const i = v.lastIndexOf(":");
+  if (i < 0 || v.slice(0, i) !== TECH_RULES_VERSION) return 0;
+  return Number(v.slice(i + 1)) || 0;
+};
+
+/** One-time (or post-import) backfill: detect technologies for every stored job.
+ *
+ *  ASYNC AND CHUNKED ON PURPOSE. node:sqlite is synchronous, so this loop runs on the one thread that
+ *  also serves the dashboard — while it holds the loop, the app is not slow, it is frozen. Measured on
+ *  the real database it took 35,251ms over 26,356 jobs, and run.log shows it firing between
+ *  "[tech] index built" and "[boot] ready": that 35-second gap IS the "why does it take so long to
+ *  load" complaint. Each batch now commits and then yields, so the loading screen keeps painting and
+ *  /api/ready keeps answering throughout.
+ *
+ *  Three things follow from chunking, and all three are deliberate:
+ *   • The marker is written AFTER the last batch, not inside one giant transaction. Previously a
+ *     process death during those 35 seconds rolled the whole thing back, so the next boot paid the
+ *     full cost again — the intermittency behind "sometimes it's slow, sometimes it isn't".
+ *   • A cursor is persisted per batch, so an interrupted run resumes near where it stopped instead of
+ *     re-scanning from row 0.
+ *   • There is no longer a mass "DELETE FROM job_technologies" up front. tagJobTech already replaces a
+ *     job's own tags, so deleting everything first would only mean the UI showed a half-empty
+ *     dictionary for the duration. Tags belonging to jobs that no longer exist are swept at the end. */
+export async function backfillTech(): Promise<number> {
   if (!ready) return 0;
   const total = (db.prepare("SELECT COUNT(*) c FROM raw_jobs").get() as { c: number }).c;
   const page = db.prepare("SELECT rowid AS rid, id, title, description FROM raw_jobs WHERE rowid > ? ORDER BY rowid LIMIT ?");
-  const BATCH = 5000;
-  let tagged = 0, seen = 0, cursor = 0;
+  const BATCH = 500;
+  let tagged = 0, seen = 0;
+  let cursor = readCursor();
+  const resumed = cursor > 0;
+  for (;;) {
+    const rows = page.all(cursor, BATCH) as Array<{ rid: number; id: string; title: string; description: string | null }>;
+    if (!rows.length) break;
+    db.exec("BEGIN");
+    try {
+      for (const r of rows) { const n = tagJobTech(r.id, `${r.title} ${r.description ?? ""}`); if (n) tagged++; cursor = r.rid; seen++; }
+      metaSet.run(CURSOR_KEY, `${TECH_RULES_VERSION}:${cursor}`);
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+    await new Promise((r) => setImmediate(r));
+  }
   db.exec("BEGIN");
   try {
-    db.exec("DELETE FROM job_technologies");
-    for (;;) {
-      const rows = page.all(cursor, BATCH) as Array<{ rid: number; id: string; title: string; description: string | null }>;
-      if (!rows.length) break;
-      for (const r of rows) { const n = tagJobTech(r.id, `${r.title} ${r.description ?? ""}`); if (n) tagged++; cursor = r.rid; seen++; }
-    }
+    db.exec("DELETE FROM job_technologies WHERE job_id NOT IN (SELECT id FROM raw_jobs)");
     metaSet.run("tech:rules", TECH_RULES_VERSION);
+    metaSet.run(CURSOR_KEY, "");
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
-  console.log(`[tech] backfill tagged ${tagged}/${seen} job(s)${seen !== total ? ` (of ${total})` : ""}`);
+  console.log(`[tech] backfill tagged ${tagged}/${seen} job(s)${seen !== total ? ` (of ${total}${resumed ? ", resumed" : ""})` : ""}`);
   return tagged;
 }
