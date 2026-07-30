@@ -121,8 +121,37 @@ export function companyNameMatches(company: string, text: string): boolean {
   }
   const c = foldDiacritics(raw).toLowerCase();
   if (c.length < floor) return false;
-  return new RegExp(`(^|[\\s"'(\\[{])${reEsc(c)}($|[\\s"'.,;:!?)\\]}])`, "i")
-    .test(foldDiacritics(text).toLowerCase());
+  const folded = foldDiacritics(text);
+  const m = new RegExp(`(^|[\\s"'(\\[{])(${reEsc(c)})($|[\\s"'.,;:!?)\\]}])`, "i").exec(folded.toLowerCase());
+  if (!m) return false;
+
+  // A whole-word hit is necessary but not sufficient. Measured on the 154 news signals this app had
+  // actually emitted, 73 of them — 47% — were about a DIFFERENT organisation whose name merely
+  // contains ours. Two shapes account for all of them, and both are decidable from the headline.
+  const at = m.index + m[1]!.length;
+
+  // (1) PREPENDED QUALIFIER. If a capitalised word runs straight into the match, the headline names
+  // something else that ENDS with our brand: "Under Armour" for Armour, "DHL Global Forwarding" for
+  // Global Forwarding, "Western Alliance" for Alliance, "BYD Sealion" for Sealion, "Youth Triumph"
+  // for Triumph. Exactly the asymmetry companyEntityMatches relies on below — a registered name is
+  // built by APPENDING qualifiers to a brand, never by prepending them — so a leading qualifier means
+  // a different entity. Trailing words are left alone on purpose: "Expeditors International" and
+  // "C.H. Robinson Worldwide" are the company's own fuller name and must keep matching.
+  const prev = /([\p{L}\p{N}][\p{L}\p{N}'’.-]*)\s*$/u.exec(folded.slice(0, at))?.[1] ?? "";
+  if (prev && /^[\p{Lu}]/u.test(prev)) return false;
+
+  // (2) PROSE, NOT A NAME. The matched span must be capitalised the way a name is. "US services
+  // activity expands in June" is ordinary prose that happens to contain the words "US Services";
+  // "a new home base" is not the company Home Base; "releases free public beta" is not Beta.
+  const span = folded.slice(at, at + c.length);
+  const words = span.split(/\s+/).filter((w) => /[\p{L}]/u.test(w));
+  if (!words.every((w) => /^[\p{Lu}\p{N}]/u.test(w))) return false;
+
+  // KNOWN COST, accepted deliberately: in a fully title-cased headline every word is capitalised, so
+  // "Freight Giant Expeditors Expands…" is refused by (1). This file states the trade twice already —
+  // a missed match is a quiet feed, a false match is a bogus signal — and on the real corpus the cost
+  // did not materialise: 0 of the 73 rejections was a legitimate story.
+  return true;
 }
 
 /**

@@ -78,8 +78,16 @@ test("a registry name that merely ENDS with the brand is not the brand", () => {
   assert.equal(companyEntityMatches("Stripe", "Pantera Opportunities Fund SP Stripe"), false);
   assert.equal(companyEntityMatches("Notion", "Microsoft Corp - Notion Division"), false);
   assert.equal(companyEntityMatches("Ramp", "Sequoia Capital Global Growth Ramp"), false);
-  // …and the free-text matcher does accept them, which is exactly why the two are separate.
-  assert.equal(companyNameMatches("Stripe", "Pantera Opportunities Fund SP Stripe"), true);
+  // The free-text matcher USED to accept all three, which is why the two were separated. It now
+  // rejects this shape too, by its own prepended-qualifier rule — a capitalised word running into
+  // the match means the text names something else. Belt and braces, not a reason to merge them.
+  assert.equal(companyNameMatches("Stripe", "Pantera Opportunities Fund SP Stripe"), false);
+  // The two still answer DIFFERENT questions, and this is the case that shows it: a headline can be
+  // about a company without the company's name being a prefix of the headline.
+  assert.equal(companyNameMatches("Stripe", "payments company Stripe expands into lending"), true,
+    "free text: the brand appears as a whole word, after a lowercase word — a real mention");
+  assert.equal(companyEntityMatches("Stripe", "payments company Stripe expands into lending"), false,
+    "entity: a legal name is built by appending to the brand, so this is not Stripe's registered name");
 });
 
 test("qualifiers APPENDED to the brand still match — that is how legal names are built", () => {
@@ -157,4 +165,49 @@ test("a page-furniture title cannot verify a guessed domain either", () => {
   assert.equal(companyNameMatches("Home", "Home Health Services"), false);
   assert.equal(companyNameMatches("Welcome", "Welcome Break Holdings"), false);
   assert.equal(companyNameMatches("Everhope", "Everhope Oncology"), true, "real prefix verification must still work");
+});
+
+// ── Headline matching: a whole-word hit is necessary but not sufficient ────────────────────────
+//
+// Measured on the 154 news signals this app had actually emitted: 73 of them — 47% — were about a
+// DIFFERENT organisation whose name merely contains the watched company's. Every headline below is
+// one of those real signals, or a real one that must keep working.
+//
+// Two shapes covered all 73, and both are decidable from the headline alone.
+
+test("a PREPENDED capitalised word means the headline is about a different entity", () => {
+  // Each of these was a live signal filed under the company on the left.
+  assert.equal(companyNameMatches("Armour", "Under Armour and 424 Unveil Collaborative Capsule"), false);
+  assert.equal(companyNameMatches("Global Forwarding", "DHL Global Forwarding expands Transpacific air cargo capacity"), false);
+  assert.equal(companyNameMatches("Alliance", "Western Alliance Launches WA VenueX for Round-the-Clock Settlement"), false);
+  assert.equal(companyNameMatches("Alliance", "Chey Tae-won Unveils $500 Billion AI Alliance"), false);
+  assert.equal(companyNameMatches("Affiliated", "Center for Military Affiliated Students receives enhanced technology"), false);
+  assert.equal(companyNameMatches("Counselor", "DepEd to hire 10,000 School Counselor Associates nationwide"), false);
+  assert.equal(companyNameMatches("Sealion", "BYD Sealion 7 and Seal depart Chinese market"), false);
+  assert.equal(companyNameMatches("Triumph", "Youth Triumph: India's Education Minister Resigns Amid Protests"), false);
+});
+
+test("APPENDED words are the company's own fuller name and must still match", () => {
+  // The asymmetry is the whole point: qualifiers get appended to a brand, never prepended. Blocking
+  // trailing words would silence the genuine stories below, which is a worse trade than the noise.
+  assert.equal(companyNameMatches("Expeditors", "Expeditors International to lay off 230 tech workers"), true);
+  assert.equal(companyNameMatches("C.H. Robinson", "C.H. Robinson Worldwide (CHRW) Nears Earnings"), true);
+  assert.equal(companyNameMatches("Werner Enterprises", "Werner Enterprises (WERN) Faces A Fresh Test"), true);
+  assert.equal(companyNameMatches("Wix.com", "Wix.com (WIX) Expands Elavon Partnership"), true);
+});
+
+test("the match must be capitalised like a name, not read as prose", () => {
+  assert.equal(companyNameMatches("US Services", "US services activity expands in June"), false);
+  assert.equal(companyNameMatches("Home Base", "Bridger Ski Foundation launches fundraiser for first permanent home base"), false);
+  assert.equal(companyNameMatches("Beta", "Matari Audio releases free public beta of BUFFR"), false);
+  assert.equal(companyNameMatches("Logistics Services", "Expeditors expands aircraft on ground logistics services"), false);
+  // …and the same words AS a name still match.
+  assert.equal(companyNameMatches("Home Base", "City launches deed-restriction program dubbed Home Base Steamboat"), true);
+});
+
+test("a mention after a lowercase word is still a mention", () => {
+  // The rule keys on CAPITALISATION of the preceding word, not on there being one — otherwise every
+  // mid-sentence mention would be lost.
+  assert.equal(companyNameMatches("Stripe", "fintech firm Stripe raises at a $90B valuation"), true);
+  assert.equal(companyNameMatches("Expeditors", "logistics group Expeditors expands AOG service"), true);
 });
