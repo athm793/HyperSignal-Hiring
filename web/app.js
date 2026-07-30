@@ -685,7 +685,18 @@ function setBtnLoading(id, loading, label) {
 // second failure surfaces the "still working" fallback instead of an endless shimmer.
 async function fjson(url) {
   for (let attempt = 0; ; attempt++) {
-    try { return await (await fetch(url, { signal: AbortSignal.timeout(20000) })).json(); }
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      // fetch only rejects on a NETWORK failure. A 500, a 404, a 502 from a proxy — all of those
+      // RESOLVE, and .json() on the error body then either throws something meaningless or, worse,
+      // succeeds and hands the caller {error:"..."} , which every loader below reads as data:
+      // `(r.items || []).length` is 0, and the surface renders "no results" — a statement about the
+      // user's data caused by a server error. That is the exact defect class this file's honesty
+      // guards exist for, sitting one level below all of them. Throwing here is what makes every
+      // caller's existing catch/retrySoon branch actually run.
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    }
     catch (e) { if (attempt >= 1) throw e; await new Promise((r) => setTimeout(r, 800)); }
   }
 }
@@ -1601,6 +1612,16 @@ async function scOpenNew() {
     sigProducers(), adRegions(),
     fetch("/api/settings").then((r) => r.json()).then((s) => !!s.companiesHouseKeySet).catch(() => true),
   ]);
+  // items is NULL when the catalogue could not be fetched — the same three-outcome contract
+  // renderWlSignals and bulkRun follow. Reading .length on it threw a TypeError mid-render and left
+  // the drawer half-built with an unusable Run button. (Introduced when sigProducers gained its null
+  // sentinel and this third caller was missed.)
+  if (!items) {
+    $("scSignals").innerHTML = '<span class="hint">Couldn’t load the signal types — the engine may be busy. <button type="button" class="lnk" data-sc-retry>Try again</button></span>';
+    const rb = $("scSignals").querySelector("[data-sc-retry]");
+    if (rb) rb.onclick = () => { SIG_PRODUCERS = null; scOpenNew(); };
+    return;
+  }
   $("scSignals").innerHTML = items.length
     // Companies House needs an API key. Pre-ticking it with no key saved means every run spends a
     // whole grid column on "no API key — add one in Settings" for every domain. Off by default
