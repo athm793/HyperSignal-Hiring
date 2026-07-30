@@ -2718,22 +2718,36 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
   const keys = (db.prepare(idSql).all(...params) as Array<{ k: string | number }>).map((r) => r.k);
   if (!keys.length) return [];
 
-  const ph = keys.map(() => "?").join(",");
-  const rowSql = opts.grouped
-    ? `
-    SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
-           j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
-    FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-    ${clause} AND j.id IN (${ph})
-    GROUP BY j.id`
-    : `
-    SELECT m.rowid AS _k, m.client, m.match_reason as matchReason, m.created_at as matchedAt,
-           j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
-           j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
-    FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-    ${clause} AND m.rowid IN (${ph})`;
-  const rows = db.prepare(rowSql).all(...params, ...keys) as Array<Record<string, unknown>>;
+  // CHUNKED, because step 2 binds one SQL variable per returned row and SQLite's hard ceiling is
+  // 32,766 of them. The CSV export calls this with limit -1 (deliberately unbounded), so the whole
+  // export was one query away from a flat failure: measured live at 22,721 non-dismissed matches,
+  // 69% of the ceiling, and rising with every fetch. Proved on a scratch copy — at 34,721 rows it
+  // throws "too many SQL variables" and the route answers HTTP 400 with a raw SQLite message. No
+  // partial file, no warning, the button simply stops working one day.
+  //
+  // 500 per chunk mirrors dbPurgeOldJobs, and leaves room for the WHERE clause's own parameters
+  // (tech / signal / monitor lists bind from the same budget).
+  const CHUNK = 500;
+  const rows: Array<Record<string, unknown>> = [];
+  for (let c = 0; c < keys.length; c += CHUNK) {
+    const slice = keys.slice(c, c + CHUNK);
+    const ph = slice.map(() => "?").join(",");
+    const rowSql = opts.grouped
+      ? `
+      SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
+             j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
+             j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
+      FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+      ${clause} AND j.id IN (${ph})
+      GROUP BY j.id`
+      : `
+      SELECT m.rowid AS _k, m.client, m.match_reason as matchReason, m.created_at as matchedAt,
+             j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
+             j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
+      FROM matches m JOIN raw_jobs j ON j.id = m.job_id
+      ${clause} AND m.rowid IN (${ph})`;
+    rows.push(...(db.prepare(rowSql).all(...params, ...slice) as Array<Record<string, unknown>>));
+  }
 
   // Step 2 has no ORDER BY — re-imposing it would mean duplicating the sort expression and risking
   // drift from step 1. Restore step 1's exact order here instead, which is also stable for the

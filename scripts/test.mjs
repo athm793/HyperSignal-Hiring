@@ -9,7 +9,7 @@
 // Setting the variable inside package.json is not portable across shells, and setting it inside a test
 // file is too late — the import graph is resolved first. A launcher is the only place early enough.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -41,6 +41,7 @@ const files = [
   "src/dbLearnDomain.test.ts",
   "src/dbSalaryCurrency.test.ts",
   "src/dbDescUpgrade.test.ts",
+  "src/dbExportCap.test.ts",
   "src/scheduler.test.ts",
   "src/server.test.ts",
   "src/matcher.test.ts",
@@ -66,6 +67,20 @@ const files = [
   "src/signals/dedupKeys.test.ts",
   "src/signals/flagParity.test.ts",
 ];
+
+// The list above is EXPLICIT (order matters for the DB-touching files), which means a newly written
+// test file silently never runs — it passes review, it passes `npm test`, and it protects nothing.
+// That already happened once: src/dbExportCap.test.ts was added and the suite total did not move.
+// So the list is checked against what is actually on disk, and a missing file fails the run.
+const onDisk = readdirSync("src", { recursive: true, encoding: "utf8" })
+  .filter((f) => f.endsWith(".test.ts")).map((f) => "src/" + f.replaceAll("\\", "/")).sort();
+const missing = onDisk.filter((f) => !files.includes(f));
+if (missing.length) {
+  console.error(`\nTest files exist but are not in scripts/test.mjs — they would never run:\n  ${missing.join("\n  ")}\n`);
+  process.exit(1);
+}
+const gone = files.filter((f) => !onDisk.includes(f));
+if (gone.length) { console.error(`\nListed test files that no longer exist:\n  ${gone.join("\n  ")}\n`); process.exit(1); }
 
 // --test-concurrency=1: node --test runs each file in its own process, in parallel by default, and
 // they all inherit the single SIGNAL_DB path above. Two of these files transitively import src/db.ts,
