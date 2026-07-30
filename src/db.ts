@@ -1014,9 +1014,25 @@ export function dbGetAccountSearch(id: string): AccountSearchFull | null {
   };
 }
 
+/**
+ * Delete an account check and everything hanging off it.
+ *
+ * Two tables key off the search id — account_search_hits and job_origins ("ac:<id>") — and only the
+ * second was being cleaned. Production carried 7,589 orphaned hit rows from one deleted check, 47% of
+ * that table, invisible because nothing joins hits back to searches.
+ *
+ * One transaction, matching dbBulkDeleteJobs and dbPurgeOldJobs. As separate autocommits, anything
+ * that interrupted the sequence left a half-deleted check — and this app has demonstrably been killed
+ * mid-operation (see reconcileOrphanedRuns).
+ */
 export function dbDeleteAccountSearch(id: string): void {
-  db.prepare("DELETE FROM account_searches WHERE id = ?").run(id);
-  db.prepare("DELETE FROM job_origins WHERE origin = ?").run("ac:" + id); // its attribution tags go with it (the jobs stay)
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM account_search_hits WHERE search_id = ?").run(id);
+    db.prepare("DELETE FROM job_origins WHERE origin = ?").run("ac:" + id); // attribution tags go; the jobs stay
+    db.prepare("DELETE FROM account_searches WHERE id = ?").run(id);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 
 /** How many jobs are older than `days` (by posted_at, falling back to seen_at). */
@@ -1893,10 +1909,17 @@ export function dbGetSignalCheck(id: string): (SignalCheckSummary & { params: un
   const results = rowResults.length ? rowResults : safe(r.results, []);
   return { ...(r as object), params: safe(r.params, {}), results } as ReturnType<typeof dbGetSignalCheck> & object;
 }
+/** Delete a signal check and everything hanging off it. The table list here is complete (verified
+ *  against every table carrying a check_id) — unlike its account-check twin above, which had been
+ *  missing one. Wrapped for the same reason: a half-delete is not a state either table should reach. */
 export function dbDeleteSignalCheck(id: string): void {
-  db.prepare("DELETE FROM signals WHERE check_id = ?").run(id); // a check's signals go with it
-  db.prepare("DELETE FROM signal_check_results WHERE check_id = ?").run(id);
-  db.prepare("DELETE FROM signal_checks WHERE id = ?").run(id);
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM signals WHERE check_id = ?").run(id); // a check's signals go with it
+    db.prepare("DELETE FROM signal_check_results WHERE check_id = ?").run(id);
+    db.prepare("DELETE FROM signal_checks WHERE id = ?").run(id);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 
 // Webhook delivery for signals — mirrors the matches path (2xx-gated, batched, stop-on-failure).

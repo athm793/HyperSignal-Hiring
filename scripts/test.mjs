@@ -32,6 +32,7 @@ const files = [
   "src/dbOrphanRuns.test.ts",
   "src/dbAtsProbe.test.ts",
   "src/domainResolver.test.ts",
+  "src/dbDeleteChecks.test.ts",
   "src/dbRetention.test.ts",
   "src/scheduler.test.ts",
   "src/server.test.ts",
