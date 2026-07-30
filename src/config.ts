@@ -176,9 +176,27 @@ export function seedFromYaml(): void {
   }
 }
 
-/** Load all clients from the DB, migrating legacy shapes + env-interpolated. */
+/**
+ * Load all clients from the DB, migrating legacy shapes + env-interpolated.
+ *
+ * ONE BAD ROW MUST NOT TAKE DOWN THE OTHERS. This mapped straight over the rows, so an unparseable
+ * config — a truncated write, a hand-edited row, a future migration that emits a shape
+ * migrateIfLegacy chokes on — threw out of the whole function. Every caller is boot or reload, so
+ * the effect was total: the app could not start, and no client fetched, matched or delivered
+ * anything, because of one row belonging to one of them.
+ *
+ * A skipped client is loudly logged rather than silently dropped: it will look like it simply
+ * stopped working, and the log line is the only thing that says why.
+ */
 export function loadClients(): ClientConfig[] {
-  return dbGetAllClientConfigs().map((r) => interpolateEnv(migrateIfLegacy(JSON.parse(r.config)) as ClientConfig));
+  const out: ClientConfig[] = [];
+  for (const r of dbGetAllClientConfigs()) {
+    try { out.push(interpolateEnv(migrateIfLegacy(JSON.parse(r.config)) as ClientConfig)); }
+    catch (e) {
+      console.error(`[config] SKIPPING client "${r.name}" — its stored config could not be read: ${(e as Error).message}`);
+    }
+  }
+  return out;
 }
 
 /** Read one client's config for editing in the UI (migrated to the standardized shape). */

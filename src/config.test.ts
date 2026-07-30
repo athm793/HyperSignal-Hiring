@@ -2,7 +2,8 @@
 // client is. It runs on every load, so anything it drops is dropped constantly and quietly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validateClient } from "./config.ts";
+import { validateClient, loadClients } from "./config.ts";
+import { db } from "./db.ts";
 
 // `search.remote` is one of the legacy markers, so this object takes the migration path.
 const legacyWatchlist = {
@@ -53,4 +54,33 @@ test("a watchlist with no domains to monitor is still rejected", () => {
   // The migration must not accidentally satisfy this by dropping `kind`.
   assert.throws(() => validateClient({ name: "empty watch", kind: "watchlist", search: { keywords: [], remote: "onsite" } }),
     /at least one domain/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// One unreadable client config must not take down every other client.
+//
+// loadClients() mapped straight over the rows, so a single unparseable config threw out of the
+// whole function. Every caller is boot or reload, which made the blast radius total: the app would
+// not start, and no client fetched, matched or delivered anything, because of one row.
+// ---------------------------------------------------------------------------------------------
+
+test("a corrupt client config is skipped, and the healthy ones still load", () => {
+  const good = JSON.stringify({ name: "good-one", kind: "search", active: true, search: { keywords: ["driver"] } });
+  db.prepare("INSERT OR REPLACE INTO clients (name, config) VALUES (?, ?)").run("good-one", good);
+  db.prepare("INSERT OR REPLACE INTO clients (name, config) VALUES (?, ?)").run("broken-one", "{not json");
+
+  const loaded = loadClients();
+  const names = loaded.map((c) => c.name);
+  assert.ok(names.includes("good-one"), `the healthy client must survive; got ${JSON.stringify(names)}`);
+  assert.ok(!names.includes("broken-one"), "the unreadable one is skipped, not half-loaded");
+
+  db.prepare("DELETE FROM clients WHERE name IN ('good-one','broken-one')").run();
+});
+
+test("a config that is valid JSON but the wrong shape is also survivable", () => {
+  // migrateIfLegacy can throw on a shape it does not recognise; that is the same failure with a
+  // different cause, and it must be contained the same way.
+  db.prepare("INSERT OR REPLACE INTO clients (name, config) VALUES (?, ?)").run("weird-one", "12345");
+  assert.doesNotThrow(() => loadClients());
+  db.prepare("DELETE FROM clients WHERE name = 'weird-one'").run();
 });
