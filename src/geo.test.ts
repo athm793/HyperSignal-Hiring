@@ -4,7 +4,7 @@
 // Run: npx tsx --test src/geo.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countryFromLocation, countryFromDomain, foldDiacritics, transliterate, stripLegalSuffix } from "./geo.ts";
+import { countryFromLocation, countryFromDomain, foldDiacritics, transliterate, stripLegalSuffix, usStateFromLocation } from "./geo.ts";
 import { deriveState, deriveCountry } from "./normalize.ts";
 
 test("an explicit country name wins over everything else", () => {
@@ -136,4 +136,30 @@ test("US locations are unaffected", () => {
   assert.equal(deriveState("San Francisco, CA"), "CA");
   assert.equal(deriveCountry("New York, NY"), "US");
   assert.equal(deriveCountry("Remote"), null);
+});
+
+// A state name that is a SUBSTRING of a longer state name used to win, because the full-name scan
+// was an unordered, unbounded `low.includes(name)` over an object whose key order puts "virginia"
+// before "west virginia". Every spelled-out West Virginia posting was stored as VA. The same missing
+// word boundary made "Washington, DC" match "washington" and become Washington STATE — DC was not in
+// the table at all, so nothing earlier could claim it. Contrast the abbreviation scan directly above
+// it, which has always been boundary-safe.
+test("a longer state name beats the shorter one it contains", () => {
+  assert.equal(usStateFromLocation("Charleston, West Virginia"), "WV");
+  assert.equal(usStateFromLocation("Morgantown, West Virginia"), "WV");
+  assert.equal(deriveState("Charleston, West Virginia"), "WV");
+  // …and the plain one still resolves.
+  assert.equal(usStateFromLocation("Richmond, Virginia"), "VA");
+  assert.equal(usStateFromLocation("Norfolk, VA"), "VA");
+});
+
+test("Washington DC is the District, not Washington state", () => {
+  assert.equal(usStateFromLocation("Washington, DC"), "DC");
+  assert.equal(usStateFromLocation("Washington, D.C."), "DC");
+  assert.equal(usStateFromLocation("Washington, D. C."), "DC");
+  assert.equal(usStateFromLocation("District of Columbia"), "DC");
+  assert.equal(deriveCountry("Washington, DC"), "US");
+  // …and the state keeps its own name.
+  assert.equal(usStateFromLocation("Seattle, Washington"), "WA");
+  assert.equal(usStateFromLocation("Spokane, WA"), "WA");
 });

@@ -168,6 +168,10 @@ export const US_STATES: Record<string, string> = {
   "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX",
   utah: "UT", vermont: "VT", virginia: "VA", washington: "WA", "west virginia": "WV",
   wisconsin: "WI", wyoming: "WY",
+  // Not a state, but it is a US subdivision people filter on, and leaving it out was actively wrong
+  // rather than merely incomplete: with no "DC" to match, "Washington, DC" fell through to the
+  // full-name scan and came back as Washington STATE.
+  "district of columbia": "DC",
 };
 export const US_STATE_ABBRS = new Set(Object.values(US_STATES));
 
@@ -185,9 +189,17 @@ export function usStateFromLocation(loc: string | null | undefined): string | nu
   // drops out of a state-scoped client filter.
   for (const m of raw.matchAll(/\b([A-Z]{2})\b/g)) if (US_STATE_ABBRS.has(m[1]!)) return m[1]!;
   const low = lc(raw);
-  for (const [name, abbr] of Object.entries(US_STATES)) if (low.includes(name)) return abbr;
+  if (/(^|[^a-z])d\.\s?c\.?([^a-z]|$)/.test(low)) return "DC"; // the punctuated "Washington, D.C."
+  // Longest name first, and word-bounded. Object key order put "virginia" before "west virginia", so
+  // every spelled-out "Charleston, West Virginia" was stored as VA; and a bare `includes` made
+  // "Washington, DC" match "washington" and become WA. The abbreviation loop above has always been
+  // boundary-safe (\b([A-Z]{2})\b) — this one was not.
+  for (const [name, abbr] of US_STATES_BY_LENGTH) {
+    if (new RegExp(`(^|[^a-z])${name}([^a-z]|$)`).test(low)) return abbr;
+  }
   return null;
 }
+const US_STATES_BY_LENGTH = Object.entries(US_STATES).sort((a, b) => b[0].length - a[0].length);
 
 /**
  * Is this country-name match merely part of a longer place name? ("wales" inside "New South Wales")

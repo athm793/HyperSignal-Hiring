@@ -23,6 +23,22 @@ export function deriveState(location: string | null): string | null {
   // job open in any US state, came back as Alabama. 154 rows in the live table are that shape. The
   // country rule in deriveCountry says the same thing one level up; this is the state half of it.
   if (isListOfAlternatives(location)) return null;
+  // KNOWN GAP, deliberately left open — see the note below before "fixing" it.
+  //
+  // "Chennai, TN" is stored as Tennessee/US; so are "Sao Paulo, MA" (Maranhao), "Perth, WA" (Western
+  // Australia) and "Tbilisi, Georgia". countryFromLocation stays silent because it is not certain,
+  // the 2-letter scan then finds a US-looking token, and deriveCountry short-circuits to "US" before
+  // it ever consults placeFromLocation — so in several of those cases the correct country has already
+  // been computed and is thrown away.
+  //
+  // The obvious repair — "if placeFromLocation says a non-US country, drop the state" — was tried and
+  // MEASURED, and it is worse than the bug: it turns "Berlin, NH" into Germany and "Paris, TX" into
+  // France, because the city tier only knows one Berlin and one Paris. Trading a wrong foreign answer
+  // for a wrong US answer is not a fix.
+  //
+  // Doing this correctly needs a subdivision-CODE table (is "TN" a subdivision of IN? is "MI" one of
+  // IT?) so the city's country can be corroborated by the region code rather than merely asserted.
+  // places.ts currently maps subdivision NAMES only, so that table does not exist yet.
   return usStateFromLocation(location);
 }
 
