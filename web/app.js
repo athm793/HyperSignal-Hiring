@@ -407,6 +407,7 @@ async function ensureMeta() {
       const s = await (await fetch("/api/stats?kind=" + state.kind)).json();
       qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean);
       qbCountryOpts = (s.byCountry || []).map(r => r.country).filter(Boolean);
+      qbCurrencyOpts = (s.byCurrency || []).map(r => r.currency).filter(Boolean);
     } catch { /* builder just shows no state options until a monitor tab loads */ }
   }
   refreshAdvBadges();
@@ -431,6 +432,7 @@ async function loadStats() {
   stSel.value = cur;
   qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean);       // feed the builder's State field
   qbCountryOpts = (s.byCountry || []).map(r => r.country).filter(Boolean); // …and its Country field
+  qbCurrencyOpts = (s.byCurrency || []).map(r => r.currency).filter(Boolean); // …and its Currency field
   refreshAdvBadges();
 
   $("companies").innerHTML = s.topCompanies.length
@@ -4814,8 +4816,14 @@ const QB_FIELDS = [
   { key: "industry", label: "Industry", type: "text" },
   { key: "remote", label: "Remote", type: "bool" },
   { key: "posted", label: "Posted", type: "date" },
-  { key: "salaryMin", label: "Salary min ($/yr)", type: "number" },
-  { key: "salaryMax", label: "Salary max ($/yr)", type: "number" },
+  // NOT "($/yr)". That label was the only place left in the app still asserting a unit the data
+  // does not have: the figures are as posted, in 17 different currencies, and about 30 of them are
+  // hourly rates. A rule reading "salary min >= 100000" also returns 393 rows priced in INR, HUF and
+  // JPY, where that is a fraction of the salary it looks like. Currency is a field now, so a rule can
+  // say which one it means.
+  { key: "salaryMin", label: "Salary min (as posted)", type: "number" },
+  { key: "salaryMax", label: "Salary max (as posted)", type: "number" },
+  { key: "currency", label: "Salary currency", type: "enum", options: () => qbCurrencyOpts },
   { key: "yoe", label: "Years of experience", type: "number" },
   { key: "companySize", label: "Company size (employees)", type: "number" },
   { key: "tools", label: "Tool / tech (raw)", type: "list" },
@@ -4838,6 +4846,7 @@ const QB_OPS = {
 };
 let qbStateOpts = [];   // states present in scope (filled from /api/stats.byState)
 let qbCountryOpts = []; // countries present in scope (filled from /api/stats.byCountry)
+let qbCurrencyOpts = []; // currencies any stored salary is denominated in (/api/stats.byCurrency)
 function countConds(node) { return (!node || !Array.isArray(node.children)) ? 0 : node.children.reduce((n, c) => n + (Array.isArray(c.children) ? countConds(c) : 1), 0); }
 const advHasConds = (t) => countConds(t) > 0;
 const newGroup = () => ({ combinator: "AND", children: [] });

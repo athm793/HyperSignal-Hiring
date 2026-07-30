@@ -743,6 +743,14 @@ export function startServer(port: number): import("node:http").Server {
     const desc = (m: Map<string, number>, key: string) =>
       [...m].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).map(([k, c]) => ({ [key]: k, c }));
     const bySource = desc(srcT, "src"), byState = desc(stT, "state"), byCountry = desc(coT, "country");
+    // Currencies present, for the query builder's Currency dropdown. Its own statement rather than a
+    // column on the facet pass above: that pass is covered by idx_jobs_facets, and adding one more
+    // column to it took the pass from 19ms to 320ms when measured. This is an index-only scan over the
+    // partial idx_jobs_currency — 0.24ms — and is deliberately NOT scoped to the tab, because the
+    // builder also runs against the whole jobs database, where a currency the current tab happens not
+    // to contain still needs to be selectable.
+    const byCurrency = (db.prepare("SELECT DISTINCT currency FROM raw_jobs WHERE currency IS NOT NULL ORDER BY currency").all() as Array<{ currency: string }>)
+      .map((r) => ({ currency: r.currency }));
     // Top hiring companies — computed live from matches so the combined ("All") view DEDUPES a
     // company that several searches/watchlists track (grouping per-client would list the same
     // employer once per client and inflate the count).
@@ -769,7 +777,7 @@ export function startServer(port: number): import("node:http").Server {
       .filter((r) => Number(r.open_roles) >= 2)
       .map(({ _companies, ...rest }) => rest);   // window column is plumbing, not part of the response
     const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
-    res.json({ client, totalFound, totalMatches, bySource, byState, byCountry, topCompanies, companiesHiring, statusCounts });
+    res.json({ client, totalFound, totalMatches, bySource, byState, byCountry, byCurrency, topCompanies, companiesHiring, statusCounts });
   });
 
   // Configured clients + setup summary + live match counts (drives the view tabs).

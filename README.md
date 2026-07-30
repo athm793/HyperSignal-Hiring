@@ -334,7 +334,8 @@ matched (not the global scan total), alongside total matches, open now, and comp
 
 **Filtering.** Quick filters: **remote**, **state**, **status**, **seniority**, recency, and search.
 Plus an **Advanced filter** builder in every view — stack conditions over ANY field (title, company,
-**description**, location, seniority, status, source, state, remote, posted, and — in the Jobs database —
+**description**, location, seniority, status, source, state, remote, posted, **salary min/max + salary
+currency**, and — in the Jobs database —
 the **monitor** that produced the job), combine them with **ALL / ANY** groups and **nesting**, with a
 **case-sensitive** toggle. It compiles to parameterized SQL for the monitoring + Jobs-database views and
 runs client-side over Account-Check results — the same tree, evaluated identically (injection-safe: only
@@ -345,7 +346,8 @@ Each posting shows an **Open / Closed** status, the **company domain** (when sel
 description** column: org-domain / watchlist / account-check jobs carry the **full scraped prose JD**;
 keyword-search jobs get a **composed description** rebuilt from hiring.cafe's structured facets (summary
 → responsibilities → requirements → compensation → benefits), since the raw prose isn't reachable for the
-keyword path. Status is set by explicit expiry, disappearance (not re-seen in 14 days), or the on-demand
+keyword path. A composed one is **upgraded to the real prose** the first time an /org/ scan or account
+check re-sees that posting — and never the other way round. Status is set by explicit expiry, disappearance (not re-seen in 14 days), or the on-demand
 **Verify open** action (re-checks every open posting's URL in scope and closes those that 404/410). "Hide
 old" reversibly removes a feature's old jobs (restorable).
 

@@ -38,6 +38,8 @@ const files = [
   "src/dbDeleteChecks.test.ts",
   "src/dbRetention.test.ts",
   "src/dbLearnDomain.test.ts",
+  "src/dbSalaryCurrency.test.ts",
+  "src/dbDescUpgrade.test.ts",
   "src/scheduler.test.ts",
   "src/server.test.ts",
   "src/matcher.test.ts",

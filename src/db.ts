@@ -432,6 +432,20 @@ reconcileOrphanedRuns();
     db.exec("ALTER TABLE raw_jobs ADD COLUMN comp_max REAL");
     setMeta("backfill:comp_max", "1");
   }
+  // The currency the number above is denominated in, lifted for the same reason and beside it on
+  // purpose: a salary without its currency is not a quantity, it is a digit string. The column was
+  // absent, so every place that COMPARED salaries — the two Salary column sorts, the query builder's
+  // salary filter — compared 11,000,000 INR against 400,000 USD as if the first were larger. On the
+  // live data 97 of the top 100 rows of "highest salary" are not USD, and there was no way to write
+  // "USD only" because no currency field existed to filter on.
+  //
+  // Not read with json_extract for the same measured reason as comp_max: adding one json_extract to
+  // the /api/stats facet pass took it from 19ms to 320ms, and node:sqlite is synchronous, so that is
+  // 300ms of frozen server on every dashboard load.
+  if (!has("currency")) {
+    db.exec("ALTER TABLE raw_jobs ADD COLUMN currency TEXT");
+    setMeta("backfill:currency", "1");
+  }
   // Triage: star a job (a per-job flag, so it's starred in every view). Additive.
   if (!has("starred")) db.exec("ALTER TABLE raw_jobs ADD COLUMN starred INTEGER DEFAULT 0");
   // `country`: ISO alpha-2 when the location says so confidently, NULL when unknown (never a guess).
@@ -565,6 +579,26 @@ export async function dbMigrate(): Promise<void> {
     if (ids.length) console.log(`[jobs] comp_max backfilled on ${ids.length} row(s)`);
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_compmax ON raw_jobs(comp_max) WHERE comp_max IS NOT NULL");
+
+  // 2a-bis. The currency beside it. Scoped to rows that actually carry a salary — a currency with no
+  //     number is not a fact about anything, and on the live data that is 15,397 of 24,945 rows this
+  //     never has to touch.
+  if (getMeta("backfill:currency")) {
+    const ids = db.prepare("SELECT id FROM raw_jobs WHERE currency IS NULL AND comp_max IS NOT NULL AND raw IS NOT NULL AND raw <> 'null'").all() as { id: string }[];
+    const upd = db.prepare("UPDATE raw_jobs SET currency = json_extract(raw,'$.currency') WHERE id = ?");
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      db.exec("BEGIN");
+      try { for (const r of ids.slice(i, i + CHUNK)) upd.run(r.id); db.exec("COMMIT"); }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
+      await yieldToLoop();
+    }
+    setMeta("backfill:currency", "");
+    if (ids.length) console.log(`[jobs] currency backfilled on ${ids.length} row(s)`);
+  }
+  // Partial and covering, so listing the currencies present — which /api/stats does on every dashboard
+  // load to fill the query builder's dropdown — is an index-only scan over ~17 distinct values rather
+  // than a table walk. Measured on the live data: 89ms without it, 0.24ms with.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_currency ON raw_jobs(currency) WHERE currency IS NOT NULL");
 
   // 2b. Move account-check results out of the per-run JSON blob and into account_search_hits, one row
   //     per opening. Runs once, gated on its own marker. The blob column is left in place (an older
@@ -1251,8 +1285,8 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
 
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO raw_jobs
-    (id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description, comp_max)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, json_extract(?, '$.comp_max'))
+    (id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description, comp_max, currency)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, json_extract(?, '$.comp_max'), json_extract(?, '$.currency'))
 `);
 // Is the same posting already stored under a DIFFERENT row (another source/board with the same
 // canonical key)? If so we refresh that row instead of inserting a duplicate.
@@ -1994,9 +2028,37 @@ export function dbSetStar(id: string, starred: boolean): boolean | null {
 // Re-sight description upgrade: a stored row with NO description learns one from a later sighting
 // that carries richer raw (e.g. first seen via keyword search, later re-seen by an /org/ scan or
 // account check whose payload includes the scraped JD). Never overwrites an existing description.
-// comp_max reads the PARAMETER, not the `raw` column: in an UPDATE, the right-hand side of SET sees
-// the OLD row, so `json_extract(raw, …)` here would recompute from the blob being replaced.
-const upgradeDesc = db.prepare("UPDATE raw_jobs SET raw = ?, description = ?, comp_max = json_extract(?, '$.comp_max') WHERE id = ? AND (description IS NULL OR description = '')");
+// comp_max and currency read the PARAMETER, not the `raw` column: in an UPDATE, the right-hand side
+// of SET sees the OLD row, so `json_extract(raw, …)` here would recompute from the blob being replaced.
+// They are COALESCEd against the old value so a later sighting that carries prose but no salary cannot
+// erase a figure we already have — FILL, NEVER CORRECT, the same rule learnDomain and learnCompany use.
+//
+// THE GUARD IS THE POINT. It used to be `description IS NULL OR description = ''`, and under that
+// condition this statement could never fire for the case the comment above describes — which is the
+// only case it was written for.
+//
+// `description` is not always a scraped job description. When the payload has no prose, rawDescription
+// COMPOSES one out of hiring.cafe's structured facets ("Requirements:\n• Mid Level"). Every
+// keyword-search result has a seniority, so every one of them composes something, so the column is
+// never empty, so the guard never opened. Measured on the live database: 7,552 rows hold a composed
+// stub averaging 458 characters where a real description averages 3,920 — and 2,642 of them have
+// already been re-seen at least once, each sighting refused. The split is not incidental: 7,546 of
+// those stubs are `hiringcafe` (keyword search, no prose reachable) and 16,351 of the real ones are
+// `hcorg` (the /org/ scan, which scrapes the JD). First seen by keyword, later re-seen by an org scan
+// is the everyday path through this app, and it was throwing the description away every time.
+//
+// That column is not decoration: it is what FTS search indexes and what the technology tagger reads.
+// A third of the corpus was being searched and tech-tagged from a 458-character summary.
+//
+// So: fill an empty description as before, AND let a real scraped one replace a composed stub. Never
+// the reverse — a stub cannot overwrite prose, because the stored row must be the weaker of the two.
+const upgradeDesc = db.prepare(`UPDATE raw_jobs
+   SET raw = ?, description = ?,
+       comp_max = COALESCE(json_extract(?, '$.comp_max'), comp_max),
+       currency = COALESCE(json_extract(?, '$.currency'), currency)
+ WHERE id = ?
+   AND (description IS NULL OR description = ''
+        OR (json_extract(raw, '$.description') IS NULL AND json_extract(?, '$.description') IS NOT NULL))`);
 
 /**
  * The same idea for the EMPLOYER DOMAIN, which had no equivalent and needed one badly.
@@ -2071,21 +2133,21 @@ export function upsertJob(j: RawJob): boolean {
     const learned = Number(learnCompany.run(co, canon.id, co).changes) > 0;
     // A row that just LEARNED a description is the case retagTech exists for: the insert path
     // tagged the pre-enrichment summary, and this is where the full text arrives.
-    const gotDesc = !!desc && Number(upgradeDesc.run(rawStr, desc, rawStr, canon.id).changes) > 0;
+    const gotDesc = !!desc && Number(upgradeDesc.run(rawStr, desc, rawStr, rawStr, canon.id, rawStr).changes) > 0;
     if (gotDesc) retagTech(canon.id);
     if (learned || gotDesc) ftsSyncFromRow(canon.id);
     return false;
   }
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc, rawStr,
+    j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc, rawStr, rawStr,
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
     learnDomain.run(j.domain ?? "", j.id, j.domain ?? "");   // an /org/ re-scan knows the domain a keyword hit didn't
     const co = (j.company ?? "").trim();
     learnCompany.run(co, j.id, co);                          // ...and a naming source knows the employer an ATS API doesn't
-    if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, j.id).changes) > 0) retagTech(j.id);
+    if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, rawStr, j.id, rawStr).changes) > 0) retagTech(j.id);
     ftsSyncFromRow(j.id);                                    // unconditional here, so both learns are indexed
   } else {
     ftsSync(j.id, j.title, j.company ?? null, desc); // newly inserted → index it
@@ -2318,8 +2380,19 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = nullProto({
   remote: { expr: "j.remote", type: "bool" }, posted: { expr: "j.posted_at", type: "date" },
   starred: { expr: "j.starred", type: "bool" }, // triage: starred jobs
   // numeric facets (comp band, years of experience, company headcount)
+  //
+  // These are the figures AS POSTED, in whatever currency and pay period the posting stated. They are
+  // deliberately not normalised: the app has no exchange rates, and the upstream field that is meant
+  // to be annual demonstrably is not (30 rows are hourly wages, and two USD rows are an annual figure
+  // that something upstream multiplied by 2,080 as if it were hourly). Inventing a conversion would
+  // turn a visible mismatch into an invisible wrong number.
+  //
+  // `currency` exists so a rule can say what it means — "salary min >= 100000 AND currency is USD".
+  // Without it, that first condition alone also returns 393 rows priced in INR, HUF, JPY and 14 other
+  // currencies, where 100,000 is nothing like 100,000 dollars.
   salaryMin: { expr: "json_extract(j.raw,'$.comp_min')", type: "number" },
-  salaryMax: { expr: "json_extract(j.raw,'$.comp_max')", type: "number" },
+  salaryMax: { expr: "j.comp_max", type: "number" },
+  currency: { expr: "j.currency", type: "enum" },
   yoe: { expr: "json_extract(j.raw,'$.yoe')", type: "number" },
   companySize: { expr: "json_extract(j.raw,'$.employees')", type: "number" },
   // tools/tech list (raw.tools is a JSON array) — has/doesn't-have a named tool
@@ -2472,7 +2545,7 @@ export interface MatchFilter {
 // lifecycle order not alphabetically, NULLs last). Starred always wins as the first tiebreak.
 const MATCH_SORTS: Record<string, string> = sortMap({
   matched: "matchedAt", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
-  location: "jslower(j.location)", state: "j.state", salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)",
+  location: "jslower(j.location)", state: "j.state", salary: "j.comp_max",
   status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
   // The last three columns the postings table showed but would not sort by. `client` groups a monitor's
   // rows together; `description` sorts by how much JD text there is, which is how you find postings that
@@ -2575,8 +2648,8 @@ export function rawDescription(raw: unknown): string | null {
 // Rich facet columns pulled from raw for the tables + detail drawer (salary band, YOE, headcount,
 // industry, seniority, tools JSON). Selected once server-side so the client never parses raw itself.
 const FACET_COLS =
-  `json_extract(j.raw,'$.comp_min') AS compMin, json_extract(j.raw,'$.comp_max') AS compMax,
-   json_extract(j.raw,'$.currency') AS currency, json_extract(j.raw,'$.yoe') AS yoe,
+  `json_extract(j.raw,'$.comp_min') AS compMin, j.comp_max AS compMax,
+   j.currency AS currency, json_extract(j.raw,'$.yoe') AS yoe,
    json_extract(j.raw,'$.employees') AS employees, json_extract(j.raw,'$.industry') AS industry,
    json_extract(j.raw,'$.seniority') AS seniority, json_extract(j.raw,'$.tools') AS toolsJson, j.starred AS starred`;
 
@@ -2783,7 +2856,7 @@ export function dbAdminJobsCount(f: AdminJobFilter): number {
 const ADMIN_SORTS: Record<string, string> = sortMap({
   seen: "j.seen_at", posted: "j.posted_at", company: "jslower(j.company)", title: "jslower(j.title)",
   location: "jslower(j.location)", status: "CASE j.status WHEN 'open' THEN 0 ELSE 1 END",
-  salary: "CAST(json_extract(j.raw,'$.comp_max') AS REAL)", source: "j.source",
+  salary: "j.comp_max", source: "j.source",
   matches: "(SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id)",
   // Sorting a description column alphabetically is useless; sorting it by how much text there is
   // is not — it's how you find the records that came in without a scraped JD, which is the actual
@@ -2824,8 +2897,8 @@ export function dbAdminJobsForExport(f: AdminJobFilter): Array<Record<string, un
             json_extract(j.raw,'$.seniority') AS seniority,
             json_extract(j.raw,'$.commitment') AS commitment,
             json_extract(j.raw,'$.workplace_type') AS workplaceType,
-            json_extract(j.raw,'$.comp_max') AS compMax,
-            json_extract(j.raw,'$.currency') AS currency,
+            j.comp_max AS compMax,
+            j.currency AS currency,
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
             (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients,
             (SELECT GROUP_CONCAT(t.name, '; ') FROM job_technologies jt JOIN technologies t ON t.id = jt.tech_id WHERE jt.job_id = j.id) AS technologies
