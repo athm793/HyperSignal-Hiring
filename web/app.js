@@ -205,10 +205,14 @@ async function loadConfig() {
     if (!CONFIGS.length) toast("Couldn't load your monitors — retrying. Check that the engine is running.", true);
     return;
   }
+  // Do NOT blank the list on failure: these are the "Matched by" filter's options, and an empty
+  // dropdown says "you have no account checks" — a statement about the user's data, made because a
+  // request timed out. Keep what we last knew and retry; on a first-load failure it stays empty
+  // (nothing else is true yet) but self-heals instead of staying wrong until a reload.
   try {
-    const acs = await (await fetch("/api/account/searches")).json();
+    const acs = await fjson("/api/account/searches");
     AC_MONITORS = (Array.isArray(acs) ? acs : (acs.items || [])).map(a => ({ id: "ac:" + a.id, name: a.name || "(unnamed check)" }));
-  } catch { AC_MONITORS = []; }
+  } catch { retrySoon("acMonitors", loadConfig); }
   // segmented tabs scoped to the active monitoring kind (Client vs Account)
   const mine = CONFIGS.filter(c => (c.kind || "search") === state.kind);
   if (state.client && !mine.some(c => c.name === state.client)) state.client = ""; // selected item isn't this kind
@@ -404,11 +408,14 @@ async function ensureMeta() {
   if (!CONFIGS.length) await loadConfig();
   if (!qbStateOpts.length) {
     try {
-      const s = await (await fetch("/api/stats?kind=" + state.kind)).json();
+      const s = await fjson("/api/stats?kind=" + state.kind);
       qbStateOpts = (s.byState || []).map(r => r.state).filter(Boolean);
       qbCountryOpts = (s.byCountry || []).map(r => r.country).filter(Boolean);
       qbCurrencyOpts = (s.byCurrency || []).map(r => r.currency).filter(Boolean);
-    } catch { /* builder just shows no state options until a monitor tab loads */ }
+    // Retry: these three lists are the builder's State, Country and Salary-currency options, and one
+    // failed request left all three empty for the session — a filter that cannot be built looks like a
+    // filter the app does not support.
+    } catch { retrySoon("qbOpts", ensureMeta); }
   }
   refreshAdvBadges();
 }
@@ -985,7 +992,10 @@ async function ensureTaxonomy() {
   // WHOLE session. sigProducers() next door already gets this right — it returns [] without
   // poisoning its cache, so the next call retries.
   try { fetched = await fjson("/api/signals/taxonomy"); }
-  catch { return { categories: [], types: [] }; }
+  // The empty shape is a genuine fallback — without it, pills render raw type keys, which is
+  // degraded but not untrue. What was missing is the retry: one timeout left the feed's two
+  // filters empty until the next full reload.
+  catch { retrySoon("taxonomy", ensureTaxonomy); return { categories: [], types: [] }; }
   SIG_TAX = fetched;
   SIGNAL_TYPES = SIG_TAX.types.map((t) => [t.type, t.label]);
   SIGNAL_CATEGORIES = SIG_TAX.categories;
@@ -2377,7 +2387,9 @@ function bulkBarSync() {
 async function bulkRun() {
   const domains = [...bulkSC.sel.keys()];
   if (!domains.length) return toast("Pick at least one company first", true);
-  const signals = (await sigProducers()).map(p => p.key);
+  const catalogue = await sigProducers();
+  if (!catalogue) return toast("Couldn\u2019t load the signal types — the engine may be busy. Try again in a moment.", true);
+  const signals = catalogue.map(p => p.key);
   if (!signals.length) return toast("No signal types available", true);
   const n = domains.length;
   const runBtn = $("bulkBarRun"), orig = runBtn.textContent;
@@ -2637,9 +2649,13 @@ function wireJdCells(root) {
 // ---- Reversible "Hide old jobs" — scoped to the current tab (All clients = every search) ----
 let oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 };
 async function refreshOldSummary() {
+  // A failed request used to overwrite this with zeros, and zero is what hides both buttons — so a
+  // timeout silently removed "Restore 3,781 hidden" from the toolbar and left the user believing
+  // there was nothing hidden. Keep the last known counts (they were true when measured) and retry;
+  // inventing a number is worse than showing a slightly stale one.
   try {
-    oldSummary = await (await fetch("/api/jobs/old-summary" + scopeParam())).json();
-  } catch { oldSummary = { days: 30, oldCount: 0, hiddenCount: 0 }; }
+    oldSummary = await fjson("/api/jobs/old-summary" + scopeParam());
+  } catch { retrySoon("oldSummary", refreshOldSummary); return; }
   const hideBtn = $("hideOldBtn"), restoreBtn = $("restoreBtn");
   hideBtn.style.display = oldSummary.oldCount > 0 ? "inline" : "none";
   hideBtn.textContent = `Hide ${fmtNum(oldSummary.oldCount)} old`;
@@ -3829,9 +3845,18 @@ $("wlFile").onchange = async () => {
 };
 // Signal-producer catalog (for the watchlist editor's checkboxes + the Signals view) — cached.
 let SIG_PRODUCERS = null;
+// Returns NULL when the catalogue could not be fetched — never [].
+//
+// [] means "the engine has no signal types", and every caller rendered exactly that: the watchlist
+// editor printed "No signal types available." over a drawer where all 13 belong, and the bulk check
+// refused to run with the same sentence. The engine has never had zero signal types; the request had
+// failed. Reported as a fact about the product, it reads as a broken feature, and it is intermittent
+// — which is the tell nobody gets to see, because the sentence is so definite.
+//
+// The failure is deliberately not cached (SIG_PRODUCERS stays null), so the next call retries.
 async function sigProducers() {
   if (!SIG_PRODUCERS) {
-    try { SIG_PRODUCERS = (await fjson("/api/signals/producers")).items || []; } catch { return []; }
+    try { SIG_PRODUCERS = (await fjson("/api/signals/producers")).items || []; } catch { return null; }
   }
   return SIG_PRODUCERS;
 }
@@ -3859,6 +3884,13 @@ const adRegionLabel = (code) => adRegionItems().find((r) => r.code === code)?.la
 async function renderWlSignals(selected) {
   const box = $("wlSignals"); if (!box) return;
   const items = await sigProducers();
+  // Three outcomes, not two. null = we could not ask; [] = the engine genuinely offers none.
+  if (!items) {
+    box.innerHTML = '<span class="hint">Couldn\u2019t load the signal types — the engine may be busy. <button type="button" class="lnk" data-sig-retry>Try again</button></span>';
+    const b = box.querySelector("[data-sig-retry]");
+    if (b) b.onclick = () => renderWlSignals(selected);
+    return;
+  }
   box.innerHTML = items.length
     ? items.map((p) => `<label data-tip="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" ${selected.includes(p.key) ? "checked" : ""}/> ${esc(p.label)}</label>`).join("")
     : '<span class="hint">No signal types available.</span>';
