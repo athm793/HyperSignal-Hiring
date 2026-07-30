@@ -41,6 +41,22 @@ const GENERIC_TITLE = new Set([
 // rejecting it: cloudflare.com falls through to the domain stem, which is "Cloudflare" anyway.
 const INTERSTITIAL_VENDOR = new Set(["cloudflare", "akamai", "imperva", "incapsula", "sucuri", "fastly", "datadome", "perimeterx"]);
 
+// Website builders and hosts, rejected on the title path for exactly the reason above. A site built
+// on one of these ships a default <title> carrying the BUILDER's name — bay2main.com is titled
+// "Wix" — and that name then becomes the company's identity for every name-keyed producer. Caught
+// on the live data: bay2main.com resolved to "Wix", which matched the App Store seller "WIX.COM,
+// INC." and filed Wix's own app under a freight company as evidence they had shipped one.
+//
+// Same shape as the CDN list, same care: these are real companies with real filings, real layoffs
+// and real apps, so the rejection is title-only. squarespace.com still resolves to "Squarespace"
+// through the domain stem, which is where every one of these falls to.
+const BUILDER_VENDOR = new Set([
+  "wix", "wix.com", "squarespace", "godaddy", "weebly", "shopify", "wordpress", "wordpress.com",
+  "webflow", "duda", "hostinger", "ionos", "jimdo", "site123", "strikingly", "bigcommerce",
+  "blogger", "google sites", "webnode", "zyro", "carrd", "web.com", "network solutions",
+  "sitebuilder", "hostgator", "bluehost", "namecheap", "wpengine", "yola", "homestead",
+]);
+
 /** Is this string usable as a company's identity for name-keyed matching? */
 export function isUsableCompanyName(name: string | null | undefined): boolean {
   // Strip surrounding punctuation before the lookup, or a dangling separator defeats the whole list:
@@ -52,7 +68,9 @@ export function isUsableCompanyName(name: string | null | undefined): boolean {
   return !GENERIC_TITLE.has(s);
 }
 
-function cleanTitle(t: string, domain: string): string {
+/** Exported for tests: this is where the title-path stoplists are enforced, and a guard whose only
+ *  caller does network I/O is a guard nothing can prove. */
+export function cleanTitle(t: string, domain: string): string {
   let s = t.replace(/\s+/g, " ").trim();
   // Titles are usually "Brand | Tagline" or "Tagline | Brand" — the brand can sit on EITHER side
   // (Datadog: "Cloud Monitoring as a Service | Datadog"). Prefer the side that matches the domain
@@ -71,7 +89,8 @@ function cleanTitle(t: string, domain: string): string {
   // Title-only rejection: page furniture anywhere, plus the CDN/bot-wall vendors, which are real
   // companies but are almost never the company whose homepage we asked for. Either way we fall
   // through to the domain stem, which is a far better guess than the wrong company's name.
-  if (!isUsableCompanyName(s) || INTERSTITIAL_VENDOR.has(s.toLowerCase().trim())) return "";
+  const low = s.toLowerCase().trim();
+  if (!isUsableCompanyName(s) || INTERSTITIAL_VENDOR.has(low) || BUILDER_VENDOR.has(low)) return "";
   return s.length >= 2 && s.length <= 80 ? s : "";
 }
 

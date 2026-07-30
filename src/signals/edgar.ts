@@ -20,21 +20,25 @@ const SIGNAL_FORMS: Record<string, { type: string; label: string }> = {
 const RECENT_DAYS = 365; // facts window; signals additionally require post-baseline newness
 
 interface FtsFiling { name: string; cik: string; form: string; date: string; accession: string }
-/** Company name → recent filings of the interesting forms, via EDGAR's official full-text-search
- *  JSON API (efts.sec.gov — the same backend the EDGAR search UI uses; free, no key). One request
- *  returns entity name + CIK + form + date + accession per hit. (The older browse-edgar Atom output
- *  is broken for multi-company results — conformed names come back as Perl "ARRAY(0x…)" garbage.) */
-async function ftsFilings(company: string): Promise<FtsFiling[]> {
-  const url = `https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(`"${company}"`)}&forms=D,8-K,S-1`;
-  const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+
+const jsonGet = async (url: string, ms = 10000): Promise<unknown> => {
+  const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(ms) });
   // THROW, don't return []. Collapsing a 429/5xx into an empty array made "SEC rate-limited us"
   // indistinguishable from "this company has never filed" — and EDGAR rate-limits aggressively.
   if (!res.ok) throw new Error(`EDGAR HTTP ${res.status}`);
-  const data = await res.json() as { hits?: { hits?: Array<{ _source?: Record<string, unknown> }> } };
-  const out: FtsFiling[] = [];
+  return res.json();
+};
+
+/** Company name → the SEC entity that IS this company, via EDGAR's full-text-search JSON API
+ *  (efts.sec.gov — the same backend the EDGAR search UI uses; free, no key). Identity only: the hit
+ *  list is used to find a matching filer and its CIK, never to enumerate its filings. (The older
+ *  browse-edgar Atom output is broken for multi-company results — conformed names come back as Perl
+ *  "ARRAY(0x…)" garbage, which is why FTS is the entry point at all.) */
+async function findFiler(company: string): Promise<{ cik: string; name: string } | null> {
+  const data = await jsonGet(`https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(`"${company}"`)}&forms=D,8-K,S-1`) as
+    { hits?: { hits?: Array<{ _source?: Record<string, unknown> }> } };
   for (const h of data.hits?.hits ?? []) {
-    const s = h._source ?? {};
-    const display = (Array.isArray(s.display_names) ? s.display_names : []).map(String);
+    const display = (Array.isArray(h._source?.display_names) ? h._source!.display_names : []).map(String);
     // display_names look like "Notion Labs, Inc.  (CIK 0001781814)". The filer name and the company
     // name are both ENTITY names, so this is companyEntityMatches (prefix-anchored), NOT the free-text
     // whole-word matcher: that one accepted the filer "Pantera Opportunities Fund SP Stripe" for the
@@ -42,13 +46,52 @@ async function ftsFilings(company: string): Promise<FtsFiling[]> {
     const mine = display.find((d) => companyEntityMatches(company, d.replace(/\s*\(cik.*$/i, "").trim()));
     if (!mine) continue;
     const cik = /\(cik\s+(\d+)\)/i.exec(mine)?.[1] ?? "";
-    const name = mine.replace(/\s*\(cik.*$/i, "").trim();
-    const form = String((s.root_forms as string[] | undefined)?.[0] ?? s.form ?? "");
-    const date = String(s.file_date ?? "");
-    const accession = String(s.adsh ?? "");
-    if (name && form && date && accession) out.push({ name, cik, form, date, accession });
+    if (cik) return { cik, name: mine.replace(/\s*\(cik.*$/i, "").trim() };
   }
-  return out;
+  return null;
+}
+
+/**
+ * CIK → that filer's actual filing history, from data.sec.gov/submissions — the authoritative,
+ * complete, date-ordered list. This is step 2, and until now it did not exist: the producer read
+ * its filings straight out of the full-text-search hit list, which is the wrong instrument for the
+ * job in two ways that were both measured against the live API.
+ *
+ *   1. FTS ranks by RELEVANCE and returns 100 of them. "Cargill" matches 2,989 filings; the 100 that
+ *      come back are dated 2004-2013 and not one falls inside the 365-day window the producer then
+ *      filters to. So a company that filed an 8-K last month was reported as "none of interest in
+ *      12mo". Deere, similarly, holds 182 filings of interest and the FTS page surfaced none of the
+ *      recent ones. For any company with a filing history this was a blanket false negative.
+ *
+ *   2. Worse, that 100 is not stable. Relevance ties reorder between requests, so a filing present
+ *      in one scan can be absent from the next — and the accession numbers in domain_state are the
+ *      baseline. Drop out, come back, and it diffs as brand new: a fabricated "raised capital"
+ *      signal for a filing from years ago. This is the same trap subdomains.ts documents and guards
+ *      with a deterministic sort; here there was nothing deterministic to sort.
+ *
+ * The submissions endpoint answers the question actually being asked — "what has THIS filer filed?"
+ * — with no ranking, no text matching and no truncation inside any window that matters. `recent`
+ * carries the last 1000 filings; older pages under `.files` are not fetched, so a Form D older than
+ * a filer's last 1000 filings is not reported. That bound is real but never wrong: it can only
+ * omit an old raise, never invent one.
+ */
+async function submissionFilings(cik: string, company: string): Promise<{ name: string; rows: FtsFiling[] } | null> {
+  const s = await jsonGet(`https://data.sec.gov/submissions/CIK${cik.padStart(10, "0")}.json`, 12000) as {
+    name?: string; filings?: { recent?: { form?: string[]; filingDate?: string[]; accessionNumber?: string[] } };
+  };
+  const name = String(s.name ?? "").trim();
+  // Re-verify the identity here rather than trusting the CIK alone. The CIK is cached in
+  // domain_state across scans, so one bad match would otherwise be permanent — and this costs a
+  // string comparison against the name the SEC itself holds for that CIK.
+  if (!name || !companyEntityMatches(company, name)) return null;
+  const r = s.filings?.recent ?? {};
+  const forms = r.form ?? [], dates = r.filingDate ?? [], accs = r.accessionNumber ?? [];
+  const rows: FtsFiling[] = [];
+  for (let i = 0; i < forms.length; i++) {
+    const form = String(forms[i] ?? ""), date = String(dates[i] ?? ""), accession = String(accs[i] ?? "");
+    if (form && date && accession) rows.push({ name, cik, form, date, accession });
+  }
+  return { name, rows };
 }
 
 export const edgarProducer: SignalProducer = {
@@ -64,8 +107,24 @@ export const edgarProducer: SignalProducer = {
     // as the definitive `no filings found`, so a rate-limited scan silently told the user a filer
     // had never raised. It also wrote that non-answer into the baseline, so the real filings would
     // later diff as brand new.
-    let filings: FtsFiling[];
-    try { filings = await ftsFilings(company); }
+    const prior = dbGetDomainState(domain, "edgar");
+    let filings: FtsFiling[], filerName: string, filerCik: string;
+    try {
+      // A CIK already established for this domain is reused, so the identity search runs once per
+      // company rather than once per scan. It is not taken on trust: submissionFilings re-checks the
+      // SEC's own name for that CIK against the company and returns null if it no longer matches.
+      const cached = prior.get("cik");
+      let sub = cached ? await submissionFilings(cached, company) : null;
+      if (!sub) {
+        const found = await findFiler(company);
+        if (!found) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [] };
+        sub = await submissionFilings(found.cik, company);
+        if (!sub) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [] };
+        filerCik = found.cik;
+      } else filerCik = cached!;
+      filings = sub.rows;
+      filerName = sub.name;
+    }
     catch (e) { return { facts: { EDGAR: `lookup unavailable (${(e as Error).message}) — will retry next scan` }, signals: [] }; }
     if (!filings.length) return { facts: { EDGAR: `no filings found for "${company}"` }, signals: [] };
 
@@ -75,9 +134,8 @@ export const edgarProducer: SignalProducer = {
       .sort((a, b) => (a.date < b.date ? 1 : -1));
     const recent = interesting.filter((f) => now - new Date(f.date).getTime() <= RECENT_DAYS * 86400e3);
 
-    const filer = interesting[0] ?? filings[0]!; // filings is non-empty (checked above); interesting may be empty
     const facts: Record<string, string> = {
-      "SEC filer": `${filer.name}${filer.cik ? ` (CIK ${filer.cik})` : ""}`,
+      "SEC filer": `${filerName} (CIK ${filerCik})`,
       "Recent filings": recent.length ? recent.slice(0, 4).map((f) => `${f.form} ${f.date}`).join(", ") : "none of interest in 12mo",
     };
     const lastD = interesting.find((f) => f.form.startsWith("D"));
@@ -98,9 +156,8 @@ export const edgarProducer: SignalProducer = {
     // cik-ONLY baseline — nothing but that regex standing between them and a permanently silent
     // producer. CIK parses for all 45 today, so this is latent, not firing. The sentinel removes the
     // dependency entirely rather than leaving it to a regex.
-    const state: Record<string, string> = { _v: "1", ...(filer.cik ? { cik: filer.cik } : {}) };
+    const state: Record<string, string> = { _v: "1", cik: filerCik };
     for (const f of recent) state[`filed:${f.accession}`] = f.form;
-    const prior = dbGetDomainState(domain, "edgar");
     const signals: SignalDraft[] = [];
     if (prior.size > 0) {
       for (const f of recent) {

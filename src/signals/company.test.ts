@@ -3,7 +3,7 @@
 // Run: npx tsx --test src/signals/company.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { companyNameMatches, companyEntityMatches, isUsableCompanyName } from "./company.ts";
+import { companyNameMatches, companyEntityMatches, isUsableCompanyName, cleanTitle } from "./company.ts";
 
 test("rejects short / stem names that are too generic to match safely", () => {
   assert.equal(companyNameMatches("Box", "Dropbox launches new API"), false); // < 4 chars
@@ -210,4 +210,45 @@ test("a mention after a lowercase word is still a mention", () => {
   // mid-sentence mention would be lost.
   assert.equal(companyNameMatches("Stripe", "fintech firm Stripe raises at a $90B valuation"), true);
   assert.equal(companyNameMatches("Expeditors", "logistics group Expeditors expands AOG service"), true);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The title path. resolveCompanyName falls to the homepage <title> when the jobs DB has no company
+// string for the domain, and whatever comes out becomes that company's identity for every
+// name-keyed producer. Two families of title are not a company name, and both were found live.
+// ---------------------------------------------------------------------------------------------
+
+test("a website builder's default title is not the company's name", () => {
+  // bay2main.com is a freight company whose site is built on Wix and titled "Wix". That name
+  // matched the App Store seller "WIX.COM, INC." and Wix's own app was filed as evidence that a
+  // freight forwarder had shipped one. Caught while repairing 135 stored app attributions.
+  assert.equal(cleanTitle("Wix", "bay2main.com"), "");
+  assert.equal(cleanTitle("Squarespace", "someco.com"), "");
+  assert.equal(cleanTitle("GoDaddy", "someco.com"), "");
+  assert.equal(cleanTitle("Shopify", "someco.com"), "");
+});
+
+test("the builder stoplist is title-only — the builders are real companies", () => {
+  // Same care the CDN list takes. Rejecting these everywhere would make Wix unmatchable against
+  // Wix's own funding round. The domain stem is where every one of them lands instead.
+  // (Not "Wix" itself — three characters is under the matcher's distinctiveness floor, which is a
+  // separate rule and would make this test pass for the wrong reason.)
+  assert.equal(companyNameMatches("Shopify", "Shopify raises guidance"), true);
+  assert.equal(companyEntityMatches("Squarespace", "Squarespace, Inc."), true);
+  // And Wix's OWN domain loses nothing by the rejection: the title is refused, the resolver falls
+  // through to the domain stem, and the stem is "Wix".
+  assert.equal(cleanTitle("Wix.com | Create a Website", "wix.com"), "");
+});
+
+test("an interstitial vendor's title is not the company's name either", () => {
+  // The pre-existing half of the same rule, pinned so a refactor of the shared branch can't drop it.
+  assert.equal(cleanTitle("Attention Required! | Cloudflare", "someco.com"), "");
+  assert.equal(cleanTitle("Just a moment...", "someco.com"), "");
+  assert.equal(cleanTitle("Home", "someco.com"), "");
+  assert.equal(cleanTitle("Home |", "someco.com"), "");
+});
+
+test("a real title still survives the stoplists", () => {
+  assert.equal(cleanTitle("Expeditors International", "expeditors.com"), "Expeditors International");
+  assert.equal(cleanTitle("Cloud Monitoring as a Service | Datadog", "datadoghq.com"), "Datadog");
 });

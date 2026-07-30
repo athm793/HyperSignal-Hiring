@@ -10,6 +10,13 @@ import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
 const TTL_HOURS = 12;        // a browser session per domain is heavy — don't re-check within the window
 const PAGE_TIMEOUT = 30000;
+// The Ad Library stops counting at 50,000 and renders "~50,000 results" for anything above it. That
+// number is a CEILING, not a measurement, and it means the keyword search matched so much of the
+// library that nothing about this company can be read from it. Measured on the live data: 43 domains
+// held exactly 50000 — among them a2a-logistics.com, aacb.com and americanbearlogistics.com, none of
+// which is running fifty thousand adverts. Each was flagged "running ads" on the Companies view and
+// showed "50000 active Meta ads" as though it were a fact.
+const RESULT_CAP = 50000;
 
 // Strictly serial: one Ad Library browser session at a time (politeness + the pool is shared
 // with hiring.cafe fallbacks).
@@ -55,22 +62,43 @@ const scopeLabel = (cc: string) => (cc === "ALL" ? "worldwide" : cc);
 const adLibraryUrl = (company: string, cc = adScope()) =>
   `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${encodeURIComponent(cc)}&q=${encodeURIComponent(`"${company}"`)}&search_type=keyword_unordered&media_type=all`;
 
+export const CEILING_NOTE = `too many matches to count — the search hit the Ad Library's ${RESULT_CAP.toLocaleString("en-US")}-result ceiling, so this name is too common a phrase to measure this way`;
+
+/**
+ * Turn the Ad Library page's rendered text into a reading. Pure and exported because this is where
+ * the number the whole producer rests on is actually decided, and welded inside a Playwright
+ * callback there was no way to test it — which is how 43 domains came to hold "50000 active ads".
+ *
+ * `count: null` means UNMEASURABLE, and every caller must treat it as such: no flag, no state write,
+ * no transition. It is not the same as 0.
+ */
+export function parseAdReading(text: string): { count: number | null; note: string } {
+  // "~1,234 results" / "1,234 results" — the count header. "0 results" renders as "No ads match".
+  const m = /[~≈]?\s*([\d,.]+)\s+results?/i.exec(text);
+  if (m) {
+    const n = Number(m[1]!.replace(/[,.]/g, ""));
+    // The ceiling is not a count. Meta stops counting at 50,000 and renders "~50,000 results" for
+    // anything at or above it, which means the keyword search matched a large slice of the entire
+    // library and nothing in it is evidence about this company. Reading it as a measurement put
+    // a2a-logistics.com and americanbearlogistics.com on the Companies view as heavy advertisers.
+    if (n >= RESULT_CAP) return { count: null, note: CEILING_NOTE };
+    return { count: n, note: "result header" };
+  }
+  if (/no ads match|no results found/i.test(text)) return { count: 0, note: "explicit empty" };
+  // Fallback: count ad cards via Library-ID markers in the DOM text.
+  const ids = (text.match(/Library ID:?\s*\d+/gi) ?? []).length;
+  if (ids > 0) return { count: ids, note: "card count (page 1 — lower bound)" };
+  if (/log in|create new account/i.test(text) && text.length < 2000) return { count: null, note: "login wall" };
+  return { count: null, note: "unrecognized page" };
+}
+
 /** Load the public search page for the company and read the active-ad picture from the rendered DOM. */
 async function adLibraryCount(company: string, cc: string): Promise<{ count: number | null; note: string }> {
   const url = adLibraryUrl(company, cc);
   return runPage({ site: "metaads", timeoutMs: PAGE_TIMEOUT }, async (page) => {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: PAGE_TIMEOUT });
     await page.waitForTimeout(4500); // results hydrate client-side
-    const text = await page.evaluate(() => document.body?.innerText ?? "");
-    // "~1,234 results" / "1,234 results" — the count header. "0 results" renders as "No ads match".
-    const m = /[~≈]?\s*([\d,.]+)\s+results?/i.exec(text);
-    if (m) return { count: Number(m[1]!.replace(/[,.]/g, "")), note: "result header" };
-    if (/no ads match|no results found/i.test(text)) return { count: 0, note: "explicit empty" };
-    // Fallback: count ad cards via Library-ID markers in the DOM text.
-    const ids = (text.match(/Library ID:?\s*\d+/gi) ?? []).length;
-    if (ids > 0) return { count: ids, note: "card count (page 1 — lower bound)" };
-    if (/log in|create new account/i.test(text) && text.length < 2000) return { count: null, note: "login wall" };
-    return { count: null, note: "unrecognized page" };
+    return parseAdReading(await page.evaluate(() => document.body?.innerText ?? ""));
   });
 }
 
@@ -92,8 +120,13 @@ export const adActivityProducer: SignalProducer = {
     const priorScope = prior.get("scope") ?? "US"; // rows written before this setting existed were US
     const sameScope = priorScope === cc;
     const checkedAt = prior.get("_checked");
-    if (sameScope && checkedAt && Date.now() - new Date(checkedAt).getTime() < TTL_HOURS * 3600e3) {
-      const n = Number(prior.get("active") ?? 0);
+    const cachedActive = Number(prior.get("active") ?? 0);
+    // The cap guard has to hold on the CACHED path too, not only on a fresh reading. Rows written
+    // before that guard existed still hold 50000, and this branch would keep serving one as a fact
+    // for another 12 hours and re-assert the flag from it.
+    if (sameScope && checkedAt && cachedActive < RESULT_CAP
+        && Date.now() - new Date(checkedAt).getTime() < TTL_HOURS * 3600e3) {
+      const n = cachedActive;
       return { facts: { "Meta ads": `${n} active (${scopeLabel(cc)}, checked <${TTL_HOURS}h ago)` }, signals: [],
         flag: { hit: n > 0, summary: n > 0 ? `${n} active Meta ads` : "no active Meta ads" } };
     }

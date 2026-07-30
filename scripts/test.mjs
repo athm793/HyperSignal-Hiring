@@ -41,6 +41,8 @@ const files = [
   "src/sources/ats.test.ts",
   "src/techDetect.test.ts",
   "src/techSeed.test.ts",
+  "src/signals/adActivity.test.ts",
+  "src/signals/edgar.test.ts",
   "src/signals/velocity.test.ts",
   "src/signals/warn.test.ts",
   "src/signals/appPresence.test.ts",
