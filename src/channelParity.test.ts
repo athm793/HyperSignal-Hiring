@@ -139,3 +139,74 @@ test("no detected technology is an empty list, not null", () => {
   const s = toSignal({ id: "j3", title: "T", company: "C", url: "u", seen_at: null, technologies: null, raw: "{}" }) as Record<string, unknown>;
   assert.deepEqual(s.technologies, []);
 });
+
+// ── the README is a third channel, and it drifts exactly like the other two ───────────────────────
+//
+// The webhook payload is a published contract: someone builds a CRM integration against the example
+// in README.md. A field that ships without being documented is a feature nobody can use, and a field
+// documented after being removed is an integration that breaks on a null nobody expected.
+//
+// Found by running this as a one-off: `matched_at` had been shipping undocumented since it was added,
+// and `technologies` was added in this same sweep. Both are the same silent drift that
+// channelParity.test.ts already guards between code and code — this is the identical set difference
+// between code and the docs, so it stops being a thing anyone has to remember.
+
+/** Every field name in the README's matches.new example, including nested objects. */
+function documentedPayloadFields(): Set<string> {
+  const md = SRC("../README.md");
+  const after = md.split('"event": "matches.new"')[1];
+  assert.ok(after, "the README no longer contains a matches.new example — this test is measuring nothing");
+  const block = after.split("```")[0]!;
+  return new Set([...block.matchAll(/"([a-z_]+)":/g)].map((m) => m[1]!));
+}
+
+test("every field the webhook actually sends is in the README example", () => {
+  // Envelope keys are asserted separately below; this is about the per-signal item.
+  const item = toSignal({
+    id: "j", title: "T", company: "C", domain: "acme.com", location: "Austin, TX", state: "TX",
+    remote: 0, status: "open", url: "u", source: "hiringcafe", posted_at: "2026-07-01",
+    seen_at: "2026-07-02 10:00:00", matched_at: "2026-07-03 10:00:00", matchReason: "corporate",
+    technologies: "React", raw: JSON.stringify({ comp_max: 1, currency: "USD", seniority: "Senior" }),
+  }) as Record<string, unknown>;
+  const flat = (o: Record<string, unknown>, out = new Set<string>()): Set<string> => {
+    for (const [k, v] of Object.entries(o)) {
+      out.add(k);
+      if (v && typeof v === "object" && !Array.isArray(v)) flat(v as Record<string, unknown>, out);
+    }
+    return out;
+  };
+  const doc = documentedPayloadFields();
+  const undocumented = [...flat(item)].filter((k) => !doc.has(k));
+  assert.deepEqual(undocumented, [],
+    `the webhook sends these and README.md never mentions them: ${undocumented.join(", ")}`);
+});
+
+test("the README does not promise a field the webhook stopped sending", () => {
+  // The other direction, and the one that breaks a live integration rather than merely hiding a
+  // feature. Envelope keys are excluded because they are siblings of `signals`, not fields of it.
+  const ENVELOPE = new Set(["event", "schema_version", "client", "delivery_id", "batch", "index",
+    "total", "size", "count", "total_count", "signals"]);
+  const item = toSignal({ id: "j", title: "T", company: "C", domain: "acme.com", url: "u",
+    seen_at: "2026-07-02 10:00:00", matched_at: "2026-07-03 10:00:00", technologies: "React",
+    raw: JSON.stringify({ comp_max: 1, currency: "USD" }) }) as Record<string, unknown>;
+  const flat = (o: Record<string, unknown>, out = new Set<string>()): Set<string> => {
+    for (const [k, v] of Object.entries(o)) {
+      out.add(k);
+      if (v && typeof v === "object" && !Array.isArray(v)) flat(v as Record<string, unknown>, out);
+    }
+    return out;
+  };
+  const sent = flat(item);
+  const phantom = [...documentedPayloadFields()].filter((k) => !ENVELOPE.has(k) && !sent.has(k));
+  assert.deepEqual(phantom, [],
+    `README.md documents these and the webhook does not send them: ${phantom.join(", ")}`);
+});
+
+test("the README's CSV column COUNT matches the export", () => {
+  // A number in prose is the easiest thing in a README to leave behind: it said "15 columns" while
+  // the route emitted 20. Read from the route rather than trusted.
+  const n = jobsCsvCols().length;
+  const claimed = /`GET \/api\/admin\/jobs\/export`,\s*(\d+)\s*columns/.exec(SRC("../README.md"));
+  assert.ok(claimed, "the README no longer states a column count for the jobs export");
+  assert.equal(Number(claimed[1]), n, `README says ${claimed[1]} columns, the route emits ${n}`);
+});

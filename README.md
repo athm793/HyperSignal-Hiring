@@ -149,7 +149,10 @@ against `R&D`-style false positives). Jobs are tagged at ingest and via a one-ti
 - **Import:** Settings → **Technologies** takes a pasted/typed list (one-per-line, or
   `name,category,alias1|alias2`, or a TheirStack CSV) with **merge** or **replace**, then
   re-scans all stored jobs.
-- **Export:** the Jobs-database CSV export includes a **`technologies`** column.
+- **Export + webhook:** the Jobs-database CSV carries a **`technologies`** column, and the
+  `matches.new` webhook carries the same detections as a **`technologies` array** (empty when none
+  were found — never null). This matters most with the monitor-time filter above: a client can
+  require React and, without it, be told about the match but never told what matched.
 
 Endpoints: `GET /api/technologies` (typeahead), `GET /api/jobs/:id/technologies`,
 `GET /api/technologies/leaderboard`, `POST /api/technologies/import`. The dictionary CSV is kept
@@ -435,7 +438,9 @@ delete exactly those rows. Then:
   apply URL, and the scraped **description** (`PATCH /api/admin/jobs/:id`).
 - **Delete** one record (cascades its matches) or **bulk delete** by selection or the current filter.
 - **Bulk** set open/closed by selection or filter; **Export CSV** of the whole filtered set
-  (`GET /api/admin/jobs/export`, 15 columns incl. the full JD).
+  (`GET /api/admin/jobs/export`, 20 columns incl. the full JD, detected technologies, and the
+  hiring.cafe enrichment — seniority, commitment, workplace type and salary). New columns are
+  **appended**, never inserted, so a saved column mapping keeps working.
 
 The bulk endpoints are **fail-closed**: a filter with an unknown key or a malformed advanced-filter
 tree is rejected with 400 (never silently widened), and a filter that matches *everything* requires an
@@ -518,7 +523,9 @@ the results payload). Enrichment fields are `null` for local-source (Craigslist/
       "location": "Austin, TX, United States", "state": "TX", "remote": false,
       "status": "open", "url": "https://jobs.acme.com/cs-specialist", "source": "hiringcafe",
       "posted_at": "2026-06-24T00:00:00.000Z", "first_seen_at": "2026-06-25T09:55:33.712Z",
+      "matched_at": "2026-06-25T09:55:34.001Z",
       "match_reason": "corporate · geo:TX",
+      "technologies": ["React", "Kubernetes"],
       "description": "Full scraped JD text — present for org/watchlist + account-check matches…",
       "requirements_summary": "…", "role_activities": "…",
       "seniority": "Entry Level", "years_experience_min": 0, "job_category": "Customer Service",
