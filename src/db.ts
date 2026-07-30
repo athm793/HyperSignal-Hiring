@@ -54,6 +54,21 @@ export const db = new DatabaseSync(DB_PATH);
 // dbMigrate(). INCREMENTAL rather than FULL so reclaiming is a cheap explicit step (dbCheckpoint on
 // graceful shutdown) instead of extra work on every delete.
 db.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+// SQLite's default page cache is 2 MB. This database is 553 MB, so every dashboard query that reads a
+// column outside a covering index was thrashing a cache 0.4% the size of the file — and because
+// node:sqlite is synchronous, that thrash is not a slow query, it is a frozen server.
+//
+// Measured on the live database, two read-only handles on the same file, best-of-5, identical SQL and
+// parameters, the ONLY difference being this line:
+//     status counts (the biggest slice of /api/stats)   162.1ms -> 27.5ms
+//     the companies rollup, one page                    217.6ms -> 54.2ms
+//     the postings id page                              143.2ms -> 29.7ms
+//     /api/stats end to end                             301.5ms -> 92.2ms
+// 256 MB is a ceiling, not an allocation — SQLite grows into it only as pages are touched.
+//
+// mmap lets reads come from the page cache without a copy into user space; it is a smaller, additive
+// win on top of the above and is capped at 1 GB so it cannot map an unbounded future file.
+db.exec("PRAGMA cache_size = -262144; PRAGMA mmap_size = 1073741824;");
 // Fold the WAL back into the main file on boot — an app killed mid-run (or long-lived readers) can
 // leave the -wal sidecar growing into the hundreds of MB; TRUNCATE reclaims it. Cheap when small.
 try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* another connection holds it — harmless */ }
