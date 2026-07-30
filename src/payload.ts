@@ -34,7 +34,13 @@ export function asIso(v: unknown): string | null {
  *  string `""`, which the escaper then doubled into `""""`, putting quote marks in every empty cell.
  *  Null and undefined are an EMPTY cell, never the text "null". */
 export function csvCell(v: unknown): string {
-  const t = v == null ? "" : String(v);
+  let t = v == null ? "" : String(v);
+  // Formula-injection guard. Every value that reaches here is third-party SCRAPED text — a job title,
+  // a company name, a description — and Excel and Google Sheets execute a cell that begins with
+  // = + - @ (or a leading tab / CR before one). The user opens their own export and the spreadsheet
+  // runs whatever a job board's HTML said. A leading apostrophe is the standard neutraliser: the
+  // spreadsheet treats the cell as text and does not display the quote.
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
   return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
 }
 

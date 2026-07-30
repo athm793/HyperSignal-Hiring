@@ -6,6 +6,7 @@
 import { withPage, jitter, looksBlocked } from "./browser.ts";
 import { makeJob } from "../normalize.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
+import { pageCap } from "./fetchUtil.ts";
 
 const BASE = "https://www.simplyhired.com";
 
@@ -39,7 +40,9 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   const query = String(cfg.query ?? "").trim();
   const location = String(cfg.location ?? "").trim();
   const datePostedDays = cfg.datePostedDays ? Number(cfg.datePostedDays) : 0; // t= max age in days
-  const maxPages = Math.max(1, Number(cfg.maxPages ?? 20)); // follow pages until no 'next' link (or this cap)
+  // Math.max(1, NaN) is NaN, and `1 <= NaN` is false — the floor of 1 did not protect this loop, so a
+  // typo'd maxPages in a client YAML silently disabled the whole source. pageCap validates instead.
+  const maxPages = pageCap(cfg.maxPages, 20); // follow pages until no 'next' link (or this cap)
 
   return withPage({ engine: "firefox", site: "simplyhired", timeoutMs: 45000 }, async (page) => {
     let url = `${BASE}/search?q=${encodeURIComponent(query)}${location ? `&l=${encodeURIComponent(location)}` : ""}${datePostedDays ? `&t=${datePostedDays}` : ""}`;

@@ -289,6 +289,21 @@ const NAMED_ENTITIES: Record<string, string> = {
 export function decodeEntities(s: string | null | undefined): string | null {
   if (!s) return s ?? null;
   if (!s.includes("&")) return s;                       // the overwhelmingly common case, untouched
+  // Repeat until it stops changing. Feeds that HTML-escape an already-escaped field are common (the
+  // WWR description path runs an escaped body through a HTML parser, and RemoteOK does the same), so
+  // one pass turned "NHS Ayrshire &amp;amp; Arran" into "NHS Ayrshire &amp; Arran" — still not the
+  // employer's name, and per the note above, a company whose name carries a literal "&amp;" produces
+  // no signals at all. Capped at 4 rounds: a fixed point is reached in one or two, and the cap means
+  // no crafted input can spin here.
+  let out = s;
+  for (let i = 0; i < 4; i++) {
+    const next = decodeOnce(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+function decodeOnce(s: string): string {
   return s.replace(/&(#x?[0-9a-f]+|[a-z][a-z0-9]{1,9});/gi, (whole, body: string) => {
     if (body[0] === "#") {
       const cp = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);

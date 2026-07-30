@@ -5,7 +5,7 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asIso, publicSource, csvList } from "./payload.ts";
+import { asIso, publicSource, csvList, csvCell } from "./payload.ts";
 
 test("a SQLite timestamp becomes a real UTC instant", () => {
   // Stored as UTC but with no T and no Z, so `new Date(v)` and Excel both read it as LOCAL time —
@@ -47,4 +47,21 @@ test("a JSON-list column renders as a readable cell, not as raw JSON", () => {
   // Malformed JSON shows what is STORED rather than nothing — losing the value to a parse error
   // would be worse than showing it awkwardly.
   assert.equal(csvList('["unterminated'), '["unterminated');
+});
+
+// Every value in a CSV export is third-party SCRAPED text. Excel and Google Sheets execute a cell
+// that begins with = + - @, so an export the user opens on their own machine could run whatever a
+// job board's HTML said. A leading apostrophe neutralises it and is not displayed.
+test("a scraped cell cannot become a spreadsheet formula", () => {
+  assert.equal(csvCell("=1+1"), "'=1+1");
+  assert.equal(csvCell("+44 Recruiting"), "'+44 Recruiting");
+  assert.equal(csvCell("@channel"), "'@channel");
+  assert.equal(csvCell("-Senior Engineer"), "'-Senior Engineer");
+  assert.equal(csvCell('=HYPERLINK("http://x","click")'), `"'=HYPERLINK(""http://x"",""click"")"`,
+    "the guard runs BEFORE quoting, so an injected cell is still valid CSV");
+  // …and an ordinary cell is untouched.
+  assert.equal(csvCell("Senior Engineer"), "Senior Engineer");
+  assert.equal(csvCell("Acme, Inc."), '"Acme, Inc."');
+  assert.equal(csvCell(null), "");
+  assert.equal(csvCell(120000), "120000");
 });

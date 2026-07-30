@@ -51,7 +51,10 @@ export async function fetchWWR(categories: string[] = WWR_DEFAULT): Promise<RawJ
   const cats = categories.filter((c) => WWR_FEEDS[c]);
   const feeds = await Promise.all(cats.map(async (c) => {
     try { return await getText(`https://weworkremotely.com/categories/${WWR_FEEDS[c]}.rss`); }
-    catch { return ""; }
+    // Was a fully empty catch. All five feeds could fail and the adapter would then print a confident
+    // "wwr -> 0 jobs" with NOTHING anywhere saying a request had failed — not even the console, which
+    // its sibling fetchRemoteOK at least writes to. A dead feed and an empty feed must not look alike.
+    catch (e) { console.warn(`[wwr] ${c}: ${(e as Error).message}`); return ""; }
   }));
   const out: RawJob[] = [];
   const seen = new Set<string>();

@@ -10,16 +10,27 @@ import type { Browser, BrowserContext, Page } from "playwright";
 export type Engine = "chromium" | "firefox";
 
 const browsers: Partial<Record<Engine, Browser>> = {};
+// The IN-FLIGHT launch, not the finished Browser. The check-then-act version below tested
+// `browsers[engine]` and then awaited twice before assigning it, so two cold-start callers both saw
+// the empty slot and both launched: the loser's browser was never stored, which means closeBrowsers
+// could never reach it and the process leaked for the lifetime of the server. runPage is explicitly
+// NOT queued (see withPage's comment) and is called concurrently from the hiring.cafe browser lane
+// and two signal producers, so the race is reachable on any cold boot.
+const launching: Partial<Record<Engine, Promise<Browser>>> = {};
 
-async function getBrowser(engine: Engine): Promise<Browser> {
-  if (browsers[engine]) return browsers[engine]!;
-  const pw = await import("playwright");
-  const launcher = engine === "firefox" ? pw.firefox : pw.chromium;
-  browsers[engine] = await launcher.launch({
-    headless: true,
-    args: engine === "chromium" ? ["--disable-blink-features=AutomationControlled", "--no-sandbox"] : [],
-  });
-  return browsers[engine]!;
+function getBrowser(engine: Engine): Promise<Browser> {
+  const open = browsers[engine];
+  if (open) return Promise.resolve(open);
+  return (launching[engine] ??= (async () => {
+    const pw = await import("playwright");
+    const launcher = engine === "firefox" ? pw.firefox : pw.chromium;
+    const b = await launcher.launch({
+      headless: true,
+      args: engine === "chromium" ? ["--disable-blink-features=AutomationControlled", "--no-sandbox"] : [],
+    });
+    browsers[engine] = b;
+    return b;
+  })().finally(() => { delete launching[engine]; }));  // a FAILED launch must be retryable
 }
 
 // ── Optional anti-detect engine (experimental A/B) ──
@@ -33,18 +44,21 @@ async function getBrowser(engine: Engine): Promise<Browser> {
 // locale/geolocation coherent with the host's real (residential) IP.
 export const USE_CAMOUFOX = (process.env.BROWSER_ENGINE ?? "").toLowerCase() === "camoufox";
 let camoufoxBrowser: Browser | undefined;
-async function getCamoufox(): Promise<Browser> {
-  if (camoufoxBrowser) return camoufoxBrowser;
-  const pkg: string = "camoufox-js"; // `: string` defeats literal narrowing → not statically resolved (optional dep)
-  let mod: { Camoufox: (opts: Record<string, unknown>) => Promise<Browser> };
-  try {
-    mod = (await import(pkg)) as typeof mod;
-  } catch {
-    throw new Error("BROWSER_ENGINE=camoufox but camoufox-js isn't installed. Run: npm i camoufox-js && npx camoufox-js fetch");
-  }
-  camoufoxBrowser = await mod.Camoufox({ headless: true, os: "windows", geoip: true });
-  console.log("[browser] Camoufox anti-detect engine active (BROWSER_ENGINE=camoufox)");
-  return camoufoxBrowser;
+let camoufoxLaunching: Promise<Browser> | undefined;   // same race, same fix as getBrowser above
+function getCamoufox(): Promise<Browser> {
+  if (camoufoxBrowser) return Promise.resolve(camoufoxBrowser);
+  return (camoufoxLaunching ??= (async () => {
+    const pkg: string = "camoufox-js"; // `: string` defeats literal narrowing → not statically resolved (optional dep)
+    let mod: { Camoufox: (opts: Record<string, unknown>) => Promise<Browser> };
+    try {
+      mod = (await import(pkg)) as typeof mod;
+    } catch {
+      throw new Error("BROWSER_ENGINE=camoufox but camoufox-js isn't installed. Run: npm i camoufox-js && npx camoufox-js fetch");
+    }
+    camoufoxBrowser = await mod.Camoufox({ headless: true, os: "windows", geoip: true });
+    console.log("[browser] Camoufox anti-detect engine active (BROWSER_ENGINE=camoufox)");
+    return camoufoxBrowser;
+  })().finally(() => { camoufoxLaunching = undefined; }));
 }
 
 // Sequential queue — concurrency 1 so we never run two browser sessions at once.
@@ -132,6 +146,10 @@ export function looksBlocked(html: string, status?: number): boolean {
 
 /** Close browsers (call on shutdown; safe to skip in long-running process). */
 export async function closeBrowsers(): Promise<void> {
-  for (const b of Object.values(browsers)) await b?.close().catch(() => {});
+  for (const k of Object.keys(browsers) as Engine[]) {
+    await browsers[k]?.close().catch(() => {});
+    delete browsers[k];   // a closed Browser left in the map is handed to the next runPage
+  }
   await camoufoxBrowser?.close().catch(() => {});
+  camoufoxBrowser = undefined;
 }

@@ -2,7 +2,7 @@
 // search page returns `li.cl-static-search-result` rows with plain fetch + browser
 // headers (probed June 2026). Parsed with cheerio; no browser automation needed.
 import * as cheerio from "cheerio";
-import { getText, BROWSER_UA } from "./fetchUtil.ts";
+import { getText, BROWSER_UA, pageCap } from "./fetchUtil.ts";
 import { makeJob } from "../normalize.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
@@ -54,7 +54,10 @@ export async function craigslistAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   const cities = (cfg.cities as string[]) ?? [];
   const category = (cfg.category as string) ?? "jjj";
   const queries = (cfg.queries as string[]) ?? [""];
-  const maxPages = Number(cfg.maxPages ?? 10); // safety cap; loop stops when a page yields no new posts
+  // pageCap, not bare Number(): `Number("abc")` is NaN and `0 < NaN` is false, so a typo in a
+  // hand-written clients/*.yaml made this source fetch ZERO pages and return zero jobs, with no error
+  // anywhere — indistinguishable from "nothing matched this week".
+  const maxPages = pageCap(cfg.maxPages, 10); // safety cap; loop stops when a page yields no new posts
   // native filters: employment_type (1=FT,2=PT,3=contract,4=employee-choice), radius via postal+distance
   const ep = new URLSearchParams();
   for (const t of (cfg.employment_type as (string | number)[]) ?? []) ep.append("employment_type", String(t));

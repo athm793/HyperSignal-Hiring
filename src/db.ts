@@ -2966,12 +2966,21 @@ export function dbUpdateJob(id: string, fields: Record<string, unknown>): boolea
 }
 /** Delete one job + its matches. */
 export function dbDeleteJob(id: string): boolean {
-  db.prepare("DELETE FROM matches WHERE job_id = ?").run(id);
-  db.prepare("DELETE FROM job_origins WHERE job_id = ?").run(id);
-  db.prepare("DELETE FROM job_technologies WHERE job_id = ?").run(id);
-  if (ftsReady) ftsDel!.run(id);
-  const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
-  return Number(res.changes) > 0;
+  // ONE transaction across all five tables — the same rule dbBulkDeleteJobs and dbPurgeOldJobs
+  // already follow, and this single-item path was the one that did not. Anything that interrupted
+  // the sequence (an exception, a kill, the auto-shutdown timer) left a job whose matches, tech tags,
+  // origins or FTS row were already gone — and an orphaned FTS row still MATCHes a fuzzy search, so
+  // a deleted job walks back onto the screen.
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM matches WHERE job_id = ?").run(id);
+    db.prepare("DELETE FROM job_origins WHERE job_id = ?").run(id);
+    db.prepare("DELETE FROM job_technologies WHERE job_id = ?").run(id);
+    if (ftsReady) ftsDel!.run(id);
+    const res = db.prepare("DELETE FROM raw_jobs WHERE id = ?").run(id);
+    db.exec("COMMIT");
+    return Number(res.changes) > 0;
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 /** Bulk-delete jobs (+ their matches / origins / tech / FTS rows) by explicit ids OR by a filter.
  *  Returns count removed.

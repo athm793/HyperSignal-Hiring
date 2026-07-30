@@ -47,7 +47,11 @@ const COUNTRY_NAMES: Array<[string, string]> = [
 /** World cities that identify a country on their own. Used to resolve an ambiguous trailing code
  *  ("Berlin, DE") and a bare city ("London"). US cities are deliberately NOT here — an unmatched
  *  city falls through to null, which leaves the existing US behaviour untouched. */
-const CITY_COUNTRY: Record<string, string> = {
+// Object.create(null), not {}. These maps are indexed with UNTRUSTED text straight off a scrape, and
+// a plain object literal inherits Object.prototype — so countryFromLocation("constructor") returned a
+// JavaScript FUNCTION where an ISO country code was expected, and that value flowed into the job's
+// country column. Verified by execution. A null-prototype object has no inherited keys to hit.
+const CITY_COUNTRY: Record<string, string> = Object.assign(Object.create(null), {
   london: "GB", manchester: "GB", birmingham: "GB", leeds: "GB", glasgow: "GB", edinburgh: "GB", bristol: "GB", cambridge: "GB", oxford: "GB",
   dublin: "IE", cork: "IE",
   berlin: "DE", münchen: "DE", munich: "DE", hamburg: "DE", frankfurt: "DE", köln: "DE", cologne: "DE", stuttgart: "DE", düsseldorf: "DE", leipzig: "DE",
@@ -80,7 +84,7 @@ const CITY_COUNTRY: Record<string, string> = {
   johannesburg: "ZA", "cape town": "ZA", pretoria: "ZA", lagos: "NG", abuja: "NG", nairobi: "KE", cairo: "EG",
   "tel aviv": "IL", jerusalem: "IL", haifa: "IL",
   dubai: "AE", "abu dhabi": "AE", riyadh: "SA", jeddah: "SA", doha: "QA", "kuwait city": "KW",
-};
+});
 
 /** ccTLD → country, and the reverse (which TLDs to try for a company hinted to a country). */
 export const CC_TLDS: Record<string, string[]> = {
@@ -96,7 +100,7 @@ export const CC_TLDS: Record<string, string[]> = {
   IL: ["co.il"], AE: ["ae"], SA: ["com.sa"], QA: ["qa"], KW: ["com.kw"], LU: ["lu"], MT: ["com.mt"], CY: ["com.cy"],
 };
 const TLD_TO_CC: Record<string, string> = (() => {
-  const m: Record<string, string> = {};
+  const m: Record<string, string> = Object.create(null);   // same untrusted-key rule as CITY_COUNTRY
   for (const [cc, tlds] of Object.entries(CC_TLDS)) for (const t of tlds) if (!(t in m)) m[t] = cc;
   return m;
 })();

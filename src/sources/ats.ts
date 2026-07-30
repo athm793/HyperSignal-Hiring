@@ -150,7 +150,18 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
   const pages = opts?.existenceOnly ? 1 : Math.max(1, opts?.maxPages ?? 25);
   let truncated = false;
   for (let page = 0; page < pages; page++) {
-    const data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
+    // Per-page, not per-board. getJson throws on any non-2xx or timeout, and with no catch inside the
+    // loop a 429 on page 12 of 25 discarded the 1,200 postings already in `out` — atsAdapter then
+    // turned the throw into an empty array, so a large board intermittently reported ZERO jobs
+    // instead of 1,200. Keep what was collected and stop, which is what craigslist already does.
+    let data: Record<string, any> | undefined;
+    try {
+      data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
+    } catch (e) {
+      console.warn(`[ats] smartrecruiters:${slug} page ${page} failed (${(e as Error).message}) — keeping the ${out.length} postings already read`);
+      if (page === 0) throw e;   // nothing collected yet: let the adapter report the failure
+      break;
+    }
     const items = Array.isArray(data?.content) ? data.content : [];
     for (const j of items) {
       if (!j?.id || !j?.name) continue;

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fixMojibake, extractDomain, isPlatformDomain, decodeEntities, makeJob } from "./normalize.ts";
+import { countryFromLocation, countryFromDomain } from "./geo.ts";
 
 // The repair has to be safe in BOTH directions. Failing to fix garbled text is a cosmetic bug;
 // "fixing" text that was already correct is data corruption, so most of these guard that side.
@@ -214,4 +215,27 @@ test("an unknown or malformed entity stays literal rather than becoming junk", (
   assert.equal(decodeEntities("&#0;"), "&#0;");
   assert.equal(decodeEntities("&#xD800;"), "&#xD800;", "a lone surrogate is not a scalar value");
   assert.equal(decodeEntities("&#x110000;"), "&#x110000;", "past the last code point");
+});
+
+// A feed that HTML-escapes an already-escaped field leaves "&amp;amp;", and one decoding pass turns
+// that into "&amp;" — still not the employer's name. It matters more than it looks: `company` is the
+// identity every name-keyed producer matches on, so a company carrying a literal "&amp;" silently
+// produces no signals at all. The module's own docblock names this exact employer.
+test("double-encoded entities decode all the way", () => {
+  assert.equal(decodeEntities("NHS Ayrshire &amp;amp; Arran"), "NHS Ayrshire & Arran");
+  assert.equal(decodeEntities("Compass Logistics &amp;amp;amp; Marine"), "Compass Logistics & Marine");
+  // …and text that merely LOOKS doubled is not over-decoded.
+  assert.equal(decodeEntities("Tom &amp; Jerry"), "Tom & Jerry");
+  assert.equal(decodeEntities("100&percnt;"), "100&percnt;", "an unknown entity still stays literal");
+});
+
+// These maps are indexed with untrusted scraped text. As plain object literals they inherited
+// Object.prototype, so a location segment equal to a prototype key returned a FUNCTION where an ISO
+// country code was expected — and that value went on to be written to the job's country column.
+test("a prototype key is not a country", () => {
+  for (const s of ["constructor", "__proto__", "valueOf", "toString", "hasOwnProperty"]) {
+    const cc = countryFromLocation(s);
+    assert.ok(cc === null || typeof cc === "string", `countryFromLocation(${s}) returned a ${typeof cc}`);
+  }
+  assert.equal(countryFromDomain("acme.constructor"), null);
 });
