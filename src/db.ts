@@ -1998,6 +1998,33 @@ export function dbSetStar(id: string, starred: boolean): boolean | null {
 // the OLD row, so `json_extract(raw, …)` here would recompute from the blob being replaced.
 const upgradeDesc = db.prepare("UPDATE raw_jobs SET raw = ?, description = ?, comp_max = json_extract(?, '$.comp_max') WHERE id = ? AND (description IS NULL OR description = '')");
 
+/**
+ * The same idea for the EMPLOYER DOMAIN, which had no equivalent and needed one badly.
+ *
+ * A re-sighting carries a domain the stored row may not have. An /org/<domain> scan always knows the
+ * domain — it is the thing being scraped — while the same posting first seen through a keyword search
+ * usually does not, because its apply URL is an ATS host that extractDomain deliberately refuses.
+ * Without this, the row keeps whatever it was born with forever: touchJob updates last_seen_at and
+ * status and nothing else.
+ *
+ * That "forever" is not hypothetical. 12,708 rows in the live database — 6,162 of them from /org/
+ * scans, which is to say rows that were stamped CORRECTLY at insert — hold an empty domain today,
+ * blanked by the destructive re-derive this file's own backfill comment describes. The re-derive was
+ * fixed on 2026-07-29, but a fix stops the bleeding; it does not put the data back. And nothing else
+ * could: the safe rule now skips a stored "" rather than overwrite it, and touchJob ignored the
+ * domain, so every future scrape of those exact jobs would carry the right domain and throw it away.
+ *
+ * A job with no domain is invisible to everything keyed on domain — it matches no watchlist, counts
+ * toward no company's hiring velocity, and appears under no account. iHeartMedia's 631 stored
+ * postings and Nexstar's 596 currently attach to nothing at all.
+ *
+ * STRICTLY A FILL, never a correction. It writes only when the stored value is NULL or empty, so a
+ * domain we already believe is never overwritten by a weaker later reading — the same "replace only
+ * what is provably wrong" rule dbBackfillDomains follows, and the reason the FedEx rows survived
+ * there. The empty-string guard on the parameter keeps a source with no domain from writing one.
+ */
+const learnDomain = db.prepare("UPDATE raw_jobs SET domain = ? WHERE id = ? AND ? <> '' AND (domain IS NULL OR domain = '')");
+
 /** Insert a job if new (and stamp last_seen_at); if it already exists, refresh last_seen_at.
  *  Returns true when it was newly inserted (not a dupe). App-wide dedup: a posting already stored
  *  under a different row (another source/board with the same canonical dedup_key) is treated as a
@@ -2007,8 +2034,9 @@ export function upsertJob(j: RawJob): boolean {
   const rawStr = JSON.stringify(j.raw ?? null);
   const desc = rawDescription(rawStr);
   const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
-  if (canon) { // dupe of an existing posting → touch it, and let it learn a description it lacked
+  if (canon) { // dupe of an existing posting → touch it, and let it learn what it lacked
     (j.status === "closed" ? touchClosed : touchJob).run(canon.id);
+    learnDomain.run(j.domain ?? "", canon.id, j.domain ?? "");
     // A row that just LEARNED a description is the case retagTech exists for: the insert path
     // tagged the pre-enrichment summary, and this is where the full text arrives.
     if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, canon.id).changes) > 0) { ftsSyncFromRow(canon.id); retagTech(canon.id); }
@@ -2020,6 +2048,7 @@ export function upsertJob(j: RawJob): boolean {
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
     (j.status === "closed" ? touchClosed : touchJob).run(j.id);
+    learnDomain.run(j.domain ?? "", j.id, j.domain ?? "");   // an /org/ re-scan knows the domain a keyword hit didn't
     if (desc && Number(upgradeDesc.run(rawStr, desc, rawStr, j.id).changes) > 0) retagTech(j.id);
     ftsSyncFromRow(j.id);
   } else {
