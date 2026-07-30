@@ -79,27 +79,56 @@ function geoAllowed(job: RawJob, locations: HcPlace[] | undefined): boolean {
   if (job.remote) return true;
   const loc = (job.location ?? "").toLowerCase();
   const st = (job.state ?? "").toUpperCase();
+  // Resolved once, not per component: the country the JOB is in, as far as anything can tell.
+  const jobCc = job.country ?? countryFromLocation(job.location);
+
   for (const p of locations) {
     const comps = p.address_components ?? [];
+    const pick = (t: string) => comps.find((c) => c.types?.includes(t));
+    const country = pick("country");
+    const region = pick("administrative_area_level_1");
+    const locality = pick("locality") ?? pick("postal_town") ?? pick("administrative_area_level_2");
+
+    // The country is a GATE on this place, not an alternative way to satisfy it. Every component
+    // used to be tested independently and any hit passed the job, which broke two ways at once:
+    // "Berlin, CT" and "Berlin, New Hampshire" matched a search for Berlin, GERMANY on the bare city
+    // name, and "Hamburg, Germany" matched it too because the place's own country component said
+    // Germany and that alone was enough. Selecting a city filtered no more narrowly than selecting
+    // its country.
+    if (country) {
+      const want = (country.short_name ?? "").toUpperCase() === "UK" ? "GB" : (country.short_name ?? "").toUpperCase();
+      const long = (country.long_name ?? "").toLowerCase();
+      if (jobCc) {
+        if (jobCc !== want) continue;            // confidently a different country — this place cannot match
+      } else if (want === "US") {
+        // Unknown country, US wanted: a US state token or an explicit "United States" is the only
+        // evidence available. Consistent with geo.ts's rule that unknown never means US by default.
+        if (!(st || /united states|usa|u\.s\./.test(loc))) continue;
+      } else if (!(long && loc.includes(long))) {
+        continue;                                 // unknown country, and the name is not in the text
+      }
+    }
+
+    // Inside an agreed country, the place is satisfied at its MOST SPECIFIC level. A place with a
+    // locality means that town, not the whole nation it sits in.
+    if (locality) {
+      const long = (locality.long_name ?? "").toLowerCase();
+      if (long && loc.includes(long)) return true;
+      continue;
+    }
+    if (region) {
+      const short = (region.short_name ?? "").toUpperCase();
+      const long = (region.long_name ?? "").toLowerCase();
+      if (st && short === st) return true;
+      if (long && loc.includes(long)) return true;
+      continue;
+    }
+    if (country) return true;                     // country-level place, and the gate above agreed
+    // No recognised component at all — fall back to the old any-name-in-the-text behaviour rather
+    // than silently rejecting a place shape we do not understand.
     for (const c of comps) {
       const long = (c.long_name ?? "").toLowerCase();
-      const short = (c.short_name ?? "");
-      if (c.types?.includes("country")) {
-        // Compare real country to real country. The old code tested the raw 2-letter code as a word
-        // anywhere in the location, so a search for Germany ("DE") matched "Wilmington, DE" and a
-        // search for India ("IN") matched every "…, IN" US posting. countryFromLocation only answers
-        // when it is sure, so an unknown location still falls through to the US text test below.
-        const want = short.toUpperCase() === "UK" ? "GB" : short.toUpperCase();
-        const jobCc = job.country ?? countryFromLocation(job.location);
-        if (jobCc) { if (jobCc === want) return true; }
-        else if (want === "US") { if (st || /united states|usa|u\.s\./.test(loc)) return true; }
-        else if (long && loc.includes(long)) return true;
-      } else if (c.types?.includes("administrative_area_level_1")) { // state/region
-        if (st && short.toUpperCase() === st) return true;
-        if (long && loc.includes(long)) return true;
-      } else if (long && loc.includes(long)) { // locality / county
-        return true;
-      }
+      if (long && loc.includes(long)) return true;
     }
   }
   return false;
