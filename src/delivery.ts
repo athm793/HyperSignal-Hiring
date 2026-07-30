@@ -18,7 +18,7 @@ export function isRealtime(client: ClientConfig): boolean {
 // private to this file, which is exactly how the two channels drifted: the ISO fix was made here and
 // the exports kept shipping SQLite's "YYYY-MM-DD HH:MM:SS" for the same fields.
 
-function toSignal(r: Record<string, unknown>) {
+export function toSignal(r: Record<string, unknown>) {
   let raw: Record<string, unknown> = {};
   try { const p = r.raw ? JSON.parse(String(r.raw)) : null; if (p && typeof p === "object") raw = p as Record<string, unknown>; } catch { /* non-JSON / "null" → keep {} */ }
   const num = (v: unknown) => (typeof v === "number" ? v : null);
@@ -239,6 +239,26 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
   return sent;
 }
 
+/**
+ * Which webhook a signal type goes to. Extracted and exported because getting this wrong sends one
+ * customer's funding alerts to another customer's endpoint, and inline in the loop below there was
+ * no way to test the precedence at all.
+ *
+ * Lookup order is legacy-first so no existing config silently reroutes when categories landed:
+ * legacy family → exact type → CATEGORY (the new, preferred key) → the client's default webhook.
+ * "" means no sink: the signal is dashboard-only and gets marked delivered.
+ *
+ * Own-property lookups only. `routes` is parsed from the client's YAML, so a key of "constructor"
+ * or "toString" would otherwise resolve to a function off Object.prototype, and `.trim()` on it
+ * throws mid-delivery — taking down the whole cycle for every other signal in the batch.
+ */
+export function resolveSignalRoute(type: string, routes: Record<string, string>, defaultHook: string): string {
+  const own = (k: string): string | undefined =>
+    (Object.prototype.hasOwnProperty.call(routes, k) ? routes[k] : undefined);
+  const hook = own(legacyFamily(type)) ?? own(type) ?? own(categoryOf(type)) ?? defaultHook;
+  return String(hook ?? "").trim();
+}
+
 export async function deliverSignals(client: ClientConfig): Promise<number> {
   const rows = getUndeliveredSignals(client.name);
   if (!rows.length) return 0;
@@ -255,10 +275,7 @@ export async function deliverSignals(client: ClientConfig): Promise<number> {
   const groups = new Map<string, Array<Record<string, unknown>>>();
   const unrouted: number[] = [];
   for (const r of rows) {
-    // Lookup order is legacy-first so no existing config silently reroutes when categories land:
-    // legacy family → exact type → CATEGORY (the new, preferred key) → the client's default webhook.
-    const hook = (routes[legacyFamily(String(r.type))] ?? routes[String(r.type)]
-      ?? routes[categoryOf(String(r.type))] ?? defaultHook).trim();
+    const hook = resolveSignalRoute(String(r.type), routes, defaultHook);
     if (!hook) { unrouted.push(Number(r.id)); continue; }
     const g = groups.get(hook) ?? []; g.push(r); groups.set(hook, g);
   }
