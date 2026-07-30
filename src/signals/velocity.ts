@@ -59,7 +59,12 @@ export const velocityProducer: SignalProducer = {
     const rows = db.prepare(
       `SELECT title, location, status, COALESCE(posted_at, seen_at) AS at, seen_at AS seen FROM raw_jobs WHERE domain = ?`,
     ).all(domain) as Array<{ title: string; location: string | null; status: string | null; at: string; seen: string }>;
-    if (!rows.length) return { facts: { "Jobs on record": "0" }, signals: [] };
+    // "We have no postings for this domain" is a DEFINITIVE answer to "are they hiring hard?" — no —
+    // and it is answered from our own table, so it can never be a failed lookup. Returning no flag
+    // filed the company as UNKNOWN instead: absent from the "hiring hard" filter and absent from its
+    // negative, with no chip in the Companies "Why now" column saying so. 1,146 of the 1,280 domains
+    // on the live watchlist land here, so the velocity filter was effectively answering for 134.
+    if (!rows.length) return { facts: { "Jobs on record": "0" }, signals: [], flag: { hit: false, summary: "No postings on record" } };
 
     const now = Date.now();
     const ts = (s: string) => new Date(s.includes("T") ? s : s.replace(" ", "T") + "Z").getTime();

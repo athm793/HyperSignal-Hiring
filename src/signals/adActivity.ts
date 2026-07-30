@@ -186,6 +186,8 @@ export const adActivityProducer: SignalProducer = {
         const why = !handles.fetched ? "their website could not be read"
           : (!handles.facebook && !handles.instagram) ? "their website links no Facebook or Instagram profile"
           : "no Ad Library advertiser page matches the profile their website links to";
+        // no-flag: without an advertiser page nothing about their advertising was read at all, so
+        // "no ads" would be an invention. This is the "could not determine" contract in ./types.ts.
         return { facts: { "Meta ads": `no advertiser page identified — ${why}` }, signals: [] };
       }
       pageId = r.page.pageId; pageName = r.page.name; via = r.via;
@@ -200,7 +202,7 @@ export const adActivityProducer: SignalProducer = {
     }
 
     // A zero under a COUNTRY-SCOPED search is not a verdict: the company may advertise heavily
-    // elsewhere. Report it as undetermined — no flag (the indeterminate contract in ./types.ts) and
+    // elsewhere. no-flag: undetermined, per the indeterminate contract in ./types.ts — and
     // no baseline write, so a later worldwide reading can't look like "they just started".
     if (result.count === 0 && cc !== "ALL") {
       return { facts: { "Meta ads": `none active in ${cc} — other regions not checked` }, signals: [] };

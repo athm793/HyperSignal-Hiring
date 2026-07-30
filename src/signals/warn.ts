@@ -163,6 +163,9 @@ export const warnProducer: SignalProducer = {
     try { rows = await warnRows(); } catch { return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] }; }
     if (!rows.length) return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] };
     const cq = squash(company);
+    // no-flag: below the distinctiveness floor the match was never RUN, so this is "we couldn't
+    // look", not "there are no notices". Saying no here would clear a real layoff notice for a
+    // company whose resolved name happens to be three letters. 24 domains on the live watchlist.
     if (cq.length < 4) return { facts: { WARN: "name too short to match safely" }, signals: [] };
     // A WARN filer name is a registered employer name, so this is entity-to-entity: exact squashed
     // equality (handles punctuation/suffix noise), else a word-bounded prefix match. The free-text

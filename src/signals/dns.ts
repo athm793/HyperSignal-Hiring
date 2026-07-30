@@ -140,7 +140,8 @@ export const dnsProducer: SignalProducer = {
 
     if (!resolvedAnything && !Object.keys(state).length) {
       // Total DNS failure (or a parked/no-mail domain): report, and DON'T touch stored state —
-      // a transient resolver hiccup must never fabricate "tool removed" diffs.
+      // a transient resolver hiccup must never fabricate "tool removed" diffs. And no-flag: for the
+      // same reason: a resolver that answered nothing has not established that they run no tools.
       return { facts: Object.keys(facts).length ? facts : { DNS: "no MX/SPF records found" }, signals: [] };
     }
 

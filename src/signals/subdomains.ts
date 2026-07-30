@@ -73,7 +73,12 @@ export const subdomainsProducer: SignalProducer = {
     const checkedAt = prior.get("_checked");
     if (checkedAt && Date.now() - new Date(checkedAt).getTime() < TTL_HOURS * 3600e3) {
       const n = [...prior.keys()].filter((k) => k.startsWith("sub:")).length;
-      return { facts: { "Subdomains": `${n} known (checked <${TTL_HOURS}h ago)` }, signals: [] };
+      // The cache HAS the answer, so it says it. Returning no flag here made the flag depend on the
+      // TTL happening to be expired at the moment of the scan: a domain re-checked inside 24h — which
+      // is every domain during a busy day — kept whatever flag it had, or kept none at all if it had
+      // never been given one. Same conclusion as the live exit below, from the same stored subdomains.
+      return { facts: { "Subdomains": `${n} known (checked <${TTL_HOURS}h ago)` }, signals: [],
+        flag: { hit: n >= NOTABLE_SUBDOMAINS, summary: n ? `${n} subdomain${n === 1 ? "" : "s"}` : "no subdomains in certificate transparency logs" } };
     }
     const all = await serial(() => fetchSubdomains(domain));
     if (all == null) {

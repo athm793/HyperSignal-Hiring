@@ -99,7 +99,10 @@ export const companiesHouseProducer: SignalProducer = {
     if (!number) {
       const noMatchAt = prior.get("noMatch");
       if (noMatchAt && Date.now() - new Date(noMatchAt).getTime() < RESEARCH_DAYS * 86400e3) {
-        return { facts: { "Companies House": "no UK company match (re-checks weekly)" }, signals: [] };
+        // Same answer as the live no-match exit below, so it says the same thing. Staying silent here
+        // meant the flag was only ever written on the one scan in seven that actually re-searched.
+        return { facts: { "Companies House": "no UK company match (re-checks weekly)" }, signals: [],
+          flag: { hit: false, summary: "No UK company match" } };
       }
       let hit: { number: string; title: string } | null;
       try { hit = await resolveCompanyNumber(company, key); }

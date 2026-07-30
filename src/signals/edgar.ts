@@ -94,6 +94,14 @@ async function submissionFilings(cik: string, company: string): Promise<{ name: 
   return { name, rows };
 }
 
+// The two determinate NEGATIVES this producer can reach before its main exit. They are named here,
+// beside each other, because the distinction that matters in this file is not negative-vs-positive
+// but MEASURED-vs-UNKNOWN: "the SEC has no such filer" is an answer and belongs in the flag, while
+// "EDGAR returned a 503" is not and must leave the previous answer alone. Every exit below is
+// commented with which of the two it is.
+const NOT_A_FILER = { hit: false, summary: "Not an SEC filer" } as const;
+const NO_RECENT_FILINGS = { hit: false, summary: "No recent SEC filings of interest" } as const;
+
 export const edgarProducer: SignalProducer = {
   key: "edgar",
   label: "SEC filings (funding)",
@@ -101,6 +109,7 @@ export const edgarProducer: SignalProducer = {
   needsCompany: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
+    // No flag: without a name nothing was measured, so leave the last real answer standing.
     if (!company) return { facts: { EDGAR: "no company name resolved" }, signals: [] };
     // A lookup that FAILED is not a company with no filings. Every other producer distinguishes
     // these two ("unavailable — will retry next scan" vs a real measurement); EDGAR reported both
@@ -117,16 +126,20 @@ export const edgarProducer: SignalProducer = {
       let sub = cached ? await submissionFilings(cached, company) : null;
       if (!sub) {
         const found = await findFiler(company);
-        if (!found) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [] };
+        if (!found) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [], flag: NOT_A_FILER };
         sub = await submissionFilings(found.cik, company);
-        if (!sub) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [] };
+        if (!sub) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [], flag: NOT_A_FILER };
         filerCik = found.cik;
       } else filerCik = cached!;
       filings = sub.rows;
       filerName = sub.name;
     }
+    // NO flag here, deliberately, and this is the whole point of the distinction: a lookup that
+    // FAILED must leave whatever the last real measurement said, not overwrite it with "no".
     catch (e) { return { facts: { EDGAR: `lookup unavailable (${(e as Error).message}) — will retry next scan` }, signals: [] }; }
-    if (!filings.length) return { facts: { EDGAR: `no filings found for "${company}"` }, signals: [] };
+    // A filer we found, holding zero filings, is the same conclusion the success path reaches when
+    // none of its filings are recent — so it says the same thing rather than saying nothing.
+    if (!filings.length) return { facts: { EDGAR: `no filings found for "${company}"` }, signals: [], flag: NO_RECENT_FILINGS };
 
     const now = Date.now();
     const interesting = filings
@@ -179,6 +192,6 @@ export const edgarProducer: SignalProducer = {
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "edgar", state); // readonly probe: don't consume the diff baseline
     return { facts, signals,
-      flag: { hit: recent.length > 0, summary: recent.length ? `Recent SEC filing: ${recent[0]!.form} ${recent[0]!.date}` : "No recent SEC filings of interest" } };
+      flag: recent.length ? { hit: true, summary: `Recent SEC filing: ${recent[0]!.form} ${recent[0]!.date}` } : NO_RECENT_FILINGS };
   },
 };

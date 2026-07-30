@@ -101,6 +101,8 @@ export const techStackProducer: SignalProducer = {
     // because dbReplaceDomainState deletes every key when handed an empty object. The !res.ok branch
     // above already reasons this way for a non-2xx; the three sibling producers all guard it too
     // (appPresence "Object.keys(state).length", atsSwitch "if (haveNow)", dns's wipe comment).
+    // ...and no-flag: for the same reason, zero detections is not a measurement of "no tech",
+    // so it must leave whatever the last real scan concluded rather than overwrite it with a no.
     if (!found.length) return { facts, signals: [] };
 
     const prior = dbGetDomainState(domain, "tech");
