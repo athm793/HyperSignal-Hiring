@@ -4,7 +4,7 @@
 // a config produces, and whether a bad config fails LOUDLY rather than quietly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildFetchTimers } from "./scheduler.ts";
+import { buildFetchTimers, deliveryWarnings } from "./scheduler.ts";
 import type { ClientConfig } from "./types.ts";
 
 const cfg = (extra: Partial<ClientConfig>): ClientConfig =>
@@ -60,4 +60,53 @@ test("a one-off in the future arms; one in the past does NOT fire late", () => {
 test("cron passthrough validates", () => {
   assert.equal(count(cfg({ schedule: { mode: "cron", expr: "0 */4 * * *" } as never })), 1);
   assert.equal(count(cfg({ schedule: { mode: "cron", expr: "every 4 hours please" } as never })), 0);
+});
+
+// ── Delivery config: every way a client can silently deliver nothing ──────────────────────────
+//
+// isRealtime() treats any mode that is not the literal "realtime" as scheduled, and that one test
+// gates deliver() in ingest.ts and deliverSignals() here. Off realtime, the digest cron is the only
+// remaining sink — so a missing or malformed cron means matches and signals queue up forever.
+//
+// The original check caught only a schedule that was present and malformed. Omitting it entirely
+// gave the identical outcome and logged nothing, and it is the likelier mistake: the dashboard always
+// writes mode "realtime", so a non-realtime mode arrives only by hand-editing YAML.
+
+const warns = (delivery: unknown): string[] => deliveryWarnings(cfg({ delivery } as Partial<ClientConfig>));
+
+test("a realtime client is never warned about delivery", () => {
+  assert.deepEqual(warns({ mode: "realtime", webhook_url: "https://e.com/h" }), []);
+  assert.deepEqual(warns(undefined), [], "an absent delivery block defaults to realtime");
+  assert.deepEqual(warns({ webhook_url: "https://e.com/h" }), [], "an absent mode defaults to realtime");
+});
+
+test("scheduled with a valid cron is silent — it has a working sink", () => {
+  assert.deepEqual(warns({ mode: "scheduled", schedule: "0 9 * * *", webhook_url: "https://e.com/h" }), []);
+});
+
+test("scheduled with NO schedule is warned about — this was the silent case", () => {
+  const w = warns({ mode: "scheduled", webhook_url: "https://e.com/h" });
+  assert.equal(w.length, 1, `expected exactly one warning, got ${JSON.stringify(w)}`);
+  assert.match(w[0]!, /no delivery\.schedule is set/);
+  assert.match(w[0]!, /queue up undelivered/, "the warning must state the consequence, not just the fault");
+});
+
+test("scheduled with a MALFORMED schedule is still warned about", () => {
+  const w = warns({ mode: "scheduled", schedule: "not a cron", webhook_url: "https://e.com/h" });
+  assert.equal(w.length, 1);
+  assert.match(w[0]!, /not a valid cron/);
+});
+
+test("an unrecognised mode is called out separately from the schedule", () => {
+  // "manual" and "realtim" both read as deliberate to a human and as scheduled to isRealtime(). The
+  // schedule can be perfectly valid and the client still not do what its author asked for, so this
+  // is its own warning rather than a branch of the schedule check.
+  const typo = warns({ mode: "realtim", schedule: "0 9 * * *", webhook_url: "https://e.com/h" });
+  assert.equal(typo.length, 1, `a valid cron leaves only the mode complaint: ${JSON.stringify(typo)}`);
+  assert.match(typo[0]!, /neither "realtime" nor "scheduled"/);
+
+  // Both faults at once produce both warnings — neither hides the other.
+  const both = warns({ mode: "manual", webhook_url: "https://e.com/h" });
+  assert.equal(both.length, 2, `expected both warnings, got ${JSON.stringify(both)}`);
+  assert.ok(both.some((s) => /no delivery\.schedule/.test(s)) && both.some((s) => /neither/.test(s)));
 });

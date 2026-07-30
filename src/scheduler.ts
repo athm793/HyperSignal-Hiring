@@ -24,6 +24,35 @@ const MIN_INTERVAL_MS = 60_000;  // floor arbitrary intervals at 1 min so a typo
  *  cron passthrough. Nothing fires at boot; the first run is at the next scheduled moment. */
 // Exported for tests only. The timer COUNT is the whole contract — zero means the client silently
 // never runs — and it is not observable any other way without waiting for wall-clock time.
+/**
+ * Every way a client's delivery config can end up delivering NOTHING, in silence.
+ *
+ * isRealtime() treats any mode other than the literal "realtime" as scheduled, and that single test
+ * gates deliver() in ingest.ts and deliverSignals() in the scheduler. Once a client is off realtime,
+ * the digest cron is the only remaining sink — so if that cron is missing or malformed, matches and
+ * signals queue up forever with nothing written to the log.
+ *
+ * The original check caught only a schedule that was present and malformed. Omitting the schedule
+ * entirely produces the identical outcome and said nothing at all, and it is the likelier mistake:
+ * the dashboard always writes mode "realtime", so a non-realtime mode can only arrive by hand-editing
+ * YAML — precisely where a forgotten or mistyped field goes unnoticed.
+ *
+ * Returned rather than logged so the rules can be tested; startScheduler prints them.
+ */
+export function deliveryWarnings(client: ClientConfig): string[] {
+  if (isRealtime(client)) return [];
+  const out: string[] = [];
+  const mode = client.delivery?.mode;
+  const digest = client.delivery?.schedule?.trim();
+  if (!digest) out.push(`delivery mode is "${mode}" but no delivery.schedule is set — NO digest will be sent and matches will queue up undelivered`);
+  else if (!cron.validate(digest)) out.push(`delivery schedule "${digest}" is not a valid cron — NO digest will be sent and matches will queue up undelivered`);
+  // A mode this code does not recognise is almost certainly a typo ("realtim", "manual"). Its effect
+  // is to silently switch off the delivery the author was asking for, so name it separately: the
+  // schedule may be perfectly valid and the client still not behave as intended.
+  if (mode !== "scheduled") out.push(`delivery.mode "${mode}" is neither "realtime" nor "scheduled" — treating it as scheduled, which disables delivery on fetch`);
+  return out;
+}
+
 export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[] {
   const sched = client.schedule;
   const log = (desc: string) => console.log(`[scheduler] ${client.name} ${desc}`);
@@ -176,15 +205,10 @@ export function startSchedules(clients: ClientConfig[]): number {
       console.warn(`[scheduler] ${client.name} is ACTIVE but has no working schedule — it will never fetch on its own. Fix its schedule, or use the Fetch button to run it manually.`);
     }
 
+    for (const w of deliveryWarnings(client)) console.warn(`[scheduler] ${client.name}: ${w}`);
     const digest = client.delivery?.schedule?.trim();
-    if (!isRealtime(client) && digest && !cron.validate(digest)) {
-      // Silently dropping this meant a scheduled-digest client kept matching jobs and never sent
-      // them: the webhook was configured, the delivery mode said "scheduled", and the queue just
-      // grew. Fail closed, but say it out loud.
-      console.warn(`[scheduler] ${client.name} delivery schedule "${digest}" is not a valid cron — NO digest will be sent and matches will queue up undelivered`);
-    }
-    if (!isRealtime(client) && client.delivery?.schedule && cron.validate(client.delivery.schedule)) {
-      tasks.push(cron.schedule(client.delivery.schedule, async () => {
+    if (!isRealtime(client) && digest && cron.validate(digest)) {
+      tasks.push(cron.schedule(digest, async () => {
         try {
           const sent = await deliver(client);
           const sentSig = client.signals?.length ? await deliverSignals(client) : 0;
@@ -192,7 +216,7 @@ export function startSchedules(clients: ClientConfig[]): number {
         } catch (e) { console.error(`[deliver] ${client.name} digest failed: ${(e as Error).message}`); }
       }));
       n++;
-      console.log(`[scheduler] delivery digest @${client.name} on "${client.delivery.schedule}"`);
+      console.log(`[scheduler] delivery digest @${client.name} on "${digest}"`);
     }
   }
   return n;
