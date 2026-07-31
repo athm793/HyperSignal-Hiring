@@ -25,15 +25,32 @@ export const HC_OPTIONS = {
     ["experience_asc", "Least experience"], ["experience_desc", "Most experience"],
   ] as Array<[string, string]>,
   // hiring.cafe's grouped department taxonomy (group -> leaf values that go into searchState.departments)
+  //
+  // The list was 37 values and hiring.cafe classifies jobs into more than that. Found by comparing the
+  // offered options against the job_category actually stored on 26,965 rows: 15 values appeared that
+  // nothing here offered, so 328 jobs sat in categories no user could ask for — and once departments
+  // are enforced locally, those jobs are also rejected by any selection, with no way to include them.
+  //
+  // Each of the 15 was then put to hiring.cafe as searchState.departments to find out whether it is a
+  // real FILTER value or merely a label it puts on jobs. 14 came back with results that were 100% in
+  // the requested category, so they are real and are added below. The 15th, "Transportation",
+  // returned zero jobs — accepted-but-empty and rejected look identical from here, so it is left out
+  // rather than offered on a guess.
+  //
+  // Several sit next to a near-twin ("Finance" beside "Finance and Accounting", "Software
+  // Engineering" beside "Software Development"). That duplication is hiring.cafe's taxonomy, not
+  // ours, and they classify different jobs — dropping either one makes those jobs unreachable. They
+  // are placed adjacent to their sibling so the pairing is visible in the menu.
   departments: {
-    "Engineering & Technology": ["Software Development", "Information Technology", "Engineering", "Data and Analytics", "Product Management", "Design", "Quality Assurance", "Project and Program Management"],
-    "Business & Operations": ["Business Operations", "Legal and Compliance", "Finance and Accounting", "Human Resources", "Administrative & Clerical Support"],
+    "Engineering & Technology": ["Software Development", "Software Engineering", "Information Technology", "Technology", "Engineering", "Data and Analytics", "Product Management", "Design", "Quality Assurance", "Quality", "Project and Program Management"],
+    "Business & Operations": ["Business Operations", "Operations", "Legal and Compliance", "Finance and Accounting", "Finance", "Accounting", "Consulting Services", "Retail and Wholesale", "Human Resources", "Administrative & Clerical Support"],
     "Sales & Marketing": ["Sales", "Marketing", "Communications and Public Affairs", "Business Development"],
-    "Healthcare": ["Healthcare Services - Advanced Practice", "Healthcare Services - Allied Health", "Healthcare Services - Nursing", "Healthcare Services - Pharmacy", "Healthcare Services - Veterinary"],
+    "Creative & Media": ["Creative and Art Services", "Media and Communications"],
+    "Healthcare": ["Healthcare Services - Advanced Practice", "Healthcare Services - Allied Health", "Healthcare Services - Nursing", "Healthcare Services - Pharmacy", "Healthcare Services - Veterinary", "Healthcare"],
     "Customer & Social Services": ["Customer Service", "Social Services"],
-    "Skilled Trades": ["Skilled Trades - Construction", "Skilled Trades - Mechanical and Electrical", "Skilled Trades - Manufacturing and Industrial", "Skilled Trades - Maintenance and Repair", "Skilled Trades - General Labor"],
-    "Transportation & Logistics": ["Transportation Services", "Supply Chain / Logistics / Procurement"],
-    "Other": ["Education services", "Research and Development (R&D)", "Food and Beverage Services", "Protective Services", "Custodial Services", "Environment, Health, and Safety"],
+    "Skilled Trades": ["Skilled Trades - Construction", "Skilled Trades - Mechanical and Electrical", "Skilled Trades - Manufacturing and Industrial", "Manufacturing", "Skilled Trades - Maintenance and Repair", "Skilled Trades - General Labor"],
+    "Transportation & Logistics": ["Transportation Services", "Transportation and Logistics", "Supply Chain / Logistics / Procurement"],
+    "Other": ["Education services", "Research and Development (R&D)", "Research and Development", "Food and Beverage Services", "Protective Services", "Custodial Services", "Environment, Health, and Safety"],
   } as Record<string, string[]>,
 } as const;
 

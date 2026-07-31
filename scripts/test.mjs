@@ -26,6 +26,7 @@ const files = [
   "src/normalize.test.ts",
   "src/payload.test.ts",
   "src/channelParity.test.ts",
+  "src/hcOptionsParity.test.ts",
   "src/uiHonesty.test.ts",
   "src/delivery.test.ts",
   "src/domainBackfill.test.ts",
