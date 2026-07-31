@@ -14,6 +14,7 @@ import { foldDiacritics, stripLegalSuffix } from "../geo.ts";
 import { dbGetAtsBoards, dbSaveAtsProbe } from "../db.ts";
 import { resolveCompanyName, isUsableCompanyName } from "../signals/company.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
+import { reportDegraded } from "./degraded.ts";
 
 // Vendors are probed in two waves (see discoverAtsBoards): the three US-centric ones first, and the
 // four with heavy non-US usage only when those find nothing — so an existing US-only watchlist pays
@@ -158,7 +159,8 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
     try {
       data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
     } catch (e) {
-      console.warn(`[ats] smartrecruiters:${slug} page ${page} failed (${(e as Error).message}) — keeping the ${out.length} postings already read`);
+      const m = `smartrecruiters:${slug} stopped at page ${page} (${(e as Error).message}) — kept the ${out.length} postings already read`;
+      console.warn(`[ats] ${m}`); reportDegraded(m);
       if (page === 0) throw e;   // nothing collected yet: let the adapter report the failure
       break;
     }
@@ -186,7 +188,10 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
   }
   // Not on a discovery probe: that deliberately reads one page, so "there is more" is the expected
   // answer, not a truncation worth reporting.
-  if (truncated && !opts?.existenceOnly) console.warn(`[ats] smartrecruiters:${slug} hit the ${pages}-page ceiling at ${out.length} postings — the board has more`);
+  if (truncated && !opts?.existenceOnly) {
+    const m = `smartrecruiters:${slug} hit the ${pages}-page ceiling at ${out.length} postings — the board has more`;
+    console.warn(`[ats] ${m}`); reportDegraded(m);
+  }
   if (!opts?.existenceOnly) await enrichSmartRecruitersDescriptions(slug, out);
   return out;
 }
@@ -213,7 +218,8 @@ async function enrichSmartRecruitersDescriptions(slug: string, jobs: RawJob[]): 
   if (!SR_DESC_MAX || !jobs.length) return;
   const targets = jobs.slice(0, SR_DESC_MAX);
   if (jobs.length > SR_DESC_MAX) {
-    console.warn(`[ats] smartrecruiters:${slug} fetched ${jobs.length} postings but only the first ${SR_DESC_MAX} got a description (SR_DESC_MAX)`);
+    const m = `smartrecruiters:${slug} fetched ${jobs.length} postings but only the first ${SR_DESC_MAX} got a description (SR_DESC_MAX)`;
+    console.warn(`[ats] ${m}`); reportDegraded(m);
   }
   let next = 0;
   const worker = async () => {
@@ -719,7 +725,11 @@ export async function atsAdapter(cfg: SourceConfig): Promise<RawJob[]> {
     console.log(`[ats] ${vendor}:${slug} → ${jobs.length} jobs`);
     return await nameTheEmployer(jobs, domain, vendor, slug);
   } catch (e) {
-    console.warn(`[ats] ${vendor}:${slug} failed: ${(e as Error).message}`);
+    // The board answered on discovery and now does not. Returning [] here is what made a broken
+    // ATS lane indistinguishable from a company that stopped hiring — and dbSweepClosed(14) then
+    // closes that source's whole open inventory two weeks later.
+    const m = `${vendor}:${slug} failed: ${(e as Error).message}`;
+    console.warn(`[ats] ${m}`); reportDegraded(m);
     return [];
   }
 }

@@ -67,6 +67,7 @@ export const techStackProducer: SignalProducer = {
   label: "Website tech stack",
   description: "Fingerprints the homepage (webappanalyzer patterns) — detects the tools a site runs and alerts on adds/removals.",
   flagged: true,
+  filterable: false,   // 100% of checked domains hit — see SignalProducer.filterable
   async check(domain, ctx): Promise<ProducerResult> {
     if (ctx.stop?.()) return { facts: {}, signals: [] };
     let html = "", headers: Record<string, string> = {};

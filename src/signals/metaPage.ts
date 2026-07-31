@@ -20,7 +20,7 @@
 //
 // Then the ads themselves come from view_all_page_id + search_type=page, which returns that
 // advertiser's ads and nothing else, so the count means what the UI says it means.
-import { safeFetch } from "../safeFetch.ts";
+import { safeFetch, assertPublicUrl } from "../safeFetch.ts";
 import { runPage } from "../sources/browser.ts";
 import type { BrowserContext, Page } from "playwright";
 
@@ -165,6 +165,12 @@ async function tierFetch(domain: string, timeoutMs: number): Promise<{ facebook?
 
 async function tierBrowser(domain: string): Promise<{ facebook?: string; instagram?: string } | null> {
   try {
+    // page.goto does not go through safeFetch, so this is the one outbound navigation in the module
+    // with no private-IP rule on it. `domain` comes from a watchlist or an uploaded check list — text
+    // the app did not author — so a host resolving to 127.0.0.1 or a LAN address would have the
+    // headless browser fetch an internal page on the user's own network. The plain-fetch tier above
+    // is already guarded because safeFetch applies this same check; the browser fallback was not.
+    await assertPublicUrl(`https://${domain}`);
     return await runPage({ site: "sitehandles", timeoutMs: 15000 }, async (page) => {
       await page.goto(`https://${domain}`, { waitUntil: "domcontentloaded", timeout: 12000 });
       return extractHandlesFromHtml(await page.content());

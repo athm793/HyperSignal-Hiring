@@ -1,4 +1,5 @@
 import { getAdapter } from "./sources/index.ts";
+import { collectDegraded } from "./sources/degraded.ts";
 import { db, upsertJob, upsertMatch, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
@@ -185,7 +186,12 @@ export function backfillMatches(clients: ClientConfig[]): number {
   return step.value;
 }
 
-export interface SourceStats { type: string; owner: string; fetched: number; fresh: number; matched: number; error?: string; }
+export interface SourceStats {
+  type: string; owner: string; fetched: number; fresh: number; matched: number; error?: string;
+  /** This run worked but was INCOMPLETE — a board rejected, a feed dead, a cap hit. See
+   *  src/sources/degraded.ts for why "zero jobs" must not be the only thing a broken scraper says. */
+  warnings?: string[];
+}
 
 /**
  * Run one source once. New jobs are matched against EVERY active client
@@ -198,10 +204,13 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
   if (!adapter) return { type: source.type, owner, fetched: 0, fresh: 0, matched: 0, error: "no adapter" };
 
   let fetched = 0, fresh = 0, matched = 0;
+  let degraded: string[] = [];
   try {
     // Scheduled runs fetch incrementally (newest-first + stop at the first fully-stored page);
     // manual fetches keep full depth.
-    const jobs = await adapter(scheduled ? { ...source, incremental: true } : source);
+    const { result: jobs, warnings } = await collectDegraded(() =>
+      adapter(scheduled ? { ...source, incremental: true } : source));
+    degraded = warnings;
     fetched = jobs.length;
     const matchedNew: RawJob[] = [];
     // Process in CHUNKS: each chunk runs inside one transaction (one fsync instead of one per job —
@@ -238,10 +247,10 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
     }
     await enrichJobDescriptions(matchedNew); // full JDs for new matches → dashboard + webhook
   } catch (e) {
-    return { type: source.type, owner, fetched, fresh, matched, error: (e as Error).message };
+    return { type: source.type, owner, fetched, fresh, matched, error: (e as Error).message, ...(degraded.length ? { warnings: degraded } : {}) };
   }
-  console.log(`[ingest] ${label.padEnd(24)} fetched=${fetched} new=${fresh} matched=${matched}`);
-  return { type: source.type, owner, fetched, fresh, matched };
+  console.log(`[ingest] ${label.padEnd(24)} fetched=${fetched} new=${fresh} matched=${matched}${degraded.length ? ` DEGRADED: ${degraded.length}` : ""}`);
+  return { type: source.type, owner, fetched, fresh, matched, ...(degraded.length ? { warnings: degraded } : {}) };
 }
 
 export interface FetchProgress {
@@ -329,8 +338,11 @@ export async function runClientSources(
       try { await deliver(client); }
       catch (e) { console.error(`[deliver] ${client.name}: ${(e as Error).message} (matches saved; webhook will retry next run)`); }
     }
+    // Every source's degradation notes roll up onto the run, so 'this fetch was incomplete' is
+    // visible in the Fetch history rather than only in a console line nobody reads.
+    const warnings = sources.flatMap((s) => s?.warnings ?? []);
     fetchDone(key, { fetched, fresh, matched });
-    dbFinishRun(runId, { fetched, fresh, matched });
+    dbFinishRun(runId, { fetched, fresh, matched, warnings });
     return { fetched, fresh, matched, sources };
   } catch (e) {
     fetchDone(key, { fetched, fresh, matched }, (e as Error).message);

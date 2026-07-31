@@ -794,6 +794,22 @@ async function loadSystem(opts) {
   loadRuns(opts);          // a background System refresh must not blank the run history either
   loadTechLeaderboard();
 }
+// A run has THREE outcomes, not two. "ok" and "error" were the only ones rendered, so a fetch where a
+// board was rejected, a feed was dead or a page cap was hit looked identical to a clean run that
+// genuinely found nothing — and the adapters swallow their own failures, so "found 0 jobs" was the
+// only thing the user ever saw. src/sources/degraded.ts is the channel; this is where it surfaces.
+function runResultChip(r) {
+  if (r.error) return `<span class="chip closed" data-tip="${esc(r.error)}">error</span>`;
+  if (!r.finishedAt) return '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">live</span>';
+  let warns = [];
+  try { warns = JSON.parse(r.warnings || "[]"); } catch { warns = []; }
+  if (warns.length) {
+    const tip = `This fetch worked but was incomplete:\n\n${warns.slice(0, 8).join("\n")}${warns.length > 8 ? `\n… and ${warns.length - 8} more` : ""}`;
+    return `<span class="chip" style="background:var(--warn-soft,#fef3c7);color:var(--warn,#92400e)" data-tip="${esc(tip)}">incomplete ${warns.length}</span>`;
+  }
+  return '<span class="chip open">ok</span>';
+}
+
 async function loadRuns(opts) {
   maybeSkeleton(opts, "runsRows", 8, runs.limit);
   const p = new URLSearchParams({ limit: runs.limit, offset: runs.offset, sort: runs.sort, dir: runs.dir });
@@ -815,7 +831,7 @@ async function loadRuns(opts) {
       <td style="font-variant-numeric:tabular-nums">${fmtNum(r.fresh)}</td>
       <td style="font-variant-numeric:tabular-nums">${fmtNum(r.matched)}</td>
       <td style="white-space:nowrap">${r.finishedAt ? fmtDur(r.durationSec) : '<span style="color:var(--accent)">running…</span>'}</td>
-      <td>${r.error ? `<span class="chip closed" data-tip="${esc(r.error)}">error</span>` : (r.finishedAt ? '<span class="chip open">ok</span>' : '<span class="chip" style="background:var(--accent-soft);color:var(--accent)">live</span>')}</td>
+      <td>${runResultChip(r)}</td>
     </tr>`).join("");
   wireSortHeaders("#viewSystem thead", "data-rsort", () => runs.sort, () => runs.dir,
     (k, dir) => { runs.sort = k; runs.dir = dir; runs.offset = 0; loadRuns(); });
@@ -4691,7 +4707,11 @@ const SIGNAL_FILTER_LABEL = {
 async function loadFilterableSignals() {
   let items;
   try { items = (await fjson("/api/signals/producers")).items || []; } catch { return; } // keep the default
-  const flagged = items.filter((p) => p.flagged);
+  // `filterable`, not `flagged`. A producer can write a current-state flag that is true for nearly
+  // every domain — tech is 100%, dns 90% — and offering that as a filter returns the unfiltered
+  // list, which reads as a result rather than as a filter that did nothing. Older builds of the
+  // API do not send the field, so fall back to `flagged` rather than emptying the control.
+  const flagged = items.filter((p) => (p.filterable ?? p.flagged));
   if (!flagged.length) return;   // a registry that answered nothing must not empty the control
   FILTERABLE_SIGNALS = flagged.map((p) => [p.key, SIGNAL_FILTER_LABEL[p.key] || p.label]);
   // Rebuild both widgets in place. The selection arrays are shared by reference, so anything already

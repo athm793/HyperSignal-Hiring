@@ -4,6 +4,7 @@
 // local Craigslist/SimplyHired tier). Free, public, own-IP — no keys, no cost.
 import { load } from "cheerio";
 import { makeJob } from "../normalize.ts";
+import { reportDegraded } from "./degraded.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0; +local hiring-signal tool)";
@@ -54,7 +55,7 @@ export async function fetchWWR(categories: string[] = WWR_DEFAULT): Promise<RawJ
     // Was a fully empty catch. All five feeds could fail and the adapter would then print a confident
     // "wwr -> 0 jobs" with NOTHING anywhere saying a request had failed — not even the console, which
     // its sibling fetchRemoteOK at least writes to. A dead feed and an empty feed must not look alike.
-    catch (e) { console.warn(`[wwr] ${c}: ${(e as Error).message}`); return ""; }
+    catch (e) { const m = `weworkremotely/${c}: ${(e as Error).message}`; console.warn(`[wwr] ${m}`); reportDegraded(m); return ""; }
   }));
   const out: RawJob[] = [];
   const seen = new Set<string>();
@@ -89,8 +90,13 @@ export async function remoteBoardsAdapter(cfg: SourceConfig): Promise<RawJob[]> 
   const boards = Array.isArray(cfg.boards) ? (cfg.boards as unknown[]).map(String) : [];
   const jobs: RawJob[] = [];
   const tasks: Promise<RawJob[]>[] = [];
-  if (boards.includes("remoteok")) tasks.push(fetchRemoteOK().catch((e) => { console.warn(`[remoteok] ${e.message}`); return []; }));
-  if (boards.includes("wwr")) tasks.push(fetchWWR(Array.isArray(cfg.wwrCategories) ? (cfg.wwrCategories as string[]) : undefined).catch((e) => { console.warn(`[wwr] ${e.message}`); return []; }));
+  const swallow = (label: string) => (e: Error) => {
+    const m = `${label}: ${e.message}`;
+    console.warn(`[${label}] ${e.message}`); reportDegraded(m);   // a dead board must not read as an empty one
+    return [] as RawJob[];
+  };
+  if (boards.includes("remoteok")) tasks.push(fetchRemoteOK().catch(swallow("remoteok")));
+  if (boards.includes("wwr")) tasks.push(fetchWWR(Array.isArray(cfg.wwrCategories) ? (cfg.wwrCategories as string[]) : undefined).catch(swallow("wwr")));
   for (const list of await Promise.all(tasks)) jobs.push(...list);
   console.log(`[remoteboards] ${boards.join("+")} → ${jobs.length} jobs`);
   return jobs;

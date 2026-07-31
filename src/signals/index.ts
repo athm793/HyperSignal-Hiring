@@ -41,7 +41,34 @@ export const producerByKey = (key: string): SignalProducer | undefined => SIGNAL
 /** Run a watchlist's enabled producers over its domains, recording NEW signals attributed to the
  *  client. Serial per domain with an event-loop yield between domains (producers are DB/CPU work;
  *  the fetch-heavy ones bound their own network concurrency internally). Returns new-signal count. */
+// One signal scan per watchlist at a time.
+//
+// This function is reachable from three places at once — the scheduler tick, the "Check signals now"
+// button, and the save-config path — and it had no claim of any kind. Two overlapping scans of the
+// same watchlist walk the same domains and hit the same diff producers, and a diff producer commits
+// its new baseline INSIDE its own check() while the caller records the resulting signals separately.
+// Interleave two of those over one domain and the second scan consumes a baseline the first had
+// already advanced: the change is not delayed, it is gone. The same class the per-scan cap fix above
+// deals with, arriving through concurrency instead of a ceiling.
+//
+// A Set of client names, not a mutex library: the guard is a claim taken before the first await and
+// released in a finally, which is the same shape runClientSources already uses for fetches.
+const scanning = new Set<string>();
+
 export async function runClientSignals(client: ClientConfig): Promise<number> {
+  if (scanning.has(client.name)) {
+    console.log(`[signals] ${client.name}: a scan is already running — skipping this trigger`);
+    return 0;
+  }
+  scanning.add(client.name);
+  try {
+    return await runClientSignalsInner(client);
+  } finally {
+    scanning.delete(client.name);
+  }
+}
+
+async function runClientSignalsInner(client: ClientConfig): Promise<number> {
   const enabled = (client.signals ?? []).filter((k) => producerByKey(k));
   const domains = (client.search?.orgDomains ?? []).map((d) => normalizeOrgDomain(String(d ?? ""))).filter(Boolean);
   if (!enabled.length || !domains.length) return 0;

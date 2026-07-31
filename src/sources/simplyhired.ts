@@ -7,6 +7,7 @@ import { withPage, jitter, looksBlocked } from "./browser.ts";
 import { makeJob } from "../normalize.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 import { pageCap } from "./fetchUtil.ts";
+import { reportDegraded } from "./degraded.ts";
 
 const BASE = "https://www.simplyhired.com";
 
@@ -54,7 +55,8 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
       await page.waitForTimeout(2500);
       const html = await page.content();
       if (looksBlocked(html, resp?.status())) {
-        console.warn(`[simplyhired] "${query}" — blocked at page ${pageN} (DataDome) — returning ${all.length} so far`);
+        const m = `simplyhired "${query}" blocked at page ${pageN} (DataDome) — returning the ${all.length} found so far`;
+        console.warn(`[simplyhired] ${m}`); reportDegraded(m);
         break;
       }
 

@@ -170,7 +170,11 @@ db.exec(`
     fetch_key TEXT, client TEXT, kind TEXT,
     started_at TEXT DEFAULT (datetime('now')), finished_at TEXT,
     fetched INTEGER DEFAULT 0, fresh INTEGER DEFAULT 0, matched INTEGER DEFAULT 0,
-    error TEXT
+    error TEXT,
+    -- A run that WORKED but was incomplete: a board rejected, a feed dead, a page cap hit. Distinct
+    -- from the error column, which means the whole run failed. Without this the only trace of a
+    -- broken scraper was a console.warn nobody reads, and the run rendered as a clean "found 0 jobs".
+    warnings TEXT
   );
   CREATE TABLE IF NOT EXISTS ats_boards (
     domain TEXT NOT NULL,
@@ -391,6 +395,12 @@ reconcileOrphanedRuns();
 {
   const cols = db.prepare("PRAGMA table_info(raw_jobs)").all() as { name: string }[];
   const has = (n: string) => cols.some((c) => c.name === n);
+  // fetch_runs.warnings, for databases created before it existed. Same additive, gated shape as
+  // every migration in this block — see the CREATE TABLE for what it records and why it is not `error`.
+  {
+    const runCols = db.prepare("PRAGMA table_info(fetch_runs)").all() as { name: string }[];
+    if (!runCols.some((c) => c.name === "warnings")) db.exec("ALTER TABLE fetch_runs ADD COLUMN warnings TEXT");
+  }
   if (!has("domain")) db.exec("ALTER TABLE raw_jobs ADD COLUMN domain TEXT");
   if (!has("status")) db.exec("ALTER TABLE raw_jobs ADD COLUMN status TEXT DEFAULT 'open'");
   if (!has("last_seen_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN last_seen_at TEXT");
@@ -1380,13 +1390,17 @@ export function dbJobKnown(id: string): boolean {
 
 // ---- Fetch-run history + health (the System panel) ----
 const insRun = db.prepare("INSERT INTO fetch_runs (fetch_key, client, kind) VALUES (?, ?, ?)");
-const finRun = db.prepare("UPDATE fetch_runs SET finished_at = datetime('now'), fetched = ?, fresh = ?, matched = ?, error = ? WHERE id = ?");
+const finRun = db.prepare("UPDATE fetch_runs SET finished_at = datetime('now'), fetched = ?, fresh = ?, matched = ?, error = ?, warnings = ? WHERE id = ?");
 /** Open a run row; returns its id to close with dbFinishRun. */
 export function dbStartRun(fetchKey: string, client: string, kind: string): number {
   return Number(insRun.run(fetchKey, client, kind).lastInsertRowid);
 }
-export function dbFinishRun(id: number, r: { fetched: number; fresh: number; matched: number; error?: string | null }): void {
-  finRun.run(r.fetched, r.fresh, r.matched, r.error ?? null, id);
+export function dbFinishRun(
+  id: number,
+  r: { fetched: number; fresh: number; matched: number; error?: string | null; warnings?: string[] },
+): void {
+  finRun.run(r.fetched, r.fresh, r.matched, r.error ?? null,
+    r.warnings?.length ? JSON.stringify(r.warnings.slice(0, 50)) : null, id);
 }
 export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "asc" | "desc" = "desc"): { total: number; items: Array<Record<string, unknown>> } {
   const SORTS: Record<string, string> = sortMap({
@@ -1402,7 +1416,7 @@ export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "as
   const total = (db.prepare("SELECT COUNT(*) c FROM fetch_runs").get() as { c: number }).c;
   const items = db.prepare(
     `SELECT id, fetch_key AS fetchKey, client, kind, started_at AS startedAt, finished_at AS finishedAt,
-            fetched, fresh, matched, error,
+            fetched, fresh, matched, error, warnings,
             CAST((julianday(COALESCE(finished_at, datetime('now'))) - julianday(started_at)) * 86400 AS INTEGER) AS durationSec
      FROM fetch_runs ORDER BY ${col} ${d}, id DESC LIMIT ${Math.min(limit, 200)} OFFSET ${Math.max(offset, 0)}`,
   ).all() as Array<Record<string, unknown>>;
@@ -1470,18 +1484,39 @@ export function dbTechCount(): number {
  *  than reordering the page you happen to be on. Text folds case-insensitively via jslower. */
 const TECH_SORTS: Record<string, string> = sortMap({
   name: "jslower(name)", category: "jslower(COALESCE(category,''))",
+  // companies_count and jobs_count are the SOURCE DICTIONARY's worldwide figures — TheirStack's view
+  // of how many companies and job posts mention each technology globally. They say nothing about this
+  // database: 18,067 of 29,334 rows disagree with the local tag count, and not by a little. Microsoft
+  // PowerPoint claims 6,200,000 jobs where 207 stored postings mention it; Python 6,000,000 vs 2,268;
+  // AWS 3,900,000 vs 51.
+  //
+  // Sorting by them is legitimate — "what is big in the market" is a real question — but the keys have
+  // to say which question they answer, because "jobs" next to a list of the user's own jobs reads as
+  // the local count and is off by four orders of magnitude. The old `jobs` key is kept as an alias so
+  // an existing bookmark or saved view does not break.
+  marketCompanies: "companies_count", marketJobs: "jobs_count",
   companies: "companies_count", jobs: "jobs_count",
+  // …and the LOCAL count, which is what the list is actually about and could not be sorted by at all.
+  localJobs: "(SELECT COUNT(*) FROM job_technologies jt WHERE jt.tech_id = technologies.id)",
 });
-export function dbTechList(limit = 100, offset = 0, sort?: string, dir?: string): { total: number; items: Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> } {
+export interface TechListRow {
+  id: number; name: string; category: string | null;
+  /** The SOURCE dictionary's WORLDWIDE figures, not this database's. See TECH_SORTS. */
+  companies: number; jobs: number;
+  /** How many stored postings actually mention it. */
+  localJobs: number;
+}
+export function dbTechList(limit = 100, offset = 0, sort?: string, dir?: string): { total: number; items: TechListRow[] } {
   const total = dbTechCount();
   const col = (sort && TECH_SORTS[sort]) || null;
   const d = dir === "asc" ? "ASC" : "DESC";
   // id is the unique tiebreaker so paging can't repeat or skip a row (see queryMatches).
   const order = col ? `${col} ${d}, id ASC` : "companies_count DESC, jobs_count DESC, jslower(name) ASC, id ASC";
   const items = db.prepare(
-    `SELECT id, name, category, companies_count AS companies, jobs_count AS jobs
+    `SELECT id, name, category, companies_count AS companies, jobs_count AS jobs,
+            (SELECT COUNT(*) FROM job_technologies jt WHERE jt.tech_id = technologies.id) AS localJobs
      FROM technologies ORDER BY ${order} LIMIT ? OFFSET ?`,
-  ).all(Math.min(limit, 500), Math.max(offset, 0)) as Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }>;
+  ).all(Math.min(limit, 500), Math.max(offset, 0)) as unknown as TechListRow[];
   return { total, items };
 }
 

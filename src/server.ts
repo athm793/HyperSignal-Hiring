@@ -420,7 +420,13 @@ export function startServer(port: number): import("node:http").Server {
     // `flagged` says whether this producer writes a current-state domain_flags row, i.e. whether it
     // can appear in the "Company signal" filter. Served from the producer registry so the front end
     // stops keeping a second, hand-written list that drifted out of sync with it in both directions.
-    res.json({ items: SIGNAL_PRODUCERS.map((p) => ({ key: p.key, label: p.label, description: p.description, flagged: !!p.flagged })) });
+    res.json({ items: SIGNAL_PRODUCERS.map((p) => ({
+      key: p.key, label: p.label, description: p.description,
+      flagged: !!p.flagged,
+      // `filterable` defaults to `flagged` — a producer only opts OUT, and only when its flag is
+      // true for almost everything and so filters nothing. See SignalProducer.filterable.
+      filterable: p.filterable ?? !!p.flagged,
+    })) });
   });
   // Meta Ad Library regions, from the ONE list in src/signals/adActivity.ts. Both the Settings
   // default and the per-check picker are built from this, so they can't drift.
@@ -1630,6 +1636,25 @@ export function startServer(port: number): import("node:http").Server {
     if (_shuttingDown) return res.json({ ok: true, already: true });
     res.json({ ok: true });                                    // flush the response first…
     setTimeout(() => gracefulShutdown("dashboard request"), 250); // …then tear down cleanly
+  });
+
+  // THE LAST NET. Everything above it is a route; this catches what a route throws.
+  //
+  // Express 4 does not await an async handler, so a rejected promise inside one never reaches an
+  // error middleware at all — it becomes an unhandledRejection, and index.ts installs a process-wide
+  // listener for those that only console.errors. The request itself is simply never answered: the
+  // browser holds the connection until fjson's 20-second timeout gives up, and the surface shows
+  // "couldn't load this — retrying" with no way to learn why. A synchronous throw does reach here,
+  // and without a handler Express replies with an HTML stack trace that the frontend then tries to
+  // JSON.parse ("Unexpected token <").
+  //
+  // Registered LAST because Express matches middleware in order, and an error handler is recognised
+  // only by its four-argument shape.
+  app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[server] ${req.method} ${req.path} failed:`, err);
+    if (res.headersSent) { res.end(); return; }   // a stream already started — end it rather than append JSON
+    res.status(500).json({ error: msg.slice(0, 300) });
   });
 
   // Bind loopback ONLY. Without a host argument Node binds 0.0.0.0 + ::, which would put every

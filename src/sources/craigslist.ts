@@ -3,6 +3,7 @@
 // headers (probed June 2026). Parsed with cheerio; no browser automation needed.
 import * as cheerio from "cheerio";
 import { getText, BROWSER_UA, pageCap } from "./fetchUtil.ts";
+import { reportDegraded } from "./degraded.ts";
 import { makeJob } from "../normalize.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
@@ -24,7 +25,13 @@ function postId(url: string): string {
 async function searchCity(city: string, category: string, query: string, offset = 0, extra = ""): Promise<RawJob[]> {
   const url = `https://${city}.craigslist.org/search/${category}?query=${encodeURIComponent(query)}${offset ? `&s=${offset}` : ""}${extra}`;
   const { status, text } = await getText(url, { headers: { ...clHeaders, Referer: `https://${city}.craigslist.org/` } });
-  if (status !== 200) { console.warn(`[craigslist:${city}] HTTP ${status} for "${query}"`); return []; }
+  // A non-200 here used to return [] silently, which the run then recorded as "this city has no
+  // matching posts". Craigslist 403s under load; a blocked search and an empty one must not look alike.
+  if (status !== 200) {
+    const m = `craigslist/${city}: HTTP ${status} for "${query}"`;
+    console.warn(`[craigslist:${city}] HTTP ${status} for "${query}"`); reportDegraded(m);
+    return [];
+  }
 
   const $ = cheerio.load(text);
   const jobs: RawJob[] = [];
@@ -72,7 +79,10 @@ export async function craigslistAdapter(cfg: SourceConfig): Promise<RawJob[]> {
       for (let page = 0; page < maxPages; page++) {
         let pageJobs: RawJob[] = [];
         try { pageJobs = await searchCity(city, category, query, offset, extra); }
-        catch (e) { console.warn(`[craigslist:${city}] "${query}": ${(e as Error).message}`); break; }
+        catch (e) {
+          const m = `craigslist/${city} "${query}" stopped at page ${page}: ${(e as Error).message}`;
+          console.warn(`[craigslist:${city}] ${m}`); reportDegraded(m); break;
+        }
         const fresh = pageJobs.filter((j) => !seen.has(j.externalId));
         for (const j of fresh) seen.add(j.externalId);
         out.push(...fresh);

@@ -67,6 +67,27 @@ export interface SignalProducer {
   // A paced producer that succeeds without a flag would be retried forever.
   paceMs?: number;
   /**
+   * Is this flag worth OFFERING as a filter?
+   *
+   * Separate from `flagged`, which only says the producer writes a domain_flags row. Both tech and
+   * dns do — and both are true for almost everything, so as filter options they exclude nothing.
+   * Measured across the whole flags table:
+   *
+   *   tech  198/198 = 100.0%      ats            1.9%
+   *   dns   215/238 =  90.3%      warn           2.2%
+   *                               news           2.0%
+   *                               velocity       4.7%
+   *
+   * That is not a coincidence, it is the predicate: "this site uses any detectable technology" and
+   * "this domain has any DNS-visible tool" are true by construction. Offering them beside genuinely
+   * selective producers meant selecting one returned the unfiltered list — which the user then reads
+   * as evidence rather than as a filter that did nothing.
+   *
+   * The flag itself is kept: it still powers the per-company "Why now" chip, where "uses Klaviyo and
+   * HubSpot" is genuinely useful. Only the FILTER is withdrawn. Defaults to `flagged`.
+   */
+  filterable?: boolean;
+  /**
    * Does this producer answer a CURRENT-STATE question — one whose answer can flip back to false —
    * and therefore write a `domain_flags` row you can filter accounts by?
    *
