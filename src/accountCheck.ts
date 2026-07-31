@@ -12,7 +12,6 @@ import { discoverAndCacheAts, atsAdapter } from "./sources/ats.ts";
 import { normalizeOrgDomain, isDomainShaped } from "./normalize.ts";
 import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin, dbTransaction } from "./db.ts";
 import { evaluate } from "./matcher.ts";
-import { buildSearchState } from "./hiringcafeFilters.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
 
 const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 8));  // parallel browser sessions
@@ -141,10 +140,26 @@ export async function runAccountCheck(
   const onProgress = opts.onProgress;
   const scrapeDesc = !!opts.scrapeDescriptions;
   const client = searchClient(search);
-  // The cache key is a hash of the full searchState. Any filter change → different key → fresh fetch.
-  // Exclude-words/companies stay local (matcher), so they don't affect the key.
-  const facetState = buildSearchState(search, {});
-  const facetKey = createHash("sha1").update(JSON.stringify(facetState)).digest("hex").slice(0, 16);
+  // THE CACHE KEY IS WHAT CHANGES THE FETCHED BYTES — nothing else.
+  //
+  // It used to be a hash of the whole searchState, which was wrong in both directions at once.
+  //
+  // Too broad: an /org/<domain> scan takes NO filter parameters. Workplace, seniority, salary,
+  // department and the rest are applied afterwards by the matcher, so changing one produced a
+  // byte-identical fetch under a brand-new key. Tweaking a single filter therefore discarded the
+  // entire cache and re-scraped every company — on a 1,280-domain check, hours of scraping to
+  // recompute a local filter.
+  //
+  // Too narrow, and this is the correctness half: maxPages and scrapeDescriptions DO change what
+  // comes back, and neither was in the key. They live on RunOptions rather than the SearchSpec that
+  // was being hashed. So raising the page limit to reach the rest of a big company replayed the same
+  // truncated list it had already stored — the user asks for more and is handed the old answer — and
+  // turning descriptions on replayed rows cached without them.
+  //
+  // Keywords and excludes are absent for the RIGHT reason: cache hits go through record(), which
+  // runs the matcher, so changing them re-filters the cached jobs correctly with no refetch.
+  const fetchShape = `p${maxPages}|d${scrapeDesc ? 1 : 0}`;
+  const facetKey = createHash("sha1").update(fetchShape).digest("hex").slice(0, 16);
 
   // de-dupe input rows → cache keys, normalizing each to its bare registrable domain
   const seenKey = new Set<string>();
