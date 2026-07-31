@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HC_OPTIONS } from "./hiringcafeFilters.ts";
+import { PER_YEAR } from "./orgFacets.ts";
 
 const APP = readFileSync(join(import.meta.dirname, "..", "web", "app.js"), "utf8");
 
@@ -34,6 +35,7 @@ const CASES: Array<[string, string[]]> = [
   ["securityClearances", [...HC_OPTIONS.securityClearances]],
   ["organizationTypes", [...HC_OPTIONS.organizationTypes]],
   ["fundingStages", [...HC_OPTIONS.fundingStages]],
+  ["salaryFrequency", [...HC_OPTIONS.salaryFrequency]],
   ["departments", Object.values(HC_OPTIONS.departments).flat()],
 ];
 
@@ -58,4 +60,39 @@ test("the department list still contains the 14 values measured against hiring.c
   // "Transportation" returned ZERO jobs, so accepted-but-empty and rejected are indistinguishable.
   // It is deliberately NOT offered — adding it later needs evidence, not a guess.
   assert.equal(all.includes("Transportation"), false);
+});
+
+// The two lists whose KEY NAME differs between the files, so the loop above cannot reach them by
+// name. Same duplication, same silent drift, checked the same way.
+test("the company-size ranges match, despite being named differently in each file", () => {
+  const m = /^  companySizes: (\[[\s\S]*?\]),$/m.exec(APP);
+  assert.ok(m, "could not find companySizes in web/app.js");
+  const ui = JSON.parse(m![1]!) as Array<[number, number | null]>;
+  assert.deepEqual(ui, HC_OPTIONS.companySizeRanges.map((r) => [...r]),
+    "the size buckets differ — the menu would offer a range the engine never sends, or omit one it does");
+});
+
+test("the sort options match, values and labels", () => {
+  const m = /^  sortBy: (\[[\s\S]*?\]),$/m.exec(APP);
+  assert.ok(m, "could not find sortBy in web/app.js");
+  const ui = JSON.parse(m![1]!) as Array<[string, string]>;
+  assert.deepEqual(ui, HC_OPTIONS.sortBy.map((r) => [...r]),
+    "a sort value only one side knows is either unreachable or sent and ignored");
+});
+
+test("every pay period the UI offers has a conversion multiplier", () => {
+  // orgFacets compares a salary bound against figures hiring.cafe stores as YEARLY, so the bound is
+  // converted first. An unrecognised period falls through to x1 — "25 Quarterly" would then filter as
+  // 25 a YEAR, which is not a filter at all, and nothing would say so. Adding an option to
+  // HC_OPTIONS.salaryFrequency without a multiplier must fail here rather than in production.
+  for (const f of HC_OPTIONS.salaryFrequency)
+    assert.ok(PER_YEAR[f.toLowerCase()] !== undefined,
+      `salaryFrequency offers "${f}" but orgFacets.PER_YEAR has no multiplier for it`);
+});
+
+test("no multiplier exists for a period nobody can pick", () => {
+  // The other direction: a stale entry here is dead weight that reads as supported.
+  const offered = new Set(HC_OPTIONS.salaryFrequency.map((f) => f.toLowerCase()));
+  for (const k of Object.keys(PER_YEAR))
+    assert.ok(offered.has(k), `PER_YEAR carries "${k}", which salaryFrequency does not offer`);
 });

@@ -90,7 +90,10 @@ const num = (v: unknown): number | null => {
  * 2080 = 40h x 52w, the standard full-time year, and 260 = 5d x 52w. These are conventions, not facts
  * about any particular job, which is the honest limit of a local salary filter.
  */
-const PER_YEAR: Record<string, number> = {
+/** Multiplier per pay period. Keyed lowercase; MUST cover every HC_OPTIONS.salaryFrequency value —
+ *  a period with no entry here falls through to x1 and silently filters as though it were yearly,
+ *  so "25 Quarterly" would ask for 25 a year. hcOptionsParity.test.ts pins the two together. */
+export const PER_YEAR: Record<string, number> = {
   hourly: 2080, daily: 260, weekly: 52, "bi-weekly": 26, monthly: 12, yearly: 1,
 };
 function toYearly(amount: number, frequency: string | undefined): number {
