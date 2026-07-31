@@ -138,7 +138,10 @@ function geoAllowed(job: RawJob, locations: HcPlace[] | undefined): boolean {
 /**
  * Source-aware matcher.
  *  - hiring.cafe SEARCH results ("hiringcafe") are already filtered server-side by the exact
- *    searchState, so we only apply the local-only filters (exclude words / exclude companies).
+ *    searchState, so we only apply the local-only filters (exclude words / exclude companies /
+ *    technologies) — PLUS the date-posted check, which runs on every source. The server parameter is
+ *    dateFetchedPastNDays, i.e. hiring.cafe's indexing recency; this control names the publish date,
+ *    and re-checking locally makes that exact rather than approximate. It can only tighten.
  *  - /org/ results ("hcorg") and Craigslist / SimplyHired are NOT filtered server-side, so we apply a
  *    best-effort keyword (ANY) + date-posted refinement; "hcorg" additionally gets a local geo gate.
  */
@@ -208,13 +211,28 @@ export function evaluate(
   const trustServer = isHiringCafe && !isWatchlist && opts.serverFiltered === true;
   const localRefine = !trustServer;
 
+  // "Posted within N days" means the PUBLISH date, on every path — checked here for ALL sources,
+  // including a hiring.cafe row this client's own search fetched.
+  //
+  // The server-side parameter is dateFetchedPastNDays, and it does bound publish age: on the live
+  // data, rows that went through a searchState stop dead at 120.9 days against the 121-day default,
+  // zero over, while /org/ rows (which take no filter) run to 4,644 days with 3,653 past 121. So the
+  // two axes agree closely — but "closely" is an approximation of hiring.cafe's indexing, not the
+  // employer's publish date, and this control names the publish date. Re-checking it locally turns an
+  // approximate promise into an exact one, and it can only ever tighten: a posting published within N
+  // days cannot have been indexed before it existed, so the N-day server window already contains
+  // everything that qualifies. Nothing valid is lost by asking again.
+  //
+  // A posting with no stated publish date is NOT dropped — unknown is not a failed test, the same rule
+  // orgFacets.ts follows.
+  if (f.datePostedDays && job.postedAt) {
+    if (Date.now() - new Date(job.postedAt).getTime() > f.datePostedDays * 86400e3) return null;
+  }
+
   if (localRefine) {
-    // not server-side filtered for THIS client: refine by keyword (ANY) + freshness
+    // not server-side filtered for THIS client: refine by keyword (ANY)
     const kws = (f.include_keywords ?? []).filter(Boolean);
     if (kws.length && !kws.some((k) => keywordHit(text, k))) return null;
-    if (f.datePostedDays && job.postedAt) {
-      if (Date.now() - new Date(job.postedAt).getTime() > f.datePostedDays * 86400e3) return null;
-    }
     // Local country/state gate: org rows, watchlists, and cross-client hiringcafe rows (whose geo was
     // only vetted server-side for the client that fetched them).
     if ((isOrg || isWatchlist || isHiringCafe) && !geoAllowed(job, client.search?.locations)) return null;

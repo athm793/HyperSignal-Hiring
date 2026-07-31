@@ -33,6 +33,7 @@ const files = [
   "src/materialize.test.ts",
   "src/dbBulk.test.ts",
   "src/dates.test.ts",
+  "src/datePosted.test.ts",
   "src/dbOrphanRuns.test.ts",
   "src/dbAtsProbe.test.ts",
   "src/domainResolver.test.ts",
