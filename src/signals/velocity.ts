@@ -58,8 +58,10 @@ export const velocityProducer: SignalProducer = {
   flagged: true,
   async check(domain): Promise<ProducerResult> {
     const rows = db.prepare(
-      `SELECT title, location, status, COALESCE(posted_at, seen_at) AS at, seen_at AS seen FROM raw_jobs WHERE domain = ?`,
-    ).all(domain) as Array<{ title: string; location: string | null; status: string | null; at: string; seen: string }>;
+      // `url` rides along so the repost signal can point at the posting it is about — see the group
+      // below. It costs nothing here: the same rows are already being read.
+      `SELECT title, location, status, url, COALESCE(posted_at, seen_at) AS at, seen_at AS seen FROM raw_jobs WHERE domain = ?`,
+    ).all(domain) as Array<{ title: string; location: string | null; status: string | null; url: string | null; at: string; seen: string }>;
     // "We have no postings for this domain" is a DEFINITIVE answer to "are they hiring hard?" — no —
     // and it is answered from our own table, so it can never be a failed lookup. Returning no flag
     // filed the company as UNKNOWN instead: absent from the "hiring hard" filter and absent from its
@@ -136,7 +138,7 @@ export const velocityProducer: SignalProducer = {
     // across 56 days, an "Analyst" in Irvine on 9 dates across 156 days.
     const REPOST_MIN_POSTINGS = 3;   // distinct posting DATES, not rows
     const REPOST_MIN_SPAN_DAYS = 21; // a burst inside three weeks is a batch, not a chronic problem
-    const byRole = new Map<string, { title: string; loc: string; days: Set<string>; first: number; last: number }>();
+    const byRole = new Map<string, { title: string; loc: string; days: Set<string>; first: number; last: number; lastUrl: string | null }>();
     for (const r of rows) {
       const t = slug(r.title);
       if (!t) continue;
@@ -146,10 +148,13 @@ export const velocityProducer: SignalProducer = {
       // onto one key — without it those split into two groups and neither reaches the threshold.
       const key = `${t}@${locKey(r.location ?? "") ?? ""}`;
       let g = byRole.get(key);
-      if (!g) { g = { title: r.title, loc: r.location ?? "", days: new Set(), first: at, last: at }; byRole.set(key, g); }
+      if (!g) { g = { title: r.title, loc: r.location ?? "", days: new Set(), first: at, last: at, lastUrl: r.url ?? null }; byRole.set(key, g); }
       g.days.add(new Date(at).toISOString().slice(0, 10));
       if (at < g.first) g.first = at;
-      if (at > g.last) g.last = at;
+      // Keep the NEWEST posting's link, not the first one seen. The earliest of a chronic repost is
+      // the one most likely to be closed and delisted by now, and a signal that says "they are still
+      // trying to fill this" must not open a dead page — that reads as the opposite of the claim.
+      if (at >= g.last) { g.last = at; g.lastUrl = r.url ?? g.lastUrl; }
     }
     for (const [key, g] of byRole) {
       const spanDays = Math.round((g.last - g.first) / DAY);
@@ -159,6 +164,11 @@ export const velocityProducer: SignalProducer = {
         // one — and an old-format key can never suppress a correct new one.
         dedupKey: `velocity-repost:${domain}:${key}`, type: "velocity-repost",
         title: `Reposted ${g.days.size}× over ${spanDays} days: "${g.title}"${g.loc ? ` (${g.loc})` : ""} — likely struggling to fill`,
+        // A signal about ONE specific posting should open that posting. All 54 stored repost signals
+        // carry no link at all, so "reposted 9 times over 156 days" is a claim the reader cannot
+        // check without going and searching for the role themselves — and it is the claim most worth
+        // checking, because it is the one an operator would actually open a conversation with.
+        url: g.lastUrl,
         detail: { title: g.title, location: g.loc || null, postings: g.days.size, spanDays },
       });
     }

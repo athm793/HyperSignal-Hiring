@@ -70,3 +70,39 @@ test("the same title at two sites is two separate findings, not one merged claim
   assert.equal(out.length, 2, "each site is its own hiring problem");
   assert.notEqual(out[0]!.dedupKey, out[1]!.dedupKey, "and must not dedup each other away");
 });
+
+// ── The signal must open the posting it is about ────────────────────────────────────────────────
+//
+// All 54 stored repost signals carried no link at all. "Reposted 9× over 156 days" is the claim an
+// operator would actually open a conversation with, and it was the one they could not check without
+// going and hunting for the role themselves. The posting's URL was sitting in the same table the
+// signal is computed from; the query simply never selected it.
+test("a repost signal links to the posting it is about", async () => {
+  for (const day of ["2026-04-01", "2026-05-01", "2026-06-01"]) post("linky.test", "Analyst", "Irvine, CA", day);
+  const out = await reposts("linky.test");
+  assert.equal(out.length, 1);
+  assert.match(String(out[0]!.url), /^https:\/\/x\.test\//, "the reader must be able to open the role");
+});
+
+test("it links the NEWEST posting, not the first one seen", async () => {
+  // The earliest posting of a chronic repost is the one most likely to be closed and delisted by now.
+  // A signal that says "they are still trying to fill this" must not open a dead page — that reads as
+  // the opposite of the claim it is making.
+  const before = n;
+  for (const day of ["2026-04-01", "2026-05-01", "2026-06-01"]) post("newest.test", "Dispatcher", "Reno, NV", day);
+  const out = await reposts("newest.test");
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.url, `https://x.test/v${before + 3}`, "the third posting is the most recent one");
+});
+
+test("a posting with no URL yields no link rather than a broken one", async () => {
+  for (const day of ["2026-04-01", "2026-05-01", "2026-06-01"]) {
+    const id = `nu${++n}`;
+    db.prepare(`INSERT OR REPLACE INTO raw_jobs (id, external_id, source, title, company, location, url, domain, status, posted_at, seen_at)
+                VALUES (?, ?, 'test', 'Loader', 'Test Co', 'Ogden, UT', NULL, 'nourl.test', 'open', ?, ?)`)
+      .run(id, id, `${day}T00:00:00Z`, `${day} 00:00:00`);
+  }
+  const out = await reposts("nourl.test");
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.url ?? null, null, "absent is honest; a fabricated link is not");
+});
