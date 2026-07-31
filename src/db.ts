@@ -1557,6 +1557,31 @@ export function dbJobKnown(id: string): boolean {
   return jobKnownStmt.get(id) !== undefined;
 }
 
+/**
+ * STORED IS NOT THE SAME AS LEARNED, AND THE EARLY STOP CANNOT TELL THE DIFFERENCE.
+ *
+ * An /org/<domain> scan is the one source that knows an employer's domain for certain — it asked for
+ * that domain by name. When it re-sights a job, learnDomain fills a blank domain on the stored row.
+ * The incremental early stop then makes sure that never happens: it halts at the first page whose
+ * jobs are all already stored, and a job stored WITHOUT a domain is "already stored". So the pages
+ * holding the rows that need teaching are exactly the pages the scan refuses to read.
+ *
+ * Measured in production: 7,189 hcorg rows — 40% of everything that source has ever collected, across
+ * 351 employers including iHeartMedia (631) and Nexstar (600) — carry no domain. They cannot be
+ * recovered from what is stored: 6,976 of them belong to a company that has no domain on any other
+ * row either. dbBackfillDomains cannot reach them, because it only revisits domain IS NULL and these
+ * are empty string, which means "computed, and the URL yielded nothing" — true, and permanent.
+ *
+ * So the org path treats a stored-but-unattributed job as NOT known. The scan keeps paginating until
+ * it has taught every page it can, and once a company is fully attributed the early stop resumes
+ * exactly as before. The cost is one deeper scan per affected company, once; the alternative is rows
+ * that stay unattributed forever.
+ */
+const jobAttributedStmt = db.prepare("SELECT 1 FROM raw_jobs WHERE id = ? AND domain IS NOT NULL AND domain <> ''");
+export function dbJobKnownAndAttributed(id: string): boolean {
+  return jobAttributedStmt.get(id) !== undefined;
+}
+
 // ---- Fetch-run history + health (the System panel) ----
 const insRun = db.prepare("INSERT INTO fetch_runs (fetch_key, client, kind) VALUES (?, ?, ?)");
 const finRun = db.prepare("UPDATE fetch_runs SET finished_at = datetime('now'), fetched = ?, fresh = ?, matched = ?, error = ?, warnings = ? WHERE id = ?");

@@ -9,10 +9,14 @@ import { hcFetchHtml, hcCooldownWait, gateWave, gateWaveJitter } from "./hcGate.
 import { load } from "cheerio";
 import { makeJob, extractDomain, normalizeOrgDomain, jobId } from "../normalize.ts";
 import { reportDegraded } from "./degraded.ts";
-import { dbJobKnown } from "../db.ts";
+import { dbJobKnown, dbJobKnownAndAttributed } from "../db.ts";
 // Incremental early-stop probes the STORED id, which is sha1(source:externalId) — NOT the raw hiring.cafe
 // hit id. Hash the raw id with its source before the lookup, or every probe misses and the stop never fires.
 const knownBySource = (source: string) => (rawId: string) => dbJobKnown(jobId(source, rawId));
+// The /org path is the only source that knows an employer's domain for certain, so for it "known"
+// means known AND already carrying that domain — otherwise the early stop skips exactly the pages
+// whose rows still need it. See dbJobKnownAndAttributed for the measured reason.
+const attributedForOrg = (rawId: string) => dbJobKnownAndAttributed(jobId("hcorg", rawId));
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://hiring.cafe";
@@ -136,7 +140,7 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
   const domains = [...new Set(raw.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
   if (!domains.length) return [];
 
-  const scrapeOpts: ScrapeOpts = cfg.incremental === true ? { isKnown: knownBySource("hcorg") } : {};
+  const scrapeOpts: ScrapeOpts = cfg.incremental === true ? { isKnown: attributedForOrg } : {};
 
   if (domains.length === 1) { // single domain (Client Monitoring)
     const jobs = await scrapeHiringCafeOrg(domains[0]!, maxPages, scrapeOpts);
