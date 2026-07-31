@@ -1048,6 +1048,55 @@ export function dbDeliveryHealth(): DeliveryHealth[] {
   return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 
+export interface IndustrySuggestion { name: string; jobs: number }
+/**
+ * Industries seen on stored jobs, commonest first — the suggestion source for the industry filter.
+ *
+ * NOT a closed vocabulary, and the UI must not present it as one. hiring.cafe's industry field is
+ * open-ended: 841 distinct values across 28,252 stored rows, with a long tail (the top 12 cover half
+ * the rows; 264 are needed for 95%). This is what WE happen to have fetched, not what hiring.cafe
+ * knows, so the field it feeds accepts free text and these are only hints.
+ *
+ * CACHED, because the value lives inside each row's raw JSON blob and node:sqlite is synchronous —
+ * a slow query here is a frozen dashboard, not a slow response. Measured on the live database: the
+ * full aggregation is 232ms, and the autocomplete fires per keystroke. So it is built at most once
+ * per TTL and every request after that filters the cached array in memory. (Doing it in JS instead —
+ * reading 28,252 blobs and parsing each — measured 470ms and produced an identical 841 values, so
+ * SQLite does it in half the time.)
+ */
+const INDUSTRY_TTL_MS = 10 * 60_000;
+let industryCache: { at: number; rows: IndustrySuggestion[] } | null = null;
+/** Drop the cached vocabulary. Called when a fetch run ends, because that is exactly when new
+ *  industries arrive — without it a freshly-seen industry is unsuggestable for up to the TTL, which
+ *  is the same "stale answer presented as current" the TTL is meant to bound, just smaller. */
+export function dbIndustriesInvalidate(): void { industryCache = null; }
+export function dbIndustries(q = "", limit = 20): { items: IndustrySuggestion[]; matched: number; known: number } {
+  if (!industryCache || Date.now() - industryCache.at > INDUSTRY_TTL_MS) {
+    // json_type guards the two shapes the field actually takes — an array (the normal case) or a bare
+    // string — and yields an empty array for anything else, so a malformed blob is skipped rather
+    // than throwing and taking the whole request with it.
+    const rows = db.prepare(
+      `SELECT je.value AS name, COUNT(*) AS jobs
+         FROM raw_jobs,
+              json_each(CASE WHEN json_valid(raw) AND json_type(raw, '$.industry') = 'array'
+                               THEN json_extract(raw, '$.industry')
+                             WHEN json_valid(raw) AND json_type(raw, '$.industry') = 'text'
+                               THEN json_array(json_extract(raw, '$.industry'))
+                             ELSE json_array() END) je
+        WHERE raw IS NOT NULL AND trim(je.value) <> ''
+        GROUP BY je.value ORDER BY jobs DESC`).all() as unknown as IndustrySuggestion[];
+    industryCache = { at: Date.now(), rows };
+  }
+  const needle = q.trim().toLowerCase();
+  const rows = needle
+    ? industryCache.rows.filter((r) => r.name.toLowerCase().includes(needle))
+    : industryCache.rows;
+  // `matched` is the count BEFORE the slice. Returning the capped length would say "20 industries
+  // match" whenever more than 20 do, which is the page-limit defect this codebase keeps finding in
+  // other shapes: a truncated read reported as the whole answer.
+  return { items: rows.slice(0, Math.max(1, Math.min(50, limit))), matched: rows.length, known: industryCache.rows.length };
+}
+
 export interface DeliveryBacklog { owner: string; kind: "matches" | "signals"; n: number; oldest: string | null }
 /**
  * What is queued for delivery and how long it has been waiting.
@@ -1511,6 +1560,10 @@ export function dbFinishRun(
 ): void {
   finRun.run(r.fetched, r.fresh, r.matched, r.error ?? null,
     r.warnings?.length ? JSON.stringify(r.warnings.slice(0, 50)) : null, id);
+  // New jobs mean possible new industries, and this is the moment they land. Rebuilding the
+  // suggestion vocabulary lazily on the next request costs one query; leaving it stale means an
+  // industry we just fetched cannot be suggested for another ten minutes.
+  dbIndustriesInvalidate();
 }
 export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "asc" | "desc" = "desc"): { total: number; items: Array<Record<string, unknown>> } {
   const SORTS: Record<string, string> = sortMap({

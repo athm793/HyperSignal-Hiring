@@ -44,6 +44,7 @@ const files = [
   "src/dbSalaryCurrency.test.ts",
   "src/dbDescUpgrade.test.ts",
   "src/dbExportCap.test.ts",
+  "src/dbIndustries.test.ts",
   "src/dbSignalCheckCounts.test.ts",
   "src/dbSlowQueue.test.ts",
   "src/deliveryBacklog.test.ts",

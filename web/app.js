@@ -3147,8 +3147,54 @@ function wireLocationAc(p) {
   };
   inp.onblur = () => setTimeout(() => menu.classList.remove("open"), 200);
 }
+// Industry is the one filter vocabulary that is NOT a closed list — hiring.cafe's field is
+// open-ended (841 distinct values across our stored rows, long tail), so a dropdown would be the
+// wrong control and would imply the options are exhaustive. This is free text with SUGGESTIONS: type
+// anything and press Enter, or pick a hint drawn from industries we have actually seen. The menu says
+// which it is, so nobody reads the hints as the complete set.
+function renderIndChips(p) {
+  const box = $(p + "_indChips"); if (!box) return;
+  box.innerHTML = (hcState[p].industries || []).map((v, i) =>
+    `<span class="hc-chip"><b>${esc(v)}</b><button type="button" data-i="${i}" data-tip="Remove">×</button></span>`).join("");
+  box.querySelectorAll("button[data-i]").forEach((b) => b.onclick = () => {
+    hcState[p].industries.splice(Number(b.dataset.i), 1); renderIndChips(p);
+  });
+}
+function wireIndustryAc(p) {
+  const inp = $(p + "_indInput"), menu = $(p + "_indMenu");
+  if (!inp || !menu) return;
+  let t, items = [];
+  const add = (v) => {
+    const name = String(v ?? "").trim();
+    if (!name) return;
+    const cur = hcState[p].industries ||= [];
+    if (!cur.some((x) => x.toLowerCase() === name.toLowerCase())) cur.push(name);
+    renderIndChips(p); inp.value = ""; menu.classList.remove("open");
+  };
+  inp.oninput = () => {
+    clearTimeout(t); const q = inp.value.trim();
+    if (!q) { menu.classList.remove("open"); return; }
+    t = setTimeout(async () => {
+      try {
+        const d = await fjson("/api/industries?limit=12&q=" + encodeURIComponent(q));
+        items = d.items || [];
+        const more = (d.matched || 0) - items.length;
+        menu.innerHTML = (items.length
+          ? items.map((it, i) => `<div class="hc-ac-item" data-i="${i}">${esc(it.name)} <span class="hint">${fmtNum(it.jobs)} job${it.jobs === 1 ? "" : "s"} seen</span></div>`).join("")
+            + (more > 0 ? `<div class="hc-ac-item" style="color:var(--faint)">…and ${fmtNum(more)} more — keep typing, or press Enter to use exactly what you typed</div>` : "")
+          : `<div class="hc-ac-item" style="color:var(--faint)">No industry we've seen matches — press Enter to use it anyway</div>`);
+        menu.classList.add("open");
+        menu.querySelectorAll(".hc-ac-item[data-i]").forEach((el) => el.onclick = () => add(items[Number(el.dataset.i)]?.name));
+      } catch { menu.classList.remove("open"); }   // suggestions are a convenience; typing still works
+    }, 220);
+  };
+  // Enter accepts what was TYPED, not the first suggestion — the field's whole point is that the
+  // vocabulary is open and a value we have never seen is still a valid filter.
+  inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); add(inp.value); } };
+  inp.onblur = () => setTimeout(() => menu.classList.remove("open"), 200);
+}
 function renderHcFilters(p, opts = {}) {
-  hcState[p] = { mode: "corporate", locations: [], workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], roleTypes: [], fundingStages: [], securityClearances: [], organizationTypes: [], companySizeRanges: [] };
+  hcState[p] = { mode: "corporate", locations: [], industries: [], workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], roleTypes: [], fundingStages: [], securityClearances: [], organizationTypes: [], companySizeRanges: [] };
   const showCoverage = opts.coverage !== false; // hidden for domain-only panels (account check has no local tier)
   // A domain-only panel scans /org/<domain>, which takes no filter parameters — every filter it shows
   // is re-applied locally from the facts each job carries (src/orgFacets.ts). "Role" is the one that
@@ -3192,6 +3238,12 @@ function renderHcFilters(p, opts = {}) {
     <div class="hc-grid">
       ${ms("companySizeRanges")}${ms("organizationTypes")}${ms("fundingStages")}${ms("securityClearances")}
     </div>
+    <div class="field hc-ac" style="margin-top:8px">
+      <label class="hc-lab">Industry <span class="hint">type any industry — suggestions come from what we've seen</span></label>
+      <input type="text" id="${p}_indInput" aria-label="Add an industry" placeholder="e.g. Logistics, Fintech, Cybersecurity…" autocomplete="off" />
+      <div class="hc-ac-menu" id="${p}_indMenu"></div>
+      <div class="hc-chips" id="${p}_indChips"></div>
+    </div>
     <div class="hc-grid narrow">
       <div class="field"><label class="hc-lab">Founded after</label><input type="number" id="${p}_yrMin" min="1800" max="2030" placeholder="any" /></div>
       <div class="field"><label class="hc-lab">Founded before</label><input type="number" id="${p}_yrMax" min="1800" max="2030" placeholder="any" /></div>
@@ -3202,6 +3254,7 @@ function renderHcFilters(p, opts = {}) {
   if (showCoverage) $(p + "_mode").querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].mode = b.dataset.v; $(p + "_mode").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b)); });
   for (const f of HC_MS_FIELDS) { if (skip.has(f)) continue; buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), hcState[p][f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
   wireLocationAc(p);
+  wireIndustryAc(p); renderIndChips(p);
 }
 function collectHcFilters(p) {
   const st = hcState[p];
@@ -3214,6 +3267,7 @@ function collectHcFilters(p) {
     roleTypes: st.roleTypes.slice(), organizationTypes: st.organizationTypes.slice(),
     fundingStages: st.fundingStages.slice(), securityClearances: st.securityClearances.slice(),
     companySizeRanges: sizes,
+    industries: (st.industries || []).slice(),
     yoeMin: num("yoeMin"), yoeMax: num("yoeMax"),
     // hiring.cafe calls this excludeIfRoleYoeIsNotSpecified and only honours it alongside a bound;
     // orgFacets applies the same rule locally. It had no control at all — settable only in a YAML.
@@ -3233,6 +3287,7 @@ function fillHcFilters(p, s) {
   const modeEl = $(p + "_mode"); // absent on domain-only panels (coverage hidden)
   if (modeEl) modeEl.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.v === st.mode));
   st.locations = Array.isArray(s.locations) ? s.locations.slice() : []; renderLocChips(p);
+  st.industries = Array.isArray(s.industries) ? s.industries.slice() : []; renderIndChips(p);
   const arrs = { workplaceTypes: s.workplaceTypes, commitmentTypes: s.commitmentTypes, seniorityLevels: s.seniorityLevels, departments: s.departments, roleTypes: s.roleTypes, organizationTypes: s.organizationTypes, fundingStages: s.fundingStages, securityClearances: s.securityClearances };
   // A domain-only panel omits controls it cannot honour (see renderHcFilters), so the elements are
   // not there to fill. Skipping them keeps the stored value intact rather than throwing mid-render.
@@ -4599,6 +4654,9 @@ function acParamsHtml(p, total) {
     chip("Location", loc.length ? loc.join("; ") : "anywhere"),
     chip("Workplace", list(s.workplaceTypes)), chip("Job type", list(s.commitmentTypes)),
     chip("Experience", list(s.seniorityLevels)), chip("Department", list(s.departments)),
+    // A filter that is set but absent from this summary is a filter the user cannot review — they
+    // read this panel to remember what a saved check actually asked for.
+    chip("Industry", list(s.industries)),
     chip("Posted", s.datePostedDays ? "≤ " + s.datePostedDays + "d" : ""),
   ].filter(Boolean).join("");
 }

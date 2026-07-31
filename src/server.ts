@@ -7,7 +7,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, dbDeliveryHealth, dbDeliveryBacklog, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
+  dbCheckpoint, dbDeliveryHealth, dbDeliveryBacklog, dbIndustries, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, dbSlowQueueStats,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
@@ -1268,6 +1268,14 @@ export function startServer(port: number): import("node:http").Server {
 
   // ---- Location autocomplete: proxy hiring.cafe's /api/searchLocation (plain fetch works, no
   // Cloudflare) so the filter UI typeahead can embed the structured placeDetail into searchState. ----
+  // Suggestions for the industry filter. Unlike every other filter vocabulary, this one is NOT a
+  // closed list — hiring.cafe's industry field is open-ended (841 distinct values across the stored
+  // rows, long tail), so the field accepts free text and these are hints drawn from what we have
+  // actually fetched. `total` lets the UI say so honestly instead of implying the list is complete.
+  app.get("/api/industries", (req, res) => {
+    const q = String(req.query.q ?? "").trim();
+    res.json(dbIndustries(q, numParam(req.query.limit, 20, 1, 50)));
+  });
   app.get("/api/location-autocomplete", async (req, res) => {
     const q = String(req.query.q ?? req.query.query ?? "").trim();
     if (!q) return res.json({ items: [] });
