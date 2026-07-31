@@ -59,6 +59,7 @@ const files = [
   "src/sources/ats.test.ts",
   "src/sources/hcGate.test.ts",
   "src/sources/orgTruncation.test.ts",
+  "src/sources/orgCoherence.test.ts",
   "src/sources/browser.test.ts",
   "src/sources/craigslist.test.ts",
   "src/sources/remoteBoards.test.ts",

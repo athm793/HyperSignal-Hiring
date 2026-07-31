@@ -162,6 +162,45 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
   return all;
 }
 
+/** AN /org PAGE IS SUPPOSED TO BE ONE EMPLOYER. THIS CHECKS WHETHER IT ACTUALLY IS.
+ *
+ *  hiring.cafe groups openings under a company domain, and the scan trusted that grouping completely:
+ *  whatever /org/<domain> returned was filed against <domain>. For a junk or generic domain the
+ *  grouping is meaningless, and the scan filed the result anyway. Measured on the live site: us.com
+ *  returns 25 openings on page 0 belonging to TEN unrelated employers — Jasper Group, Porters American
+ *  Retail Services, Global Technical Systems, ITAC, Kuraray — around 200 across the full scan, every
+ *  one of them attributed to a company that has nothing to do with any of them.
+ *
+ *  The obvious guard — "the company name must match the domain" — is wrong, and measuring showed it:
+ *  aa.com is American Airlines and pg.com is Procter & Gamble. Requiring a name/stem match would have
+ *  thrown away real employers. So would refusing short domains outright (hp.com, ey.com, ibm.com are
+ *  all real). What actually separates the two cases is COHERENCE: a real org page is dominated by one
+ *  employer, whatever it happens to be called.
+ *
+ *  Measured on page 0 of each: us.com 20% · 3m.com 92% · hp.com, ey.com, aa.com, ibm.com, fedex.com,
+ *  stripe.com, nestle.com, abc.xyz, unilever.com, pg.com, jnj.com, rtx.com, danaher.com all 100%.
+ *  Nothing legitimate lands below 92 and the junk case is at 20, so the line sits at 60 with room on
+ *  both sides. Related brands still count as coherent — FedEx / FedEx Freight / FedEx Supply Chain are
+ *  one employer, and the prefix test keeps them.
+ *
+ *  This only refuses the whole domain; it does NOT drop individual rows from a page that passed. On a
+ *  coherent page a stray name is more likely a subsidiary we do not recognise than a misfiling, and
+ *  discarding real openings to tidy up an 8% minority is the worse error. */
+const legalTail = /(inc|llc|ltd|limited|corp|corporation|company|co|group|holdings|plc|gmbh|sa|nv|ag)$/;
+const orgNameKey = (s: string) => String(s ?? "").toLowerCase().normalize("NFKD")
+  .replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "").replace(legalTail, "");
+export function orgPageIsOneEmployer(names: string[]): { ok: boolean; coherence: number; modal: string } {
+  const keys = names.map(orgNameKey).filter(Boolean);
+  if (!keys.length) return { ok: true, coherence: 1, modal: "" };   // nothing stated is not a failed test
+  const counts = new Map<string, number>();
+  for (const k of keys) counts.set(k, (counts.get(k) ?? 0) + 1);
+  const modal = [...counts].sort((a, b) => b[1] - a[1])[0]![0];
+  const related = (a: string, b: string) => a === b || a.startsWith(b) || b.startsWith(a)
+    || (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a)));
+  const coherence = keys.filter((k) => related(k, modal)).length / keys.length;
+  return { ok: coherence >= 0.6, coherence, modal };
+}
+
 /** Scrape one company's openings from hiring.cafe's /org/<domain> route, on an already-open page.
  *  Org pages embed jobs at pageProps.initialJobs (same shape as search ssrHits), 25/page, paginated
  *  by ?page=N, with pageProps.notInDatabase=true when the domain is unknown. Captures each job's
@@ -198,6 +237,15 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
 
   // Page 0 first: it reveals the company's TOTAL job count.
   const first = parseOrgPage(await hcFetchHtml(url(0))); // page-0 failure throws — retry loops live upstream
+
+  // Refuse the domain BEFORE collecting anything, and before paginating — page 0 is enough to tell.
+  const coh = orgPageIsOneEmployer(first.jobs.map((h) =>
+    String((h.enriched_company_data?.name as string) ?? (h.v5_processed_job_data?.company_name as string) ?? "")));
+  if (!coh.ok) {
+    reportDegraded(`${dom}: not one employer — hiring.cafe groups unrelated companies under this domain, so nothing was filed against it`);
+    return [];
+  }
+
   if (!ingest(first)) return finish();
   if (shouldStop?.()) return finish();
   const perPage = Math.max(1, first.jobs.length);
