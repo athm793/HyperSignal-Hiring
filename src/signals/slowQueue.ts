@@ -19,7 +19,7 @@
 // the worker resumes where it stopped, and a failing domain carries its own backoff across restarts.
 import { dbTakeSlow, dbDoneSlow, dbDeferSlow, dbInsertSignal, dbSetDomainFlag } from "../db.ts";
 import { SIGNAL_PRODUCERS, producerByKey } from "./index.ts";
-import { resolveCompanyName } from "./company.ts";
+import { resolveCompanyIdentity } from "./company.ts";
 
 /** Producers that declare a pace — these run in the queue, not inline in a scheduled scan. */
 export const pacedProducers = (): string[] => SIGNAL_PRODUCERS.filter((p) => p.paceMs).map((p) => p.key);
@@ -50,7 +50,8 @@ export async function drainOne(producerKey: string): Promise<boolean> {
     // when it didn't (a domain queued before the name was known).
     let company = item.company;
     if (!company && producer.needsCompany) {
-      try { company = await resolveCompanyName(item.domain); } catch { /* stem fallback inside */ }
+      // Keyable name only — see resolveCompanyIdentity.
+      try { const id = await resolveCompanyIdentity(item.domain); company = id.keyable ? id.name : null; } catch { /* stem fallback inside */ }
     }
     const out = await producer.check(item.domain, { company });
 

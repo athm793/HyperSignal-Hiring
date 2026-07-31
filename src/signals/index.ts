@@ -15,7 +15,7 @@ import { newsProducer } from "./news.ts";
 import { warnProducer } from "./warn.ts";
 import { launchesProducer } from "./launches.ts";
 import { adActivityProducer } from "./adActivity.ts";
-import { resolveCompanyName } from "./company.ts";
+import { resolveCompanyIdentity } from "./company.ts";
 import type { SignalProducer, ProducerResult } from "./types.ts";
 import type { ClientConfig } from "../types.ts";
 
@@ -57,7 +57,10 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
   for (const domain of domains) {
     // Resolve the company name once per domain, only when a name-keyed producer is enabled.
     let company: string | null = null;
-    if (needsCompany) { try { company = await resolveCompanyName(domain); } catch { /* stem fallback inside */ } }
+    // KEYABLE name, not the display name. resolveCompanyIdentity says whether the resolved string is
+    // safe to key a registry lookup or a headline match on; when it is not, the producers must see NO
+    // company and say so, rather than go looking for events belonging to a bare common word.
+    if (needsCompany) { try { const id = await resolveCompanyIdentity(domain); company = id.keyable ? id.name : null; } catch { /* stem fallback inside */ } }
     // Producers run CONCURRENTLY for a domain, exactly as checkDomainNow does — this scheduled path
     // used to await them one after another, so it paid the SUM of their network latencies where the
     // interactive path pays the MAX. The declared per-producer timeouts add up to ~176s per domain
@@ -115,8 +118,15 @@ export async function checkDomainNow(rawDomain: string, keys?: string[], opts: {
   const domain = normalizeOrgDomain(String(rawDomain ?? ""));
   if (!domain) throw new Error("no valid domain");
   const producers = (keys?.length ? keys.map((k) => producerByKey(k)).filter(Boolean) as SignalProducer[] : SIGNAL_PRODUCERS);
+  // `company` is the KEYABLE name handed to the producers (null when the resolved string is too
+  // generic to match on); `displayName` is what the drawer shows either way, so the user can see WHY
+  // a name-keyed producer found nothing instead of concluding the company has no signals.
   let company: string | null = null;
-  if (producers.some((p) => p.needsCompany)) { try { company = await resolveCompanyName(domain); } catch { /* stem fallback */ } }
+  let displayName: string | null = null;
+  if (producers.some((p) => p.needsCompany)) {
+    try { const id = await resolveCompanyIdentity(domain); displayName = id.name; company = id.keyable ? id.name : null; }
+    catch { /* stem fallback */ }
+  }
   // Run producers concurrently (each bounds its own network internally) so an on-demand check is bounded
   // by the slowest single producer, not their sum. Order preserved by the map.
   const results = await Promise.all(producers.map(async (p) => {
@@ -132,5 +142,5 @@ export async function checkDomainNow(rawDomain: string, keys?: string[], opts: {
       return { key: p.key, label: p.label, facts: {} as Record<string, string>, hit: null as boolean | null, summary: null as string | null, error: (e as Error).message.slice(0, 80) };
     }
   }));
-  return { domain, company, results };
+  return { domain, company: displayName, results };
 }

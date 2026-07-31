@@ -3,7 +3,7 @@
 // Run: npx tsx --test src/signals/company.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { companyNameMatches, companyEntityMatches, isUsableCompanyName, cleanTitle } from "./company.ts";
+import { companyNameMatches, companyEntityMatches, isUsableCompanyName, cleanTitle, isDistinctiveIdentity } from "./company.ts";
 
 test("rejects short / stem names that are too generic to match safely", () => {
   assert.equal(companyNameMatches("Box", "Dropbox launches new API"), false); // < 4 chars
@@ -201,8 +201,13 @@ test("the match must be capitalised like a name, not read as prose", () => {
   assert.equal(companyNameMatches("Home Base", "Bridger Ski Foundation launches fundraiser for first permanent home base"), false);
   assert.equal(companyNameMatches("Beta", "Matari Audio releases free public beta of BUFFR"), false);
   assert.equal(companyNameMatches("Logistics Services", "Expeditors expands aircraft on ground logistics services"), false);
-  // …and the same words AS a name still match.
-  assert.equal(companyNameMatches("Home Base", "City launches deed-restriction program dubbed Home Base Steamboat"), true);
+  // CHANGED DELIBERATELY. This used to assert `true` — the prose rule was the only thing standing
+  // between "Home Base" and a match, so a properly-capitalised occurrence was accepted. Grading the
+  // live rows showed what that produced: avanzaloop.com resolved to "Home Base" and its feed filled
+  // with Dolly Parton's Home Base Steamboat travel centre. "Home Base" is not an identity — every
+  // component is an ordinary word — so it is now refused before capitalisation is even considered.
+  // (avanzaloop.com itself now resolves to "Avanza"; see the '::' separator test.)
+  assert.equal(companyNameMatches("Home Base", "City launches deed-restriction program dubbed Home Base Steamboat"), false);
 });
 
 test("a mention after a lowercase word is still a mention", () => {
@@ -374,4 +379,87 @@ test("a real company whose name STARTS with a furniture word keeps it", () => {
   assert.equal(cleanTitle("Home Depot", "homedepot.com"), "Home Depot");
   assert.equal(cleanTitle("Welcome Break Group", "welcomebreak.co.uk"), "Welcome Break Group");
   assert.equal(cleanTitle("Homepage Digital Ltd", "homepagedigital.com"), "Homepage Digital Ltd");
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// THE DISTINCTIVENESS GATE.
+//
+// The measurement that forced it: every stored name-keyed signal was graded against its source, not
+// sampled. 123 of 177 (69.5%) were about a DIFFERENT organisation — all 49 SEC filings, 18 of 41
+// layoff notices, 56 of 87 news items. One mechanism produced all of them: the resolver returned a
+// short ordinary word, and the word-bounded-prefix rule then admitted anything beginning with it.
+//
+// Each case below is a real row from the live database.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a bare ordinary word is not a company identity", () => {
+  for (const w of ["Alliance", "Armour", "Block", "Target", "Compass", "Express", "Universal", "Beta"]) {
+    assert.equal(isDistinctiveIdentity(w), false, `"${w}" must not be usable as an identity`);
+  }
+});
+
+test("a bare place name is not a company identity", () => {
+  // tliindia.com resolved to "India" and the feed filled with Reuters coverage of the country.
+  for (const p of ["India", "Georgia", "Milan", "Perth", "Lynden"]) {
+    assert.equal(isDistinctiveIdentity(p), false, `"${p}" is a place, not a company`);
+  }
+});
+
+test("one distinctive word is enough — and one is required", () => {
+  // These pass: "shippers", "lines", "kolhorn" and "datadog" are chosen words, not vocabulary.
+  for (const n of ["Alliance Shippers Inc.", "Trade Lines Inc", "Fastfrate", "Datadog", "Expeditors", "Gateway Group"]) {
+    assert.equal(isDistinctiveIdentity(n), true, `"${n}" should be usable`);
+  }
+  // THE PLACE RULE HAS A COST, and it lands on real companies named after places. "Kolhorn AG" is a
+  // genuine employer and Kolhorn is a Dutch village, so its bare one-word name is refused. Kept
+  // deliberately: the same rule is what stops "Lynden" pulling in the Lynden Police Department and
+  // "Webster" pulling in Webster Financial, which is what it was doing. A second word — the company's
+  // own fuller name — restores it, which is how most such companies are actually written.
+  assert.equal(isDistinctiveIdentity("Kolhorn AG"), false, "a bare place-name identity is refused, real company or not");
+  assert.equal(isDistinctiveIdentity("Kolhorn Produktions GmbH"), true, "…and a fuller name is usable again");
+  // These do not: EVERY component is ordinary, so the whole name describes rather than identifies.
+  // Being multi-word is not on its own enough — that was the first version of this rule and grading
+  // it against the stored rows showed it let all four of these through.
+  for (const n of ["US Services", "Home Base", "The Block Logistics", "Target Shipping", "Compass Logistics"]) {
+    assert.equal(isDistinctiveIdentity(n), false, `"${n}" has no distinctive component`);
+  }
+});
+
+test("the gate stops the exact registry mismatches that were live", () => {
+  assert.equal(companyEntityMatches("The Block Logistics", "Block, Inc."), false);
+  assert.equal(companyEntityMatches("Compass", "Compass Inc."), false);
+  assert.equal(companyEntityMatches("Alliance", "Alliance (College-Ready Public Schools)"), false);
+  assert.equal(companyEntityMatches("Target Shipping", "Target"), false);
+  assert.equal(companyEntityMatches("Armour", "ARMOUR Residential REIT, Inc."), false);
+  assert.equal(companyEntityMatches("Xpress", "Xpress Delivery LLC (DSJ9)"), false);
+  // …without breaking the matches that were CORRECT.
+  assert.equal(companyEntityMatches("Notion", "Notion Labs, Inc."), true);
+  assert.equal(companyEntityMatches("Expeditors International", "Expeditors International of Washington"), true);
+  assert.equal(companyEntityMatches("C.H. Robinson", "C. H. ROBINSON WORLDWIDE, INC."), true);
+  assert.equal(companyEntityMatches("Gateway Group", "Gateway Group"), true);
+});
+
+test("a bare word cannot decide that a headline is about this company", () => {
+  assert.equal(companyNameMatches("India", "India's education minister announces reform"), false);
+  assert.equal(companyNameMatches("Alliance", "Bharat 6G Alliance signs MoU"), false);
+  assert.equal(companyNameMatches("Pegasus", "Pegasus Airlines adds routes"), false);
+  assert.equal(companyNameMatches("Sealion", "BYD Sealion 7 review"), false);
+  // …and a real name still matches its own story.
+  assert.equal(companyNameMatches("Expeditors International", "Expeditors International to lay off 230 tech workers"), true);
+});
+
+// ── cleanTitle: which side of the title is the company ──
+test("a legal suffix identifies the company side of a page title", () => {
+  // THE worst shape in the data: the stem rule was actively choosing the wrong half, because the
+  // domain stem "tliindia" contains "india".
+  assert.equal(cleanTitle("Trade Lines Inc | India", "tliindia.com"), "Trade Lines Inc");
+  assert.equal(cleanTitle("Alliance – Alliance Shippers Inc.", "alliance.com"), "Alliance Shippers Inc.");
+  // …and a title with no legal suffix on either side still resolves by the stem, as it always did.
+  assert.equal(cleanTitle("Cloud Monitoring as a Service | Datadog", "datadoghq.com"), "Datadog");
+});
+
+test("'::' is a title separator", () => {
+  // avanzaloop.com. Without it the right-hand side stayed one long part, the shorter-side rule chose
+  // "Home Base", and Dolly Parton's Home Base Steamboat travel centre became this company's news.
+  assert.equal(cleanTitle("Home Base | Avanza :: Expert Logistics Operators", "avanzaloop.com"), "Avanza");
 });

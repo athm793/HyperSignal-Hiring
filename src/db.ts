@@ -1942,6 +1942,46 @@ export function dbSignalCheckProgress(id: string, p: { newResults: Array<{ domai
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
+/**
+ * Re-derive a check's counters from the `signals` table — the rows that actually exist.
+ *
+ * updateSignalCheckProgress above derives from signal_check_results.$.signals, which is a JSON blob
+ * written once when the domain was checked and never revisited. That is fine while a check is
+ * running and wrong forever afterwards: every path that DELETES from `signals` (each of the five
+ * repair scripts, and any future one) leaves the counters at their original values.
+ *
+ * Measured on the live database: the "Docxster Signal Check" advertised 773 signals across 152 of
+ * 1,280 domains where the truth was 107 across 48 — a 7.2x overstatement the user cannot reconcile
+ * with the feed underneath it, because that feed is drawn from `signals`. 130 of 1,280 per-domain
+ * rows had drifted; 19 of 44 on the smaller bulk check.
+ *
+ * account_searches never had this bug (db.ts re-derives total_hits from account_search_hits on every
+ * write); signal_checks derived from a snapshot instead of from the rows, which is the whole
+ * difference. Returns the number of checks touched.
+ */
+export function dbRederiveSignalCheckCounts(checkId?: string): number {
+  const ids = checkId
+    ? [checkId]
+    : (db.prepare("SELECT id FROM signal_checks").all() as Array<{ id: string }>).map((r) => r.id);
+  db.exec("BEGIN");
+  try {
+    for (const id of ids) {
+      // Rewrite each per-domain result's `signals` count from the real rows, so the grid's per-row
+      // number and the header's total cannot disagree.
+      db.prepare(
+        `UPDATE signal_check_results
+            SET result = json_set(result, '$.signals',
+                  (SELECT COUNT(*) FROM signals s WHERE s.check_id = signal_check_results.check_id
+                                                    AND s.domain = signal_check_results.domain))
+          WHERE check_id = ?`,
+      ).run(id);
+      updateSignalCheckProgress.run(id, id, id, id);
+    }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  return ids.length;
+}
+
 /** Every stored per-domain result for a check, oldest first. */
 export function dbSignalCheckResults(id: string): unknown[] {
   const rows = db.prepare("SELECT result FROM signal_check_results WHERE check_id = ? ORDER BY rowid").all(id) as { result: string }[];

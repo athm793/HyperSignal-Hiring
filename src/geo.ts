@@ -319,6 +319,17 @@ export function transliterate(s: string): string {
 // because "Acme GmbH & Co. KG" needs several passes.
 const CJK_FORMS = /（株）|\(株\)|株式会社|有限会社|合同会社|\(주\)|주식회사|有限公司|股份有限公司/g;
 const LEGAL_SUFFIX = /[,.]?\s*\b(?:inc|incorporated|llc|l\.l\.c|ltd|limited|plc|llp|lp|corp|corporation|co|company|gmbh|mbh|ug|ag|kg|kgaa|ohg|se|sca|e\.?v|s\.?a|s\.?a\.?s|sasu|s\.?a\.?r\.?l|sarl|eurl|s\.?l|s\.?l\.?u|s\.?p\.?a|s\.?r\.?l|srl|b\.?v|n\.?v|v\.?o\.?f|ab|asa|as|a\/s|aps|oy|oyj|hf|ehf|sp\.?\s*z\.?\s*o\.?\s*o|de\s*c\.?v|pty\.?\s*ltd|pte\.?\s*ltd|sdn\.?\s*bhd|bhd|pvt\.?\s*ltd|private\s+limited|k\.?k|y\.?k)\b\.?$/i;
+/** Does this string END in a legal form — i.e. does it look like a REGISTERED NAME rather than a
+ *  tagline? Used to pick the company side of a "Brand | Tagline" page title: "Trade Lines Inc" beats
+ *  "India" even though "India" is shorter. */
+export function hasLegalSuffix(s: string): boolean {
+  const t = s.replace(/\s+/g, " ").trim();
+  // CJK_FORMS carries the /g flag, and .test() on a global regex is STATEFUL — it advances lastIndex
+  // and the next call starts mid-string, so alternating inputs give alternating answers. Test against
+  // a fresh non-global copy instead of the shared literal.
+  return LEGAL_SUFFIX.test(t) || new RegExp(CJK_FORMS.source).test(t);
+}
+
 /** Strip the legal form so "Monzo Bank Limited" ≡ "Monzo Bank" and "Acme GmbH" ≡ "Acme".
  *  Never returns empty — "Limited Brands" must survive intact. */
 export function stripLegalSuffix(s: string): string {

@@ -8,7 +8,7 @@ import { Semaphore } from "./sources/browser.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { dbInsertSignal, dbSetDomainFlag, dbSignalsForCheckDomain } from "./db.ts";
 import { producerByKey } from "./signals/index.ts";
-import { resolveCompanyName } from "./signals/company.ts";
+import { resolveCompanyIdentity } from "./signals/company.ts";
 import type { SignalProducer } from "./signals/types.ts";
 
 const CONCURRENCY = Math.max(1, Number(process.env.SIGNAL_CHECK_CONCURRENCY ?? 6));
@@ -57,8 +57,15 @@ export async function runSignalCheck(
     const r: SignalCheckDomainResult = { domain, facts: {}, signals: 0, types: [] };
     // One name resolution per domain, only when a name-keyed producer is selected.
     let company: string | null = null;
-    if (needsCompany) { try { company = await resolveCompanyName(domain); } catch { /* stem fallback inside */ } }
-    if (company) r.facts["company"] = { "Resolved name": company };
+    // KEYABLE name, not the display name. resolveCompanyIdentity says whether the resolved string is
+    // safe to key a registry lookup or a headline match on; when it is not, the producers must see NO
+    // company and say so, rather than go looking for events belonging to a bare common word.
+    let displayName: string | null = null;
+    if (needsCompany) {
+      try { const id = await resolveCompanyIdentity(domain); displayName = id.name; company = id.keyable ? id.name : null; }
+      catch { /* stem fallback inside */ }
+    }
+    if (displayName) r.facts["company"] = { "Resolved name": displayName + (company ? "" : " (too generic to match on)") };
     for (const producer of producers) {
       if (control?.stopped) break;
       try {
