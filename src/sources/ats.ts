@@ -590,7 +590,8 @@ export async function discoverAndCacheAts(domain: string): Promise<Array<{ vendo
 
 /** Build `ats` source configs for a set of domains (cache-first discovery). Used by watchlists +
  *  account checks to pull each company's ATS board directly alongside the hiring.cafe /org/ scan. */
-export async function atsSourcesForDomains(domains: string[], maxPages: number, interval: string): Promise<SourceConfig[]> {
+export async function atsSourcesForDomains(domains: string[], maxPages: number, interval: string,
+  onProgress?: (done: number, total: number) => void): Promise<SourceConfig[]> {
   const uniq = [...new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
   // Discovery runs BEFORE the ingest source-pool, so a plain Promise.all here would fan out every domain
   // at once — each doing up to 6 probe fetches on a cold cache. A large watchlist would fire thousands of
@@ -599,6 +600,11 @@ export async function atsSourcesForDomains(domains: string[], maxPages: number, 
   const POOL = Math.max(1, Number(process.env.ATS_DISCOVERY_CONCURRENCY) || 6);
   const out: SourceConfig[] = [];
   let next = 0;
+  // Report as it goes. On a cold cache this loop is the longest part of a watchlist run — measured at
+  // ~4 domains a second, so 7,470 companies is around half an hour before a single job is fetched —
+  // and every counter the dock shows is still legitimately zero throughout it. Without this the only
+  // honest reading available on screen is "0 new jobs found", which is indistinguishable from hung.
+  let done = 0;
   const worker = async () => {
     for (let i = next++; i < uniq.length; i = next++) {
       const dom = uniq[i]!;
@@ -606,6 +612,12 @@ export async function atsSourcesForDomains(domains: string[], maxPages: number, 
         const boards = await discoverAndCacheAts(dom);
         for (const b of boards) out.push({ type: "ats", interval, vendor: b.vendor, slug: b.slug, domain: dom, maxPages } as SourceConfig);
       } catch { /* one domain's discovery failing never blocks the rest */ }
+      // Throttled to whole percent: a 7,470-domain run would otherwise broadcast 7,470 SSE frames to
+      // every open tab for a bar that only has 100 distinguishable positions.
+      done++;
+      if (onProgress && (done === uniq.length || Math.floor((done - 1) * 100 / uniq.length) !== Math.floor(done * 100 / uniq.length))) {
+        onProgress(done, uniq.length);
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(POOL, uniq.length) }, worker));

@@ -52,6 +52,7 @@ const files = [
   "src/deliveryBacklog.test.ts",
   "src/domainShape.test.ts",
   "src/degraded.test.ts",
+  "src/fetchNote.test.ts",
   "src/scheduler.test.ts",
   "src/server.test.ts",
   "src/matcher.test.ts",

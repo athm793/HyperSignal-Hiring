@@ -10,7 +10,7 @@ import { scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { gateDescConcurrency } from "./sources/hcGate.ts";
 import { atsSourcesForDomains } from "./sources/ats.ts";
 import { Semaphore } from "./sources/browser.ts";
-import { fetchStarted, fetchSetTotal, fetchProgress, fetchDone, isFetching, clientKey } from "./fetchBus.ts";
+import { fetchStarted, fetchSetTotal, fetchNote, fetchProgress, fetchDone, isFetching, clientKey } from "./fetchBus.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 
 // JD scrapes per source-run. DEFAULT UNLIMITED — scrape a full description for EVERY newly-matched
@@ -311,7 +311,13 @@ export async function runClientSources(
     if (orgDomains.length && client.search?.useAts !== false) {
       try {
         const maxPages = Number((enabled.find((s) => s.type === "hcorg")?.maxPages) ?? 25);
-        const ats = await atsSourcesForDomains(orgDomains, maxPages, "0 * * * *");
+        // Name this phase on screen. It runs before any job is fetched, so fetched/fresh/matched are
+        // all zero for its whole duration and the unit total is not known yet — the dock had nothing
+        // to show but "0 new jobs found", which reads as a hang rather than as work.
+        const fmt = (n: number) => n.toLocaleString("en-US");
+        fetchNote(key, `Looking for job boards at ${fmt(orgDomains.length)} companies — no jobs are fetched until this finishes`);
+        const ats = await atsSourcesForDomains(orgDomains, maxPages, "0 * * * *",
+          (done, total) => fetchNote(key, `Looking for job boards: ${fmt(done)} of ${fmt(total)} companies checked — no jobs are fetched until this finishes`));
         if (ats.length) { enabled.push(...ats); console.log(`[ats] +${ats.length} board(s) for ${client.name}`); }
       } catch (e) { console.warn(`[ats] discovery failed for ${client.name}: ${(e as Error).message}`); }
     }
@@ -327,6 +333,9 @@ export async function runClientSources(
   const unitsOf = (src: SourceConfig) => Array.isArray(src.domains) ? Math.max(1, src.domains.length) : 1;
   const totalUnits = enabled.reduce((s, src) => s + unitsOf(src), 0);
   let fetched = 0, fresh = 0, matched = 0, completed = 0, doneUnits = 0;
+  // Discovery is over and the counters can move again — a note describing a finished step is
+  // worse than none, because it keeps claiming nothing is being fetched while jobs are arriving.
+  fetchNote(key, null);
   fetchSetTotal(key, totalUnits); // real unit count now that discovery is done (claim was taken above)
   const runId = dbStartRun(key, client.name, client.kind ?? "search"); // run-history row (System panel)
   try {

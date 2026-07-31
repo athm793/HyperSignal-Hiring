@@ -17,6 +17,20 @@ export interface FetchActivity {
   matched: number;      // matched against this client (cumulative)
   startedAt: number;    // epoch ms
   error?: string;
+  /**
+   * WHAT IT IS DOING WHEN THE COUNTERS CANNOT MOVE.
+   *
+   * A watchlist run probes every watched domain for a job board BEFORE it fetches anything, and on a
+   * cold cache that is the longest part of the run by far. Measured on the live app: a 7,470-company
+   * watchlist with an emptied cache had 5,967 domains left to probe at ~4 a second — 25 minutes
+   * during which the dock read "0 new jobs found · 0 matched" and the bar did not move, because
+   * fetched/fresh/matched are all genuinely zero and the unit total is not known yet.
+   *
+   * There was no way to tell that from a hung process, and it does not look like progress; it looks
+   * broken. The counters were honest and the screen still misinformed, which is the same failure the
+   * System cards keep turning up: a real state with nothing on screen naming it.
+   */
+  note?: string;
 }
 
 // Stable key builders so producers and the overlap guard agree on the map key.
@@ -44,6 +58,14 @@ export function fetchSetTotal(key: string, total: number): void {
   const a = active.get(key);
   if (!a) return;
   a.total = total;
+  broadcast("progress", a);
+}
+/** Say what a phase that cannot move the counters is doing. Pass null to clear it once real work
+ *  starts — a stale note is worse than none, because it describes a step that already finished. */
+export function fetchNote(key: string, note: string | null): void {
+  const a = active.get(key);
+  if (!a) return;
+  if (note) a.note = note; else delete a.note;
   broadcast("progress", a);
 }
 export function fetchProgress(key: string, p: { completed: number; fetched: number; fresh: number; matched: number }): void {

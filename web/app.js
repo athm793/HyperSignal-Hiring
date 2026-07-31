@@ -3555,7 +3555,14 @@ function paintProminent(a, done) {
   $("fpBar").style.width = Math.max(pct, done ? 100 : 6) + "%";
   $("fpStatus").textContent = done ? `Done — ${a.client}` : a.phase === "error" ? `Error — ${a.client}` : `Fetching ${a.client}…`;
   $("fpNums").textContent = a.total ? `${fmtNum(a.completed)}/${fmtNum(a.total)} ${unitNoun(a)}` : "";
-  $("fpCount").innerHTML = `<b>${fmtNum(a.fresh || 0)}</b> new job${(a.fresh || 0) === 1 ? "" : "s"} found · ${fmtNum(a.matched || 0)} matched`;
+  // A run can spend a long time in a phase that fetches nothing — a watchlist checks every watched
+  // company for a job board before it fetches a single posting, which on a cold cache is ~4 companies
+  // a second. For a 7,470-company list that is around half an hour of "0 new jobs found · 0 matched",
+  // which is exactly what a hung process looks like. When the server sends a note, the note answers
+  // the question the reader is actually asking; the zeroes answer nothing.
+  $("fpCount").innerHTML = !done && a.note
+    ? esc(a.note)
+    : `<b>${fmtNum(a.fresh || 0)}</b> new job${(a.fresh || 0) === 1 ? "" : "s"} found · ${fmtNum(a.matched || 0)} matched`;
 }
 // The in-#fetchwrap-scope running fetch (latest if several) — the monitoring fetch that "owns" this screen.
 function pickInScope() {
@@ -3584,7 +3591,8 @@ function renderFetchDock() {
       <div class="fd-item-top"><span class="fd-name">${esc(a.client)}</span><span class="fd-pct">${a.total ? pct + "%" : "…"}</span></div>
       <div class="fd-kind k-${a.kind}">${kindLabel(a)}</div>
       <div class="fd-bar"><div style="width:${Math.max(pct, 4)}%"></div></div>
-      <div class="fd-sub">${a.total ? `${fmtNum(a.completed)}/${fmtNum(a.total)} ${unitNoun(a)}` : "starting…"} · <b>${fmtNum(a.fresh || 0)}</b> ${a.kind === "account-check" ? "found" : "new"}</div>
+      <div class="fd-sub">${a.note ? esc(a.note)
+        : `${a.total ? `${fmtNum(a.completed)}/${fmtNum(a.total)} ${unitNoun(a)}` : "starting…"} · <b>${fmtNum(a.fresh || 0)}</b> ${a.kind === "account-check" ? "found" : "new"}`}</div>
     </button>`;
   }).join("");
   // Click a dock item → jump to that fetch's own view/tab/detail (where it shows prominently).
