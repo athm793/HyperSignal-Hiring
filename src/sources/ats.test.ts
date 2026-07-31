@@ -411,3 +411,59 @@ test("entity-encoded titles are decoded before anything looks at them", async ()
   assert.equal(out[0]!.company, "Heartworks & Co", "the entity must be decoded, not stored raw");
   unseed("heartworks.test");
 });
+
+// A board that NAMES A DIFFERENT EMPLOYER is rejected. This used to be kept with a warning, on the
+// theory that a company's board is often branded as its product ("pingcap.com" posting under
+// "TiDB") and that rejecting those would cost more real postings than the collisions it prevented.
+//
+// That trade was made without a count. Across all 119 cached boards on the live install there were
+// exactly two name mismatches, and neither was the product-brand case being protected:
+//   nationalaircargo.com -> personio:nationalaircargo, serving Kolhorn AG's German driver vacancies
+//     (6 jobs, 7 matches, one into a live watchlist — and the board re-verified and passed the day
+//     before this was written)
+//   trillium.ag -> greenhouse:trillium, whose "company name" is the string "Open Roles"
+//
+// The second is the discriminator: "Open Roles" is furniture, so it is no evidence either way and
+// the board keeps its benefit of the doubt. "Kolhorn AG" is a real, distinctive employer name with
+// no relation to the domain — positive evidence the namespace belongs to somebody else.
+test("a board that names a different employer is not this domain's board", () => {
+  const kolhorn = ["Kolhorn AG", "Kolhorn Produktions GmbH", "Kolhorn Service GmbH"].map((c, i) =>
+    job(c, `https://nationalaircargo.jobs.personio.de/job/${i}`));
+  assert.equal(verifyBoard("nationalaircargo.com", "nationalaircargo", kolhorn), false);
+});
+
+test("…but a furniture label is no evidence, so the board survives", () => {
+  const openRoles = [0, 1, 2].map((i) => job("Open Roles", `https://boards.greenhouse.io/trillium/jobs/${i}`));
+  assert.equal(verifyBoard("trillium.ag", "trillium", openRoles), true);
+});
+
+test("the rejection cannot fire on a board that matches, or on one with no name", () => {
+  // Name matches the stem — unaffected.
+  assert.equal(verifyBoard("expeditors.com", "expeditors",
+    [job("Expeditors International", "https://jobs.smartrecruiters.com/expeditors/1")]), true);
+  // Lever and Ashby state no company at all; a long slug still carries it.
+  assert.equal(verifyBoard("caseware.com", "caseware",
+    [job(null, "https://jobs.lever.co/caseware/1")]), true);
+  // A self-hosted apply URL is proof and wins over any name.
+  assert.equal(verifyBoard("trlm.com", "trillium",
+    [job("Some Other Co Inc", "https://www.trlm.com/careers/1")]), true);
+});
+
+// The rejection's name test is LOOSER than the acceptance test above it, deliberately. Re-probing all
+// 119 live boards with a strict prefix rule called two same-company boards a mismatch:
+//   galapagoscharter.org -> "Galapagos Rockford Charter School"   (the school's own fuller name)
+//   viantinc.com         -> "Viant Technology - PERM"             (the same Viant)
+// Neither is a prefix of its stem in either direction. Sharing one distinctive WORD is enough.
+test("a differently-worded name for the SAME company is not a squat", () => {
+  assert.equal(verifyBoard("galapagoscharter.org", "galapagoscharter",
+    [job("Galapagos Rockford Charter School", "https://boards.greenhouse.io/galapagoscharter/jobs/1")]), true);
+  assert.equal(verifyBoard("viantinc.com", "viantinc",
+    [job("Viant Technology - PERM", "https://boards.greenhouse.io/viantinc/jobs/1")]), true);
+  // The product-brand case the original permissive rule existed to protect. "TiDB" is below the
+  // distinctiveness floor, so it can never be grounds for rejection.
+  assert.equal(verifyBoard("pingcap.com", "pingcap",
+    [job("TiDB", "https://boards.greenhouse.io/pingcap/jobs/1")]), true);
+  // …and the squat still goes, because "kolhorn" appears nowhere in "nationalaircargo".
+  assert.equal(verifyBoard("nationalaircargo.com", "nationalaircargo",
+    [job("Kolhorn AG", "https://nationalaircargo.jobs.personio.de/job/1")]), false);
+});

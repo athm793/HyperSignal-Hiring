@@ -242,6 +242,14 @@ const FURNITURE_WORDS = new Set([
   // bot walls and interstitials
   "just", "moment", "attention", "required", "please", "wait", "redirecting", "checking", "your",
   "browser", "captcha", "verification", "security", "check", "challenge",
+  // CAREERS-PAGE furniture. An ATS board's "company name" field is often the section heading rather
+  // than the employer: trillium.ag's Greenhouse tenant files every posting under "Open Roles". That
+  // string is not an employer, and reading it as one made verifyBoard reject a legitimate board for
+  // "naming a different company". Same composition rule as the rest of this list — the WHOLE name
+  // has to be furniture, so "Open Table" and "Career Group Inc" are untouched.
+  "open", "roles", "role", "careers", "career", "jobs", "job", "vacancies", "vacancy",
+  "opportunities", "openings", "opening", "positions", "position", "hiring", "apply", "join",
+  "team", "us", "our", "all", "current", "available", "listings",
   // placeholder and furniture pages
   "home", "homepage", "welcome", "index", "main", "start", "untitled", "document", "default",
   "official", "site", "website", "new", "landing", "coming", "soon", "under", "construction",

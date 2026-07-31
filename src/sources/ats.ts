@@ -12,7 +12,7 @@ import { load } from "cheerio";
 import { makeJob, normalizeOrgDomain, registrable, decodeEntities } from "../normalize.ts";
 import { foldDiacritics, stripLegalSuffix } from "../geo.ts";
 import { dbGetAtsBoards, dbSaveAtsProbe } from "../db.ts";
-import { resolveCompanyName } from "../signals/company.ts";
+import { resolveCompanyName, isUsableCompanyName } from "../signals/company.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 // Vendors are probed in two waves (see discoverAtsBoards): the three US-centric ones first, and the
@@ -431,8 +431,57 @@ export function verifyBoard(domain: string, slug: string, jobs: RawJob[]): boole
     console.warn(`[ats] rejected ${slug} for ${dom}: slug too short to attribute${names.length ? `, and the board belongs to ${JSON.stringify(names.slice(0, 3))}` : " and the board states no company name"}`);
     return false;
   }
+  // 4. NAMED AS SOMEONE ELSE. A mismatch used to be kept with a warning, on the theory that a
+  // company's board is often branded as its product ("pingcap.com" posting under "TiDB") and that
+  // rejecting those would cost more real postings than the collisions it prevented. That trade was
+  // made without a count. Here is the count, taken across all 119 cached boards on the live install:
+  //
+  //   1  accepted by a self-hosted apply URL
+  //  15  accepted because a stated name matches the domain stem
+  //  12  state no company name at all (Lever and Ashby return none)
+  //   2  NAME MISMATCH — and neither is the product-brand case the trade was protecting:
+  //        nationalaircargo.com -> personio:nationalaircargo, posting Kolhorn AG's German driver
+  //          vacancies. 6 jobs, 7 matches, one of them into a live watchlist. Provably wrong, and
+  //          the board was RE-VERIFIED the day before this was written and passed again.
+  //        trillium.ag -> greenhouse:trillium, whose "company name" is the string "Open Roles".
+  //
+  // The second one is the whole discriminator. "Open Roles" is page furniture, not an employer, so
+  // it is no evidence in either direction and the board keeps its benefit of the doubt. "Kolhorn AG"
+  // is a real, distinctive company name that has nothing to do with the domain — that is positive
+  // evidence the namespace belongs to somebody else, not merely an absence of evidence.
+  //
+  // So the rejection needs the stated name to be a usable, distinctive company name. Furniture
+  // ("Open Roles", "Careers", "Home") and short brands fall through to the old permissive behaviour.
+  //
+  // The name test here is DELIBERATELY LOOSER than `matches` above. That one is a whole-string
+  // prefix, and re-probing all 119 live boards showed it calling two same-company boards a mismatch:
+  //   galapagoscharter.org -> "Galapagos Rockford Charter School"  (the school's own fuller name)
+  //   viantinc.com         -> "Viant Technology - PERM"            (the same Viant)
+  // Neither is a prefix of the stem in either direction, and both are obviously the same
+  // organisation. Rejecting on a prefix miss would have stopped importing two legitimate boards.
+  //
+  // Sharing one distinctive WORD is enough to be the same entity: "galapagos" and "viant" both sit
+  // inside their domain stems. "kolhorn" does not appear anywhere in "nationalaircargo", which is
+  // what makes that one a different employer rather than a differently-worded same one.
+  const related = (n: string) => nameKey(n) && foldDiacritics(n).toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .some((w) => w.length >= MIN_UNCORROBORATED_SLUG && (stem.includes(w) || w.includes(stem)));
+  // isUsableCompanyName, NOT isDistinctiveIdentity. The two ask different questions and only the
+  // first one belongs here: "is this a real employer name rather than page furniture?". The second
+  // asks whether a name is distinctive enough to key a REGISTRY lookup on, and it refuses a bare
+  // place name — which killed this rejection for a board posting solely as "Kolhorn AG", since
+  // Kolhorn is a Dutch village. For deciding whose board this is, a place-named employer is perfectly
+  // good evidence; what matters is only that the name is real and unrelated to the domain.
+  const realNames = names.filter((n) => isUsableCompanyName(n)
+    && nameKey(n).length >= MIN_UNCORROBORATED_SLUG && !related(n));
+  if (realNames.length) {
+    console.warn(`[ats] rejected ${slug} for ${dom}: the board posts under ${JSON.stringify(realNames.slice(0, 3))}, a different employer`);
+    return false;
+  }
   if (names.length) {
-    console.warn(`[ats] ${dom} → ${slug}: board posts under ${JSON.stringify(names.slice(0, 3))}, which does not match the domain — keeping it (often a product or group brand), but check if these jobs look wrong`);
+    const why = names.some(related) ? "it shares a distinctive word with the domain, so it is the same company written differently"
+      : "there is no usable employer name here to judge by";
+    console.warn(`[ats] ${dom} → ${slug}: board posts under ${JSON.stringify(names.slice(0, 3))}, which does not prefix-match the domain — keeping it: ${why}`);
   }
   return true;
 }
