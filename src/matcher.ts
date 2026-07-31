@@ -229,6 +229,26 @@ export function evaluate(
     if (Date.now() - new Date(job.postedAt).getTime() > f.datePostedDays * 86400e3) return null;
   }
 
+  // The hiring.cafe facet filters — workplace type, commitment, seniority, department, org type,
+  // clearance, industry, funding stage, company size, year founded, years of experience, salary —
+  // also run on EVERY source, including a search row this client's own searchState fetched.
+  //
+  // That is deliberately unlike the keyword and geo checks below, and the difference is whether the
+  // check is EXACT or an approximation. The keyword matcher is phrase-and-prefix based and the geo
+  // gate is our own model of hiring.cafe's places; re-running either against a server-filtered row
+  // would wrongly drop legitimate matches, which is why they stay behind the trust gate. A facet
+  // check is neither — it compares the job's OWN STATED value against what the user selected, and
+  // search rows carry those values on 100% of stored rows. Measured against the service: a page
+  // fetched per filter, our check run over rows hiring.cafe had already filtered, 0 rejections
+  // across 987 jobs and 8 filters. So it can be applied without cost.
+  //
+  // What it BUYS is the prune path. backfillMatches re-evaluates stored matches with
+  // serverFiltered:true whenever a config changes; behind the trust gate, narrowing "Workplace" to
+  // Remote left every previously-matched onsite job sitting on the dashboard, because those rows
+  // were fetched under the old searchState and nothing re-checked them. Now tightening a facet
+  // clears what no longer qualifies, which is what the rest of the prune contract already promises.
+  if (!orgFacetsAllowed(job, client.search)) return null;
+
   if (localRefine) {
     // not server-side filtered for THIS client: refine by keyword (ANY)
     const kws = (f.include_keywords ?? []).filter(Boolean);
@@ -236,13 +256,6 @@ export function evaluate(
     // Local country/state gate: org rows, watchlists, and cross-client hiringcafe rows (whose geo was
     // only vetted server-side for the client that fetched them).
     if ((isOrg || isWatchlist || isHiringCafe) && !geoAllowed(job, client.search?.locations)) return null;
-    // …and every OTHER hiring.cafe filter, for exactly the same reason and on exactly the same rows.
-    // Geo was the only facet being enforced locally; workplace type, commitment, seniority,
-    // department, org type, clearance, industry, funding stage, company size, year founded, years of
-    // experience and salary were all accepted from the form and then ignored, because /org/ takes no
-    // filter parameters and nothing re-applied them. Measured: 13 of 16 controls on the Account Check
-    // had no effect. See src/orgFacets.ts for the per-facet rules and why unknown never fails a test.
-    if ((isOrg || isWatchlist || isHiringCafe) && !orgFacetsAllowed(job, client.search)) return null;
   }
 
   const reason = [

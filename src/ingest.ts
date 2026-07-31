@@ -65,18 +65,27 @@ function rowToJob(r: Record<string, unknown>): RawJob {
  *              scope, includeOrgJobs turned off) — so tightening a filter clears stale matches
  *              instead of leaving them stuck on the dashboard. Idempotent.
  *
- *              ONE EXCEPTION, and it is worth knowing before you rely on this: removing a KEYWORD
- *              does not prune hiring.cafe SEARCH rows. The prune calls evaluate with
- *              serverFiltered:true, and matcher.ts then trusts hiring.cafe's own server-side
- *              filtering for those rows rather than re-running our local phrase matcher (which is
- *              best-effort and would wrongly drop legitimate semantic matches). Everything else —
- *              excludes, domain scoping, geo, date, watchlist rules — applies in full, and keyword
- *              removal DOES prune every locally-refined source: hcorg, ATS boards, Craigslist,
- *              SimplyHired, the remote boards.
+ *              TWO EXCEPTIONS, and they are worth knowing before you rely on this. Neither applies
+ *              to hcorg, ATS boards, Craigslist, SimplyHired or the remote boards — every locally
+ *              refined source is pruned in full. Both are about hiring.cafe SEARCH rows, which the
+ *              prune evaluates with serverFiltered:true so matcher.ts trusts the filtering
+ *              hiring.cafe already did rather than re-running an approximation of it:
+ *                • removing a KEYWORD does not prune them — our matcher is phrase-and-prefix based
+ *                  and would wrongly drop legitimate semantic matches.
+ *                • narrowing the LOCATION does not prune them — geoAllowed is our own model of
+ *                  hiring.cafe's place data, and is documented as best-effort.
+ *              So narrowing either shrinks what is FETCHED next run, not what is already stored.
  *
- *              So narrowing keywords on a keyword search shrinks what is FETCHED next run, not what
- *              is already stored. The docblock used to promise "a removed keyword" outright, which
- *              is false for the source that supplies most of the table.
+ *              Everything else applies in full: excludes, domain scoping, watchlist rules, the
+ *              date-posted check, and every hiring.cafe FACET filter (workplace, commitment,
+ *              seniority, department, org type, clearance, industry, funding, size, founded, YoE,
+ *              salary). The facets are exact rather than approximate — they compare the job's own
+ *              stated value — so they run on every source; see the note in matcher.ts.
+ *
+ *              This block has twice claimed more than the code did. It promised "a removed keyword"
+ *              outright, which was false for the source supplying most of the table; and then listed
+ *              geo and date as applying in full when both sat behind the trust gate. Date now does
+ *              apply everywhere. Geo does not, and says so here.
  * (Matches for deleted clients are removed separately by dbPurgeOrphans.)
  *
  * Runs as a GENERATOR that yields between bounded chunks, so the caller can hand the event loop back

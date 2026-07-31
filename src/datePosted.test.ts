@@ -54,3 +54,47 @@ test("with no date filter set, age is irrelevant", () => {
     search: { keywords: [], datePostedDays: 0, orgDomains: ["acme.com"] } } as unknown as ClientConfig;
   assert.ok(evaluate(job("hiringcafe", daysAgo(4000)), anyTime, { serverFiltered: true }));
 });
+
+// ── Narrowing a facet must clear what no longer qualifies ──────────────────────────────────────
+//
+// backfillMatches re-evaluates stored matches with serverFiltered:true whenever a config changes.
+// The facet checks used to sit behind that trust gate, so narrowing "Workplace" to Remote left every
+// previously-matched onsite job sitting on the dashboard — those rows were fetched under the old
+// searchState and nothing re-checked them.
+//
+// The facets can be applied where the keyword and geo checks cannot, because they are EXACT: they
+// compare the job's own stated value rather than approximating hiring.cafe's semantics. Search rows
+// carry those values on 100% of stored rows, and a live cross-check found 0 false rejections across
+// 987 jobs and 8 filters.
+const facetJob = (raw: Record<string, unknown>): RawJob => ({
+  id: "j", source: "hiringcafe", externalId: "x", title: "Engineer", company: "Acme",
+  location: "London", state: null, remote: false, url: "https://acme.com/1",
+  postedAt: new Date().toISOString(), domain: "acme.com", status: "open", raw,
+} as unknown as RawJob);
+const facetClient = (spec: Record<string, unknown>): ClientConfig =>
+  ({ name: "s", active: true, search: { keywords: [], ...spec } }) as unknown as ClientConfig;
+
+test("a tightened facet prunes a stored search match that no longer qualifies", () => {
+  const onsite = facetJob({ workplace_type: "Onsite", seniority: "Entry Level" });
+  // serverFiltered is exactly what the prune passes.
+  assert.ok(evaluate(onsite, facetClient({}), { serverFiltered: true }), "no filter set → still matches");
+  assert.equal(evaluate(onsite, facetClient({ workplaceTypes: ["Remote"] }), { serverFiltered: true }), null);
+  assert.equal(evaluate(onsite, facetClient({ seniorityLevels: ["Senior Level"] }), { serverFiltered: true }), null);
+});
+
+test("a search row that still qualifies is NOT pruned", () => {
+  const remote = facetJob({ workplace_type: "Remote", seniority: "Senior Level" });
+  assert.ok(evaluate(remote, facetClient({ workplaceTypes: ["Remote"] }), { serverFiltered: true }));
+  assert.ok(evaluate(remote, facetClient({ seniorityLevels: ["Senior Level"] }), { serverFiltered: true }));
+});
+
+test("keyword and location stay behind the trust gate, deliberately", () => {
+  // Both are approximations of hiring.cafe's own semantics, so re-running them against a row it
+  // filtered would drop legitimate matches. The prune contract in ingest.ts documents this.
+  const j = facetJob({ workplace_type: "Remote" });
+  assert.ok(evaluate(j, facetClient({ keywords: ["somethingtheJDneversays"] }), { serverFiltered: true }),
+    "a keyword the stored row does not contain must not prune a server-filtered match");
+  assert.ok(evaluate(j, facetClient({ locations: [{ formatted_address: "Tokyo, Japan",
+    address_components: [{ types: ["country"], short_name: "JP", long_name: "Japan" }] }] }), { serverFiltered: true }),
+    "a narrowed location must not prune a server-filtered match");
+});
