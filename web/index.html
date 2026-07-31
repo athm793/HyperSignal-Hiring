@@ -324,6 +324,7 @@
     <div class="field">
       <label>Monitor specific companies by domain <span class="hint">one bare domain per line — e.g. stripe.com</span> <button type="button" class="tip" aria-label="More information" data-tip="Each company is looked up directly by its domain (no name guessing). Use bare domains like stripe.com (not https://www.stripe.com/careers) for the most accurate results. All of that company's openings are pulled, then filtered by your keywords/date/location. Runs alongside any keyword search above.">i</button></label>
       <textarea id="fOrgDomains" rows="2" placeholder="stripe.com&#10;notion.so"></textarea>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="fUseAts" checked /> Also read each company's own job board <span class="hint">Greenhouse, Lever and Ashby — free, and carries full descriptions</span></label>
     </div>
     <label class="check" style="margin-top:2px"><input type="checkbox" id="fIncludeOrg" /> Also include roles from companies I track elsewhere <button type="button" class="tip" aria-label="More information" data-tip="On: this search also matches roles at companies in your watchlists and account checks, not just the keyword results and domains above. Off (default): the search stays limited to what it fetches itself, so unrelated tracked companies don't bleed in.">i</button></label>
     <div class="field">
@@ -999,6 +1000,7 @@
       <input type="file" id="wlFile" aria-label="Upload a CSV of domains to watch" accept=".csv,text/csv,text/plain" style="display:none" />
       <textarea id="wlDomains" rows="5" aria-label="Domains to watch, one per line" placeholder="stripe.com&#10;notion.so&#10;fpc-global.com" style="margin-top:8px"></textarea>
       <div class="hint" id="wlCount" style="margin-top:6px">No domains yet</div>
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="wlUseAts" checked /> Also read each company's own job board <span class="hint">Greenhouse, Lever and Ashby — free, and carries full descriptions</span></label>
     </div>
 
     <div class="sec">Role filter <span class="hint">applied locally to each account's openings</span></div>

@@ -3179,6 +3179,7 @@ function renderHcFilters(p, opts = {}) {
       <div class="field"><label class="hc-lab">Min years experience</label><input type="number" id="${p}_yoeMin" min="0" max="20" placeholder="any" /></div>
       <div class="field"><label class="hc-lab">Max years experience</label><input type="number" id="${p}_yoeMax" min="0" max="20" placeholder="any" /></div>
     </div>
+    <label class="check" style="margin-top:6px"><input type="checkbox" id="${p}_yoeStated" /> Only jobs that state the experience required</label>
     <div class="hc-sec">Compensation</div>
     <div class="hc-grid narrow">
       <div class="field"><label class="hc-lab">Min salary</label><input type="number" id="${p}_salMin" min="0" placeholder="any" /></div>
@@ -3214,6 +3215,9 @@ function collectHcFilters(p) {
     fundingStages: st.fundingStages.slice(), securityClearances: st.securityClearances.slice(),
     companySizeRanges: sizes,
     yoeMin: num("yoeMin"), yoeMax: num("yoeMax"),
+    // hiring.cafe calls this excludeIfRoleYoeIsNotSpecified and only honours it alongside a bound;
+    // orgFacets applies the same rule locally. It had no control at all — settable only in a YAML.
+    excludeIfNoYoe: $(p + "_yoeStated").checked,
     salaryMin: num("salMin"), salaryMax: num("salMax"),
     salaryCurrency: $(p + "_cur").value, salaryFrequency: $(p + "_freq").value,
     onlyTransparentSalary: $(p + "_transparent").checked,
@@ -3239,6 +3243,7 @@ function fillHcFilters(p, s) {
   setv("yoeMin", s.yoeMin); setv("yoeMax", s.yoeMax); setv("salMin", s.salaryMin); setv("salMax", s.salaryMax);
   $(p + "_cur").value = s.salaryCurrency || "USD"; $(p + "_freq").value = s.salaryFrequency || "Yearly";
   $(p + "_transparent").checked = !!s.onlyTransparentSalary;
+  $(p + "_yoeStated").checked = !!s.excludeIfNoYoe;
   setv("yrMin", s.minYearFounded); setv("yrMax", s.maxYearFounded);
   $(p + "_date").value = String(s.datePostedDays || 0);
   const sortEl = $(p + "_sort"); if (sortEl) sortEl.value = s.sortBy || "default";
@@ -3630,6 +3635,7 @@ function fillForm(c) {
   $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
   edTechSel = (s.technologies || []).slice(); buildTechPicker("fTechPicker", edTechSel);
   $("fOrgDomains").value = (s.orgDomains || []).join("\n");
+  $("fUseAts").checked = s.useAts !== false;   // absent means ON — ingest gates on `useAts !== false`
   $("fSearchDepth").value = s.searchDepth || "deep";
   renderScheduleBuilder("fSchedule", c.schedule || cronToSchedule(c.refreshCron));
   $("fIncludeOrg").checked = !!s.includeOrgJobs;
@@ -3648,6 +3654,7 @@ function collectForm() {
       excludeCompanies: lines("fExcludeCompanies"),
       technologies: edTechSel.slice(),
       orgDomains: lines("fOrgDomains"),
+      useAts: $("fUseAts").checked,
       includeOrgJobs: $("fIncludeOrg").checked,
       extraBoards: [...($("fBoardRemoteok").checked ? ["remoteok"] : []), ...($("fBoardWwr").checked ? ["wwr"] : [])],
       searchDepth: $("fSearchDepth").value || "deep",
@@ -3989,6 +3996,9 @@ async function openWatchlist(name) {
     wlTechSel = (s.technologies || []).slice();
     wlSignalsSel = (c.signals || []).slice();
     $("wlSince").value = String(s.datePostedDays || 0);
+    // absent means ON — ingest.ts gates on `useAts !== false`, so an older watchlist saved before
+    // this control existed keeps the behaviour it has always had.
+    $("wlUseAts").checked = s.useAts !== false;
     renderScheduleBuilder("wlSchedule", c.schedule || cronToSchedule(c.refreshCron || "0 */6 * * *"));
     $("wlWebhook").value = c.delivery?.webhook_url || "";
     renderWlSigRoutes(c.signal_webhooks);
@@ -3996,6 +4006,7 @@ async function openWatchlist(name) {
     $("wlName").value = ""; $("wlDomains").value = ""; $("wlKeywords").value = ""; $("wlExclude").value = "";
     wlTechSel = [];
     $("wlSince").value = "0"; renderScheduleBuilder("wlSchedule", { mode: "interval", every: 6, unit: "hour" }); $("wlWebhook").value = ""; $("wlActive").checked = true;
+    $("wlUseAts").checked = true;   // a new watchlist reads the company's own board by default
     renderWlSigRoutes({});
   }
   buildTechPicker("wlTechPicker", wlTechSel);
@@ -4011,6 +4022,9 @@ function collectWatchlist() {
       keywords: lines("wlKeywords"), exclude: lines("wlExclude"),
       technologies: wlTechSel.slice(),
       orgDomains: wlSplitDomains($("wlDomains").value),
+      // ingest.ts reads `useAts !== false`, so ON is the default and only an explicit false
+      // disables it. Honoured since the ATS sources were added; it just never had a control.
+      useAts: $("wlUseAts").checked,
       datePostedDays: Number($("wlSince").value) || 0, searchDepth: "deep",
     },
     schedule: readScheduleBuilder("wlSchedule"),
