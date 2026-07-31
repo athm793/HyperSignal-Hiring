@@ -103,21 +103,34 @@ export function buildSearchState(s: SearchSpec, extra: Record<string, unknown> =
   return { ...st, ...extra };
 }
 
-/**
- * A short human label for a location (for local-source derivation + UI display).
- *
- * KNOWN LIMIT — the FIRST location only. hiring.cafe receives every selected location
- * (searchState.locations is the whole array), but the local sources derived from this label do not:
- * Craigslist gets the city set for this one place and SimplyHired gets this one location string. So a
- * search over three cities with "+ Local businesses" enabled covers three cities on hiring.cafe and
- * one on the local boards.
- *
- * Left as-is deliberately rather than guessed at: no client currently uses sourceMode
- * "corporate_local", and none has a location set at all, so there is nothing to measure a fan-out
- * against. Written down so the next person finds it before a user does.
- */
+/** A short human label for a location — the FIRST one, for UI display and single-place decisions.
+ *  Anything that FETCHES per location must use locationLabels() instead, or it silently covers one
+ *  place while hiring.cafe covers all of them. */
 export function locationLabel(s: SearchSpec): string | undefined {
   return s.locations?.[0]?.formatted_address;
+}
+
+/**
+ * EVERY selected location, deduped, in the order chosen.
+ *
+ * searchState.locations carries the whole array to hiring.cafe, so a three-city search is a
+ * three-city search there. The local tier used to read locationLabel() — the first one only — so
+ * Craigslist scraped one city's site and SimplyHired ran one location string. Picking London, Berlin
+ * and Paris got local coverage of London, and nothing said the other two were dropped.
+ *
+ * Empty when no location is set, which callers read as "no location constraint" — the same thing an
+ * absent label meant before.
+ */
+export function locationLabels(s: SearchSpec): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of s.locations ?? []) {
+    const label = (p?.formatted_address ?? "").trim();
+    if (!label || seen.has(label.toLowerCase())) continue;
+    seen.add(label.toLowerCase());
+    out.push(label);
+  }
+  return out;
 }
 
 /** The country short_name (e.g. "US") from the first location, if any. */

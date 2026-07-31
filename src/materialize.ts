@@ -2,7 +2,7 @@
 //   Corporate           → hiring.cafe only (1:1 server-side filtering)
 //   Corporate + Local   → hiring.cafe + Craigslist + SimplyHired (local-SMB reach; best-effort filters)
 import type { ClientConfig, SourceConfig } from "./types.ts";
-import { buildSearchState, locationLabel } from "./hiringcafeFilters.ts";
+import { buildSearchState, locationLabel, locationLabels } from "./hiringcafeFilters.ts";
 import { countryFromLocation, usStateFromLocation, placeFromLocation } from "./geo.ts";
 
 const DUMMY_INTERVAL = "0 * * * *"; // per-client cron drives timing; adapters ignore this
@@ -114,7 +114,9 @@ export function deriveCities(label?: string): string[] {
   if (cc) {
     // Outside the US with no city site: no Craigslist source at all. The US-cities fallback would
     // otherwise scrape New York for a search about Lisbon and present the results as local matches.
-    console.log(`[craigslist] no city site for "${label}" (${cc}) — skipping Craigslist for this search`);
+    // "for this place", not "for this search": a search can now carry several locations, and the
+    // others may well have city sites. Saying "this search" would report a partial skip as a total one.
+    console.log(`[craigslist] no city site for "${label}" (${cc}) — no Craigslist coverage for that place`);
     return [];
   }
   // Country genuinely unknown and no city matched — the historical default.
@@ -128,7 +130,8 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
   const orgDomains = (s.orgDomains ?? []).map((x) => (x ?? "").trim()).filter(Boolean);
   const local = s.sourceMode === "corporate_local";
   const d = DEPTH_PAGES[s.searchDepth ?? "deep"] ?? DEPTH_PAGES.deep!;
-  const label = locationLabel(s);
+  const label = locationLabel(s);            // first location — display + single-place decisions
+  const labels = locationLabels(s);          // EVERY location — anything that fetches per place
   const out: SourceConfig[] = [];
 
   // Account Monitoring (watchlist): strictly domain-scoped — ONE hcorg source carrying the whole
@@ -175,15 +178,32 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
   }
 
   // Local tier — Craigslist + SimplyHired (keyword + location only; the matcher refines).
+  //
+  // FANS OUT OVER EVERY SELECTED LOCATION. hiring.cafe gets the whole locations array in its
+  // searchState, so picking London, Berlin and Paris is a three-city search there. This tier used to
+  // read the FIRST location only: Craigslist scraped one city's site, SimplyHired ran one location
+  // string, and the other two were dropped with nothing on screen saying so — local coverage silently
+  // narrower than the corporate coverage beside it, for the same search.
+  //
+  // `[undefined]` when no location is set preserves the no-constraint behaviour exactly: deriveCities
+  // falls back to its default city set and SimplyHired sends an empty location.
   if (local) {
-    const clCities = deriveCities(label);
+    const places: (string | undefined)[] = labels.length ? labels : [undefined];
+
+    // ONE Craigslist source carrying the union of every place's city sites. The adapter already
+    // takes a city LIST and walks it, so this needs no fan-out of sources — and a union deduped by
+    // site means two nearby places resolving to the same Craigslist city are scraped once, not twice.
+    const clCities = [...new Set(places.flatMap((p) => deriveCities(p)))];
     if (clCities.length) {
       out.push({ type: "craigslist", interval: DUMMY_INTERVAL, cities: clCities,
         category: "jjj", queries: kws.length ? kws : ["jobs"], maxPages: d.cl } as SourceConfig);
     }
+    // SimplyHired takes ONE location per request, so this is a genuine keyword x location fan-out.
     for (const kw of queryKws) {
-      out.push({ type: "simplyhired", interval: DUMMY_INTERVAL, query: kw, location: label ?? "",
-        datePostedDays: s.datePostedDays || undefined, maxPages: d.sh } as SourceConfig);
+      for (const place of places) {
+        out.push({ type: "simplyhired", interval: DUMMY_INTERVAL, query: kw, location: place ?? "",
+          datePostedDays: s.datePostedDays || undefined, maxPages: d.sh } as SourceConfig);
+      }
     }
   }
   return out;

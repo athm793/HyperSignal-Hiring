@@ -9,7 +9,8 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deriveCities, labelCountry } from "./materialize.ts";
+import { deriveCities, labelCountry, materializeSources } from "./materialize.ts";
+import type { ClientConfig, SourceConfig } from "./types.ts";
 
 const US_DEFAULT = ["newyork", "losangeles", "chicago", "houston", "miami"];
 
@@ -71,4 +72,50 @@ test("an unknown or absent location keeps the historical US default", () => {
   assert.deepEqual(deriveCities(undefined), US_DEFAULT);
   assert.deepEqual(deriveCities(""), US_DEFAULT);
   assert.deepEqual(deriveCities("Remote"), US_DEFAULT);
+});
+
+// ── Every selected location, not just the first ────────────────────────────────────────────────
+//
+// searchState.locations carries the whole array to hiring.cafe, so a three-city search is a
+// three-city search there. The local tier read the FIRST location only: Craigslist scraped one city's
+// site and SimplyHired ran one location string. Picking London, Berlin and Paris gave local coverage
+// of London, with nothing on screen saying the other two were dropped — local coverage silently
+// narrower than the corporate coverage beside it, for the same search.
+const place = (formatted_address: string) => ({ formatted_address, address_components: [] });
+const localSearch = (locations: ReturnType<typeof place>[], keywords: string[] = ["engineer"]) =>
+  ({ name: "c", active: true, kind: "search",
+     search: { keywords, sourceMode: "corporate_local", locations } }) as unknown as ClientConfig;
+const of = (cfgs: SourceConfig[], type: string) => cfgs.filter((c) => c.type === type);
+
+test("Craigslist covers every selected city, not just the first", () => {
+  const cl = of(materializeSources(localSearch([place("London, UK"), place("Berlin, Germany"), place("Paris, France")])), "craigslist");
+  assert.equal(cl.length, 1, "one source carries the whole city list — the adapter walks it");
+  assert.deepEqual([...(cl[0] as unknown as { cities: string[] }).cities].sort(), ["berlin", "london", "paris"]);
+});
+
+test("SimplyHired runs once per keyword AND per location", () => {
+  const sh = of(materializeSources(localSearch([place("London, UK"), place("Berlin, Germany")], ["engineer", "designer"])), "simplyhired");
+  assert.equal(sh.length, 4, "2 keywords x 2 locations");
+  assert.deepEqual(sh.map((c) => `${(c as unknown as { query: string }).query}@${(c as unknown as { location: string }).location}`).sort(),
+    ["designer@Berlin, Germany", "designer@London, UK", "engineer@Berlin, Germany", "engineer@London, UK"]);
+});
+
+test("a place with no Craigslist site does not cost the others their coverage", () => {
+  // Reykjavik resolves to no city site. Before, being FIRST would have meant no Craigslist at all.
+  const cl = of(materializeSources(localSearch([place("Reykjavik, Iceland"), place("London, UK")])), "craigslist");
+  assert.equal(cl.length, 1);
+  assert.deepEqual((cl[0] as unknown as { cities: string[] }).cities, ["london"]);
+});
+
+test("two places resolving to the same city site are scraped once", () => {
+  const cl = of(materializeSources(localSearch([place("San Francisco, CA"), place("Bay Area, CA")])), "craigslist");
+  assert.deepEqual((cl[0] as unknown as { cities: string[] }).cities, ["sfbay"]);
+});
+
+test("with no location set, the previous behaviour is unchanged", () => {
+  const cfgs = materializeSources(localSearch([]));
+  assert.deepEqual((of(cfgs, "craigslist")[0] as unknown as { cities: string[] }).cities, US_DEFAULT);
+  const sh = of(cfgs, "simplyhired");
+  assert.equal(sh.length, 1);
+  assert.equal((sh[0] as unknown as { location: string }).location, "");
 });
