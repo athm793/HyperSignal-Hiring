@@ -1114,20 +1114,30 @@ export interface DeliveryBacklog { owner: string; kind: "matches" | "signals"; n
  * Grouped by OWNER (client name, or the check id) because the fix differs per owner, and the operator
  * needs to know which one is stuck, not just that something is.
  */
-export function dbDeliveryBacklog(): DeliveryBacklog[] {
-  const out: DeliveryBacklog[] = [];
+export function dbDeliveryBacklog(): { owners: DeliveryBacklog[]; total: number } {
+  const owners: DeliveryBacklog[] = [];
   for (const r of db.prepare(
     `SELECT COALESCE(client, 'check ' || substr(COALESCE(check_id,'?'), 1, 8)) AS owner,
             COUNT(*) AS n, MIN(created_at) AS oldest
        FROM signals WHERE delivered IS NULL OR delivered = 0
       GROUP BY owner ORDER BY n DESC LIMIT 20`).all() as unknown as Array<{ owner: string; n: number; oldest: string | null }>)
-    out.push({ owner: r.owner, kind: "signals", n: r.n, oldest: r.oldest });
+    owners.push({ owner: r.owner, kind: "signals", n: r.n, oldest: r.oldest });
   for (const r of db.prepare(
     `SELECT client AS owner, COUNT(*) AS n, MIN(created_at) AS oldest
        FROM matches WHERE delivered IS NULL OR delivered = 0
       GROUP BY client ORDER BY n DESC LIMIT 20`).all() as unknown as Array<{ owner: string; n: number; oldest: string | null }>)
-    out.push({ owner: r.owner, kind: "matches", n: r.n, oldest: r.oldest });
-  return out.sort((a, b) => b.n - a.n);
+    owners.push({ owner: r.owner, kind: "matches", n: r.n, oldest: r.oldest });
+  // THE TOTAL IS COUNTED, NOT SUMMED FROM THE LIST ABOVE.
+  //
+  // The owner breakdown is capped at 20 per kind so the card stays readable. The card also shows a
+  // headline number, and summing the capped rows to produce it would undercount the moment a 21st
+  // owner exists — the exact defect this function was written to expose, reintroduced one level up.
+  // Owners are not few: every one-off check with undelivered signals is its own owner, and they
+  // accumulate. Two separate queries, so the headline is always the truth and the list is a top-20.
+  const n = (sql: string) => (db.prepare(sql).get() as { c: number }).c;
+  const total = n("SELECT COUNT(*) AS c FROM signals WHERE delivered IS NULL OR delivered = 0")
+    + n("SELECT COUNT(*) AS c FROM matches WHERE delivered IS NULL OR delivered = 0");
+  return { owners: owners.sort((a, b) => b.n - a.n), total };
 }
 
 export function dbSignalsForCheckDomain(checkId: string, domain: string): { count: number; types: string[] } {

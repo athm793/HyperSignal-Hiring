@@ -20,7 +20,8 @@ const CHK = "backlog-test-check";
 const reset = () => {
   db.prepare("DELETE FROM signals WHERE client = ? OR check_id = ?").run(C, CHK);
 };
-const find = (owner: string, kind: string) => dbDeliveryBacklog().find((r) => r.owner === owner && r.kind === kind);
+const find = (owner: string, kind: string) =>
+  dbDeliveryBacklog().owners.find((r) => r.owner === owner && r.kind === kind);
 
 test("an undelivered signal is reported against its client", () => {
   reset();
@@ -39,7 +40,7 @@ test("a check's signals are reported under the check, not lost for having no cli
     title: "raised", detail: null, url: null, checkId: CHK, observedAt: null });
   // client is NULL on a check's signals — the exact reason they were invisible. They must still be
   // attributed to something an operator can act on.
-  const rows = dbDeliveryBacklog().filter((r) => r.owner.startsWith("check ") && r.kind === "signals");
+  const rows = dbDeliveryBacklog().owners.filter((r) => r.owner.startsWith("check ") && r.kind === "signals");
   assert.ok(rows.some((r) => r.n >= 1), "a check's undelivered signals must be attributed to that check");
   reset();
 });
@@ -52,6 +53,28 @@ test("once delivered, a signal leaves the backlog", () => {
   db.prepare("UPDATE signals SET delivered = 1 WHERE client = ?").run(C);
   assert.equal(find(C, "signals"), undefined, "a delivered signal must not still read as waiting");
   reset();
+});
+
+// The headline number the System card shows must be COUNTED, not summed from the owner list.
+// The list is capped at 20 per kind so the card stays readable, and owners are not few — every
+// one-off check with undelivered signals is its own owner. Summing the shown rows would quietly
+// undercount from the 21st owner onward: the card would report a smaller backlog than exists,
+// which is the same class of defect this whole function was written to expose.
+test("the headline total counts every waiting row, not just the 20 owners shown", () => {
+  const capReset = () => db.prepare("DELETE FROM signals WHERE check_id LIKE 'btcap%'").run();
+  capReset();
+  const before = dbDeliveryBacklog();
+  for (let i = 0; i < 25; i++)
+    dbInsertSignal({ dedupKey: `btcap${i}:1`, domain: `d${i}.test`, company: `C${i}`, type: "funding",
+      title: "raised", detail: null, url: null, checkId: `btcap${String(i).padStart(2, "0")}`, observedAt: null });
+
+  const after = dbDeliveryBacklog();
+  assert.equal(after.total, before.total + 25, "all 25 waiting rows must be counted");
+
+  const newOwners = after.owners.filter((r) => r.owner.startsWith("check btcap"));
+  assert.ok(newOwners.length <= 20, "the owner list is capped, which is what makes summing it wrong");
+  assert.ok(newOwners.length < 25, "25 owners were created but the list cannot show them all");
+  capReset();
 });
 
 test("nothing queued reports nothing — an empty backlog is not an error state", () => {

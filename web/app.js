@@ -796,9 +796,11 @@ async function loadSystem(opts) {
       // — delivery retires anything with no destination the moment it runs — it means no delivery pass
       // has ever covered it. The rest of the dashboard reads the signals and matches tables directly,
       // never the delivered flag, so without this card a backlog ages for days behind a healthy screen.
-      const bl = h.deliveryBacklog || [];
+      // The headline comes from the server's own COUNT, never from summing the owner rows — those
+      // are a top-20 and adding them up would undercount the moment a 21st owner exists.
+      const bl = (h.deliveryBacklog && h.deliveryBacklog.owners) || [];
       if (bl.length) {
-        const n = bl.reduce((a, r) => a + (r.n || 0), 0);
+        const n = h.deliveryBacklog.total || 0;
         const worst = bl[0];
         const days = worst.oldest ? Math.floor((Date.now() - new Date(worst.oldest.replace(" ", "T") + "Z")) / 86400000) : 0;
         cards.push(["Waiting to be sent", fmtNum(n),
