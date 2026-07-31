@@ -37,6 +37,27 @@ test("a stated facet that satisfies the filter keeps the job", () => {
   assert.equal(ok({ workplace_type: "REMOTE" }, { workplaceTypes: ["Remote"] }), true, "case must not matter");
 });
 
+test("a comma-joined facet matches on any one of its values", () => {
+  // hiring.cafe joins multiple commitments: "Full Time,Part Time" is a role open to either. A whole
+  // string comparison rejected it. Caught by asking hiring.cafe itself — a live search for
+  // commitmentTypes ["Part Time"] returned exactly these rows, so the service was right and we were
+  // wrong. 1,136 of 26,965 stored rows carry a comma-joined commitment.
+  assert.equal(ok({ commitment: "Full Time,Part Time" }, { commitmentTypes: ["Part Time"] }), true);
+  assert.equal(ok({ commitment: "Full Time,Part Time" }, { commitmentTypes: ["Full Time"] }), true);
+  assert.equal(ok({ commitment: "Part Time,Contract" }, { commitmentTypes: ["Contract"] }), true);
+  assert.equal(ok({ commitment: "Full Time,Temporary" }, { commitmentTypes: ["Internship"] }), false,
+    "a value it does NOT list must still be rejected");
+});
+
+test("an option that legitimately contains a comma is not broken by the split", () => {
+  // "Environment, Health, and Safety" is ONE department, offered as a single option, and appears with
+  // its commas on 80 stored rows. Splitting blindly would stop it ever matching itself.
+  assert.equal(ok({ job_category: "Environment, Health, and Safety" },
+    { departments: ["Environment, Health, and Safety"] }), true);
+  assert.equal(ok({ job_category: "Environment, Health, and Safety" },
+    { departments: ["Software Development"] }), false);
+});
+
 test("UNKNOWN never fails a test — an absent fact is not a failing one", () => {
   // The defect this codebase keeps finding is a missing measurement rendered as a fact. A posting that
   // never stated its salary is not "under $100k".

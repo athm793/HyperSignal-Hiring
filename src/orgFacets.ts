@@ -38,21 +38,40 @@ function facets(job: RawJob): Record<string, unknown> {
 
 const norm = (v: unknown): string => String(v ?? "").trim().toLowerCase();
 
-/** Does a stored single-valued facet match any selected option? Unknown → true (see header). */
-function oneOf(value: unknown, selected: string[] | undefined): boolean {
-  if (!selected?.length) return true;
-  const v = norm(value);
-  if (!v) return true;                               // the row never stated it — not a failed test
-  return selected.some((s) => norm(s) === v);
+/**
+ * Every value a stored facet actually asserts.
+ *
+ * A facet is not always one value. hiring.cafe joins multiple with a comma — "Full Time,Part Time" is
+ * a role open to either — and an exact whole-string comparison rejects a job that genuinely matches.
+ * Caught by asking hiring.cafe itself: a live search for commitmentTypes ["Part Time"] returned rows
+ * stored as "Full Time,Part Time". hiring.cafe was right and the local check was wrong. 1,136 of the
+ * 26,965 stored rows (4.2%) carry a comma-joined commitment.
+ *
+ * But splitting blindly is also wrong: "Environment, Health, and Safety" is ONE department, offered as
+ * a single option, and appears with its commas on 80 rows. So the whole string is kept as a candidate
+ * as well as its parts. A selection matches if it equals the whole value or any one part — which
+ * answers both cases without either breaking the other. (The stray parts a split produces —
+ * "environment", "health", "and safety" — collide with no offered option in any facet; checked.)
+ */
+function statedValues(value: unknown): string[] {
+  const out: string[] = [];
+  for (const v of (Array.isArray(value) ? value : [value]).map(norm).filter(Boolean)) {
+    out.push(v);                                     // the value as stored, whole
+    if (v.includes(",")) for (const part of v.split(",")) { const p = part.trim(); if (p) out.push(p); }
+  }
+  return out;
 }
 
-/** Same, for a facet that may be a LIST (industries arrive as an array on most rows). Unknown → true. */
-function anyOf(value: unknown, selected: string[] | undefined): boolean {
+/** Does a stored facet match any selected option? Unknown → true (see header). */
+function oneOf(value: unknown, selected: string[] | undefined): boolean {
   if (!selected?.length) return true;
-  const vals = (Array.isArray(value) ? value : [value]).map(norm).filter(Boolean);
-  if (!vals.length) return true;
+  const vals = statedValues(value);
+  if (!vals.length) return true;                     // the row never stated it — not a failed test
   return selected.some((s) => vals.includes(norm(s)));
 }
+
+/** Alias kept for the array-valued facets (industries arrive as an array on most rows). */
+const anyOf = oneOf;
 
 const num = (v: unknown): number | null => {
   if (v == null || v === "") return null;

@@ -103,7 +103,19 @@ export function buildSearchState(s: SearchSpec, extra: Record<string, unknown> =
   return { ...st, ...extra };
 }
 
-/** A short human label for a location (for local-source derivation + UI display). */
+/**
+ * A short human label for a location (for local-source derivation + UI display).
+ *
+ * KNOWN LIMIT — the FIRST location only. hiring.cafe receives every selected location
+ * (searchState.locations is the whole array), but the local sources derived from this label do not:
+ * Craigslist gets the city set for this one place and SimplyHired gets this one location string. So a
+ * search over three cities with "+ Local businesses" enabled covers three cities on hiring.cafe and
+ * one on the local boards.
+ *
+ * Left as-is deliberately rather than guessed at: no client currently uses sourceMode
+ * "corporate_local", and none has a location set at all, so there is nothing to measure a fan-out
+ * against. Written down so the next person finds it before a user does.
+ */
 export function locationLabel(s: SearchSpec): string | undefined {
   return s.locations?.[0]?.formatted_address;
 }
