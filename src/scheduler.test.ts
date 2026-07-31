@@ -4,7 +4,7 @@
 // a config produces, and whether a bad config fails LOUDLY rather than quietly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildFetchTimers, deliveryWarnings } from "./scheduler.ts";
+import { buildFetchTimers, deliveryWarnings, startSchedules, stopSchedules, getConfigWarnings } from "./scheduler.ts";
 import type { ClientConfig } from "./types.ts";
 
 const cfg = (extra: Partial<ClientConfig>): ClientConfig =>
@@ -109,4 +109,63 @@ test("an unrecognised mode is called out separately from the schedule", () => {
   const both = warns({ mode: "manual", webhook_url: "https://e.com/h" });
   assert.equal(both.length, 2, `expected both warnings, got ${JSON.stringify(both)}`);
   assert.ok(both.some((s) => /no delivery\.schedule/.test(s)) && both.some((s) => /neither/.test(s)));
+});
+
+// ── The warnings reached a console nobody opens ──────────────────────────────────────────────────
+//
+// "This client is ACTIVE but will never fetch" and "matches will queue up undelivered forever" are
+// the two most consequential things this file can discover, and both went to console.warn and
+// nowhere else. This runs as a desktop app: the terminal is behind the window, on a scroll buffer a
+// long boot has already pushed the line off. On screen the client reads ACTIVE and the dashboard
+// looks entirely healthy — the same silence the delivery-backlog card was added to break.
+//
+// They are now RECORDED as well as printed, and ride along on /api/health. Nothing re-derives the
+// decision: these are the strings the scheduler produced from the timers it actually armed.
+test("a client that can never fetch is recorded, not just printed", () => {
+  try {
+    startSchedules([cfg({ name: "never-runs", schedule: { mode: "cron", expr: "0 0 30 2 *" } } as Partial<ClientConfig>)]);
+    const w = getConfigWarnings().filter((x) => x.client === "never-runs");
+    assert.equal(w.length, 1, "the one thing that matters must be reported exactly once");
+    assert.equal(w[0]!.kind, "schedule");
+    // It must read as a whole sentence: the card puts the client's NAME above it as a heading, so a
+    // fragment written to follow the name in a log line ("is ACTIVE but has no…") reads as broken.
+    assert.match(w[0]!.warning, /never fetch by itself/);
+    assert.match(w[0]!.warning, /^[A-Z]/, "it stands alone on screen, under the client's name");
+  } finally { stopSchedules(); }
+});
+
+test("a client whose matches will queue undelivered forever is recorded too", () => {
+  try {
+    startSchedules([cfg({ name: "never-sends", delivery: { mode: "scheduled" } } as Partial<ClientConfig>)]);
+    const w = getConfigWarnings().filter((x) => x.client === "never-sends" && x.kind === "delivery");
+    assert.ok(w.length >= 1, "a scheduled client with no digest schedule delivers nothing");
+    assert.match(w.map((x) => x.warning).join(" "), /queue up undelivered/);
+  } finally { stopSchedules(); }
+});
+
+test("a healthy client reports nothing — a warning on every boot is a warning nobody reads", () => {
+  try {
+    startSchedules([cfg({ name: "healthy", refreshCron: "0 * * * *", delivery: { mode: "realtime" } } as Partial<ClientConfig>)]);
+    assert.deepEqual(getConfigWarnings().filter((x) => x.client === "healthy"), []);
+  } finally { stopSchedules(); }
+});
+
+test("fixing the config clears the warning — the list is rebuilt, never appended to", () => {
+  // startSchedules re-runs on every config reload. If the list accumulated instead of resetting, a
+  // problem the user had already fixed would stay on screen forever, which is worse than silence:
+  // it teaches them to ignore the card.
+  try {
+    startSchedules([cfg({ name: "fixme", schedule: { mode: "cron", expr: "0 0 30 2 *" } } as Partial<ClientConfig>)]);
+    assert.equal(getConfigWarnings().length, 1);
+    stopSchedules();
+    startSchedules([cfg({ name: "fixme", refreshCron: "0 * * * *", delivery: { mode: "realtime" } } as Partial<ClientConfig>)]);
+    assert.deepEqual(getConfigWarnings(), [], "the fixed config must clear the card");
+  } finally { stopSchedules(); }
+});
+
+test("an INACTIVE client is not warned about — it is switched off on purpose", () => {
+  try {
+    startSchedules([cfg({ name: "off", active: false, schedule: { mode: "cron", expr: "0 0 30 2 *" } } as Partial<ClientConfig>)]);
+    assert.deepEqual(getConfigWarnings(), []);
+  } finally { stopSchedules(); }
 });

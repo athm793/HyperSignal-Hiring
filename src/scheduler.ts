@@ -184,8 +184,31 @@ function startMaintenance(): void {
  * One cron per client (client.refreshCron, default hourly) that runs ALL of its
  * materialized sources. Scheduled-delivery clients also get a digest cron.
  */
+/**
+ * THE WARNINGS BELOW WERE ONLY EVER PRINTED TO A CONSOLE NOBODY OPENS.
+ *
+ * "This client is ACTIVE but will never fetch" and "matches will queue up undelivered forever" are
+ * the two most consequential things this file can discover, and both went to console.warn and
+ * nowhere else. This runs as a desktop app — the terminal is behind the window, on a scroll buffer
+ * that a long boot has already pushed the line off. On screen the client reads ACTIVE and the
+ * dashboard looks entirely healthy, which is the same silence the delivery-backlog card and the
+ * unverified-stale counter were both added to break.
+ *
+ * So the warnings are RECORDED as well as printed, and ride along on /api/health, which the
+ * dashboard already polls. Nothing here re-derives the decision: these are the exact strings the
+ * scheduler produced from the timers it actually armed, captured at the moment it armed them. A
+ * second implementation that predicted the same thing would be free to drift from the first.
+ *
+ * startSchedules re-runs on every config reload (engine.ts "restart-schedules"), and the list is
+ * cleared at the top of it, so what the endpoint reports is always the live configuration.
+ */
+export interface ConfigWarning { client: string; kind: "schedule" | "delivery"; warning: string }
+let configWarnings: ConfigWarning[] = [];
+export function getConfigWarnings(): ConfigWarning[] { return configWarnings; }
+
 export function startSchedules(clients: ClientConfig[]): number {
   let n = 0;
+  configWarnings = [];
   startMaintenance(); // daily retention purge (no-op unless retentionMode = delete)
   for (const client of clients) {
     if (!client.active) continue;
@@ -224,10 +247,19 @@ export function startSchedules(clients: ClientConfig[]): number {
     // times were all unusable — each logging its own line, which is easy to miss in a boot that
     // prints a line per client anyway. This is the single statement of the consequence.
     if (!timers.length) {
-      console.warn(`[scheduler] ${client.name} is ACTIVE but has no working schedule — it will never fetch on its own. Fix its schedule, or use the Fetch button to run it manually.`);
+      // Written to stand on its own, because it is now read in two places: after the client's name in
+      // the boot log, and under the client's name on the System card. "is ACTIVE but has no working
+      // schedule" reads as a sentence fragment once the name is a heading above it rather than the
+      // words before it.
+      const w = "This client is switched on but has no working schedule, so it will never fetch by itself. Fix its schedule, or press Fetch to run it by hand.";
+      console.warn(`[scheduler] ${client.name}: ${w}`);
+      configWarnings.push({ client: client.name, kind: "schedule", warning: w });
     }
 
-    for (const w of deliveryWarnings(client)) console.warn(`[scheduler] ${client.name}: ${w}`);
+    for (const w of deliveryWarnings(client)) {
+      console.warn(`[scheduler] ${client.name}: ${w}`);
+      configWarnings.push({ client: client.name, kind: "delivery", warning: w });
+    }
     const digest = client.delivery?.schedule?.trim();
     if (!isRealtime(client) && digest && cron.validate(digest)) {
       tasks.push(cron.schedule(digest, async () => {

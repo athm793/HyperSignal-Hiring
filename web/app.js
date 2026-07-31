@@ -768,6 +768,13 @@ async function loadSystem(opts) {
       ["Monitors", fmtNum(h.clients), `${fmtNum(h.accountChecks)} account checks · ${fmtNum(h.atsBoards)} ATS boards`],
       ["Database", fmtBytes(h.dbBytes), `WAL ${fmtBytes(h.walBytes)} · uptime ${fmtDur(h.uptimeSec)}`],
     ];
+      // A client that will never fetch, or whose matches will queue undelivered forever, used to say
+      // so ONLY in the boot console — behind the window, on a scroll buffer a long boot has already
+      // pushed the line off. On screen the client read ACTIVE and the dashboard looked healthy.
+      // These are the scheduler's own words, recorded as it armed the timers, and they go FIRST:
+      // a setup that cannot run makes every number under it meaningless.
+      cards.unshift(...(h.configWarnings || []).map((w) =>
+        [w.client, w.kind === "schedule" ? "Won't run by itself" : "Won't be sent", w.warning]));
       // Webhook delivery health. Failures used to exist only as a console.warn on the server, so a
       // user whose endpoint had rotated or started 500ing kept seeing "webhook set" and never learned
       // they had stopped being notified. This card appears only when something is actually failing.

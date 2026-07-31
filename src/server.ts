@@ -27,7 +27,7 @@ import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.t
 import { getClients, reload, reloadAsync } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, isAnyFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
-import { stopSchedules } from "./scheduler.ts";
+import { stopSchedules, getConfigWarnings } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
 import { closeTypeahead } from "./signals/metaPage.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
@@ -618,6 +618,11 @@ export function startServer(port: number): import("node:http").Server {
       // backlog can age for days behind a screen that looks entirely healthy.
       deliveryBacklog: dbDeliveryBacklog(),
       unverifiedStale: dbUnverifiedStale(),
+      // configWarnings is the fourth silence, and the loudest: a client that will never fetch, or
+      // whose matches will queue undelivered forever, previously said so ONLY to the boot console.
+      // These are the scheduler's own strings, recorded as it armed the timers — not a second
+      // prediction of the same thing.
+      configWarnings: getConfigWarnings(),
       signalQueue: { paced, items: queue } });
   });
   // Fetch-run history (paginated + sortable) for the System panel.
