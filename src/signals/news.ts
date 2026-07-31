@@ -161,19 +161,7 @@ export const newsProducer: SignalProducer = {
     // come from dbDomainCountries, so it CHANGES mid-life the first time a company starts posting
     // jobs in a new country. _v alone only covered the one-time format bump.
     const edKey = editions.map((e) => e.ceid).sort().join(",");
-    const state: Record<string, string> = { _v: "3", _ed: edKey };
-    for (const i of classed) { state[`seen:${hash(i.link)}`] = i.type; state[`t:${hash(normTitleKey(i.title))}`] = i.type; }
     const prior = dbGetDomainState(domain, "news");
-    // Some editions failed: their stories are missing from `classed`, so replacing the baseline
-    // wholesale would forget items only they carried — and those re-emit as "new" the moment that
-    // edition recovers. Union with the prior keys instead, capped so repeated partial failures
-    // cannot grow the row without bound (newest wins; anything dropped has long aged out of the feed).
-    if (okBatches.length < editions.length) {
-      for (const [k, v] of prior) {
-        if (Object.keys(state).length >= NEWS_STATE_CAP) break;
-        if ((k.startsWith("seen:") || k.startsWith("t:")) && !(k in state)) state[k] = v;
-      }
-    }
     // Baseline-format upgrade (v1→v2 added the GB/IN/AU editions, v2→v3 the local-language ones), OR
     // a change in which editions apply to this company: either way the stored baseline cannot contain
     // the new editions' items, so every one would read as "new" and flood the feed. Re-baseline
@@ -196,6 +184,40 @@ export const newsProducer: SignalProducer = {
         if (prior.has(`seen:${hash(i.link)}`) || prior.has(`t:${hash(normTitleKey(i.title))}`)) continue;
         if (++n > MAX_SIGNALS) break;
         signals.push(draft(i, `news:${domain}:${hash(i.link)}`));
+      }
+    }
+    // THE BASELINE IS BUILT FROM WHAT WAS EMITTED, not from everything that was read.
+    //
+    // It used to be built from the full `classed` set BEFORE the capped emit loop ran. So on a scan
+    // that classified nine interesting stories, five were emitted and all nine were written into the
+    // baseline — and the other four could never fire, on that scan or any later one, because the next
+    // scan's `prior.has(seen:…)` test skipped them. Not deferred: lost, permanently and silently.
+    //
+    // The exposure is concentrated exactly where the product is most useful: expeditors.com currently
+    // holds 13 classified stories in its 45-day window against a per-scan ceiling of 5, and fedex.com
+    // and gatewaycustomsbroker.com are similar. The longer the gap between scans, the more is dropped.
+    //
+    // Now: a first scan (or a format upgrade) still baselines EVERYTHING, which is the no-historical-
+    // flood rule and is why a new domain does not dump a month of news into the feed. After that, the
+    // baseline carries forward what it already knew and adds only what actually went out, so the
+    // surplus stays unseen and drips out over the following scans.
+    const state: Record<string, string> = { _v: "3", _ed: edKey };
+    const remember = (i: (typeof classed)[number]) => {
+      state[`seen:${hash(i.link)}`] = i.type;
+      state[`t:${hash(normTitleKey(i.title))}`] = i.type;
+    };
+    if (prior.size === 0 || upgrading) {
+      for (const i of classed) remember(i);   // baseline scan: everything, emit nothing
+    } else {
+      for (const s of signals) { const i = classed.find((c) => c.link === s.url); if (i) remember(i); }
+      // Carry forward what was already known. This also subsumes the partial-edition case it used to
+      // handle on its own: when an edition fails its stories are missing from `classed`, and replacing
+      // the baseline wholesale would forget them and re-emit each one as "new" the moment that edition
+      // recovers. Capped so repeated failures cannot grow the row without bound — this scan's keys go
+      // in first, so the newest survive and the oldest drop, by which time they have aged out anyway.
+      for (const [k, v] of prior) {
+        if (Object.keys(state).length >= NEWS_STATE_CAP) break;
+        if ((k.startsWith("seen:") || k.startsWith("t:")) && !(k in state)) state[k] = v;
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "news", state); // readonly probe: don't consume the diff baseline

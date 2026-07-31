@@ -126,16 +126,28 @@ export const techStackProducer: SignalProducer = {
           });
         }
       }
+      // The MIRROR of the cap problem the list producers had, arriving from the other direction.
+      // `state` is built from `found`, so any prior `tech:` key missing from it counts as removed —
+      // but this loop stops after MAX_REMOVED_SIGNALS, and every un-emitted key was then simply
+      // ABSENT from `state`, which means dbReplaceDomainState deleted it. On a redesign that dropped
+      // eight tools, five fired and the other three were erased from the baseline without ever being
+      // reported, on that scan or any later one: the next scan has no memory that the tool was ever
+      // there, so it can never notice it is gone.
+      //
+      // Keeping the un-emitted ones means the next scan sees them as still-removed and reports them,
+      // which is the drip this cap was always meant to be.
       let removed = 0;
+      const deferred: string[] = [];
       for (const key of prior.keys()) {
         if (!key.startsWith("tech:") || key in state) continue;
-        if (++removed > MAX_REMOVED_SIGNALS) break; // site redesign — don't flood
         const name = key.slice(5);
+        if (++removed > MAX_REMOVED_SIGNALS) { deferred.push(key); continue; } // site redesign — don't flood
         signals.push({
           dedupKey: `tech-removed:${domain}:${name}:${new Date().toISOString().slice(0, 7)}`, type: "tech-removed",
           title: `Removed from their site: ${name} — possible churn`, detail: { technology: name },
         });
       }
+      for (const key of deferred) state[key] = prior.get(key) ?? "1";
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "tech", state); // readonly probe: don't consume the diff baseline
     // This producer returned no `flag` from any of its five exits, so dbSetDomainFlag was never called

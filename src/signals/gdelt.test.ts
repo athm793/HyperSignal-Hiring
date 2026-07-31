@@ -79,3 +79,45 @@ test("a fetch failure leaves the stored baseline untouched", async () => {
   assert.equal(out.flag, undefined, "an outage must not write a 'no funding coverage' flag over a real one");
   assert.equal(dbGetDomainState(domain, "gdelt").size, before, "an outage must never consume or erase the baseline");
 });
+
+// THE CAP MUST DEFER, NEVER DISCARD.
+//
+// The emit loop stops at MAX_SIGNALS (5). The baseline used to be built from the FULL matched set
+// before that loop ran, so on a scan with nine new funding stories, five went out and the other four
+// were written into the baseline as "seen" — which means the next scan's `prior.has(seen:…)` test
+// skipped them. Not deferred: lost, permanently and silently, and the surplus is largest exactly on
+// the accounts with the most news.
+//
+// Every list producer shared this shape (news, GDELT, subdomains, Companies House) and techStack had
+// its mirror: it DELETED the baseline keys of removed tools it had not got around to reporting.
+test("stories past the per-scan cap are reported on the NEXT scan, not dropped", async () => {
+  const domain = "northwind-cap.test";
+  const story = (n: number) => ({
+    url: `https://example.com/cap${n}`,
+    title: `Northwind Logistics raises $${n}0 million Series B`,
+    seendate: "20260703T120000Z",
+  });
+
+  // Scan 1 — first sighting, so baseline-only by design (no historical flood).
+  serve([story(1)]);
+  const first = await gdeltProducer.check(domain, { company: "Northwind Logistics" });
+  assert.equal(first.signals.length, 0, "a first scan is baseline-only");
+
+  // Scan 2 — nine NEW stories against a cap of five.
+  const nine = Array.from({ length: 9 }, (_, i) => story(i + 10));
+  serve(nine);
+  const second = await gdeltProducer.check(domain, { company: "Northwind Logistics" });
+  assert.equal(second.signals.length, 5, "the cap must still hold — this is a drip, not a flood");
+
+  // Scan 3 — the same nine stories, nothing new upstream. The four that never went out must fire now.
+  serve(nine);
+  const third = await gdeltProducer.check(domain, { company: "Northwind Logistics" });
+  assert.equal(third.signals.length, 4, "the four over the cap were marked seen and lost");
+  const urls = new Set([...second.signals, ...third.signals].map((s) => s.url));
+  assert.equal(urls.size, 9, "every story must be reported exactly once across the two scans");
+
+  // Scan 4 — everything has now been reported, so the feed goes quiet.
+  serve(nine);
+  const fourth = await gdeltProducer.check(domain, { company: "Northwind Logistics" });
+  assert.equal(fourth.signals.length, 0, "…and nothing re-fires once it has gone out");
+});

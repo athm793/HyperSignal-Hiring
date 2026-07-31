@@ -90,8 +90,6 @@ export const subdomainsProducer: SignalProducer = {
     // the stored MAX_STORED set is identical across scans regardless of crt.sh's unstable row order —
     // otherwise a different subset each scan makes long-present subdomains diff as "new".
     const subs = [...new Set(all)].sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).slice(0, MAX_STORED);
-    const state: Record<string, string> = { _checked: new Date().toISOString() };
-    for (const s of subs) state[`sub:${s}`] = "1";
     const facts: Record<string, string> = {
       "Subdomains": String(subs.length),
       ...(subs.length ? { "Sample": subs.slice(0, 5).map((s) => s.replace(`.${domain}`, "")).join(", ") } : {}),
@@ -108,6 +106,23 @@ export const subdomainsProducer: SignalProducer = {
           title: `New subdomain: ${s}`, url: `https://${s}`, detail: { subdomain: s },
         });
       }
+    }
+    // Built from what was EMITTED, not from every subdomain seen — see the long note in news.ts. The
+    // emit loop stops at MAX_NEW_SIGNALS, so on a scan that found nine new hostnames, eight were
+    // reported and the ninth was recorded as seen without ever firing. `_checked` is only a re-fetch
+    // TTL and never cleared a `sub:` key, so nothing else could recover it.
+    const state: Record<string, string> = { _checked: new Date().toISOString() };
+    if (!hadBaseline) {
+      for (const s of subs) state[`sub:${s}`] = "1";   // baseline scan: everything, emit nothing
+    } else {
+      // Keep every hostname already known — including ones missing from this scan, since CT logs are
+      // eventually consistent and a hostname that disappears for one scan must not re-fire as new.
+      for (const k of prior.keys()) if (k.startsWith("sub:")) state[k] = "1";
+      const emitted = new Set(signals.map((sig) => String(sig.detail && (sig.detail as { subdomain?: string }).subdomain)));
+      for (const s of subs) if (emitted.has(s)) state[`sub:${s}`] = "1";
+      // Cap for the same reason MAX_STORED exists — carrying the prior forward can only grow the row.
+      const keys = Object.keys(state).filter((k) => k.startsWith("sub:"));
+      for (const k of keys.slice(MAX_STORED)) delete state[k];
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "subdomains", state); // readonly probe: don't consume the diff baseline
     // No `flag` from any exit, so dbSetDomainFlag was never called for "subdomains" — 273 domains

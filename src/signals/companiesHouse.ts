@@ -136,8 +136,6 @@ export const companiesHouseProducer: SignalProducer = {
       "Share allotments": allotments.length ? `latest ${allotments[0]!.date}` : "none in filing history",
     };
 
-    const state: Record<string, string> = { companyNumber: number, companyTitle: chTitle };
-    for (const f of items) state[`filed:${f.transaction_id}`] = f.type ?? "?";
 
     // Diff only against a baseline for the SAME company number — if the resolution ever changes,
     // re-baseline silently rather than emitting the new company's whole history.
@@ -155,6 +153,27 @@ export const companiesHouseProducer: SignalProducer = {
           url: `https://find-and-update.company-information.service.gov.uk/company/${encodeURIComponent(number)}/filing-history`,
           detail: { form: f.type, date: f.date, companyNumber: number, description: f.description ?? null },
         });
+      }
+    }
+    // Built from what was EMITTED, not from every filing read — see the long note in news.ts. The
+    // emit loop is capped at MAX_SIGNALS and the allotments are sorted NEWEST FIRST, so recording all
+    // of them meant the sixth-newest new filing was marked seen without ever firing, and the OLDEST
+    // new one was the one dropped. Not deferred: lost.
+    const state: Record<string, string> = { companyNumber: number, companyTitle: chTitle };
+    if (!sameCompanyBaseline) {
+      // First scan for this company number (or the resolution changed): baseline everything and emit
+      // nothing, rather than dumping a company's whole filing history into the feed.
+      for (const f of items) state[`filed:${f.transaction_id}`] = f.type ?? "?";
+    } else {
+      // Everything already known stays known…
+      for (const [k, v] of prior) if (k.startsWith("filed:")) state[k] = v;
+      // …plus exactly the filings that went out this scan. A non-allotment filing is never emitted
+      // and is remembered as soon as it is seen — only the capped allotment stream defers.
+      for (const f of items) if (!/^SH01/i.test(f.type ?? "")) state[`filed:${f.transaction_id}`] = f.type ?? "?";
+      for (const sig of signals) {
+        const id = String(sig.dedupKey).split(":").pop();
+        const f = allotments.find((x) => String(x.transaction_id) === id);
+        if (f) state[`filed:${f.transaction_id}`] = f.type ?? "?";
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "companieshouse", state); // readonly probe: don't consume the diff baseline

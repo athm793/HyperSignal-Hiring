@@ -141,16 +141,7 @@ export const gdeltProducer: SignalProducer = {
     // no domain ever. It was not "GDELT has no data": it was this producer erasing its own memory.
     // (Measured on a 953-domain watchlist: news held a baseline for 953 domains, GDELT for 1.)
     // news.ts already carries `_v`/`_ed` for the same reason; this is the same contract.
-    const state: Record<string, string> = { _v: "1" };
-    for (const a of matched) { state[`seen:${hash(String(a.url))}`] = "1"; state[`t:${hash(normTitleKey(String(a.title)))}`] = "1"; }
     const prior = dbGetDomainState(domain, "gdelt");
-    // Carry prior article keys forward (newest wins, capped). The API window is 45 days, so a story we
-    // already reported drops out of `matched` once it ages out — and would then re-fire as "new" if
-    // GDELT re-indexed it, or if a syndicated copy surfaced later under a different URL.
-    for (const [k, v] of prior) {
-      if (Object.keys(state).length >= STATE_CAP) break;
-      if ((k.startsWith("seen:") || k.startsWith("t:")) && !(k in state)) state[k] = v;
-    }
     const signals: SignalDraft[] = [];
     const draft = (a: GdeltArticle, dedupKey: string): SignalDraft => ({
       dedupKey, type: "gdelt-funding",
@@ -167,6 +158,26 @@ export const gdeltProducer: SignalProducer = {
         if (prior.has(`seen:${hash(String(a.url))}`) || prior.has(`t:${hash(normTitleKey(String(a.title)))}`)) continue;
         if (++n > MAX_SIGNALS) break;
         signals.push(draft(a, `gdelt-funding:${domain}:${hash(String(a.url))}`));
+      }
+    }
+    // Built from what was EMITTED, not from everything read — see the long note in news.ts. The emit
+    // loop is capped at MAX_SIGNALS, and marking the surplus as seen did not defer it, it lost it:
+    // the next scan's `prior.has(seen:…)` test skips anything recorded here, forever.
+    const state: Record<string, string> = { _v: "1" };
+    const remember = (a: GdeltArticle) => {
+      state[`seen:${hash(String(a.url))}`] = "1";
+      state[`t:${hash(normTitleKey(String(a.title)))}`] = "1";
+    };
+    if (prior.size === 0) {
+      for (const a of matched) remember(a);   // baseline scan: everything, emit nothing
+    } else {
+      for (const sig of signals) { const a = matched.find((m) => String(m.url) === sig.url); if (a) remember(a); }
+      // Carry prior article keys forward (newest wins, capped). The API window is 45 days, so a story
+      // already reported drops out of `matched` once it ages out — and would then re-fire as "new" if
+      // GDELT re-indexed it, or if a syndicated copy surfaced later under a different URL.
+      for (const [k, v] of prior) {
+        if (Object.keys(state).length >= STATE_CAP) break;
+        if ((k.startsWith("seen:") || k.startsWith("t:")) && !(k in state)) state[k] = v;
       }
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "gdelt", state); // readonly probe: don't consume the diff baseline
