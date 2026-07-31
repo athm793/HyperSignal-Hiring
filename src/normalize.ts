@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { countryFromLocation, usStateFromLocation, placeFromLocation, isListOfAlternatives, CC_TLDS } from "./geo.ts";
+import { countryFromLocation, usStateFromLocation, placeFromLocation, isListOfAlternatives, CC_TLDS,
+         cityCountryFromLocation, foldDiacritics, US_STATES } from "./geo.ts";
+import { isSubdivisionCodeOf, countryCodeByName } from "./subdivisionCodes.ts";
 import type { RawJob } from "./types.ts";
 
 export function jobId(source: string, externalId: string): string {
@@ -23,23 +25,41 @@ export function deriveState(location: string | null): string | null {
   // job open in any US state, came back as Alabama. 154 rows in the live table are that shape. The
   // country rule in deriveCountry says the same thing one level up; this is the state half of it.
   if (isListOfAlternatives(location)) return null;
-  // KNOWN GAP, deliberately left open — see the note below before "fixing" it.
+  const st = usStateFromLocation(location);
+  if (!st) return null;
+  // CORROBORATION, not assertion. "Chennai, TN" was stored as Tennessee; so were "Sao Paulo, MA"
+  // (Maranhao), "Perth, WA" (Western Australia) and "Tbilisi, Georgia". countryFromLocation stays
+  // silent on all of them because it is not certain, the 2-letter scan then finds a US-looking token,
+  // and deriveCountry short-circuits to "US" — throwing away a correct answer it had already
+  // computed. That shape is the standard output of Workable, Recruitee and Personio, which compose
+  // the location from separate city/region/country fields where the country is often blank.
   //
-  // "Chennai, TN" is stored as Tennessee/US; so are "Sao Paulo, MA" (Maranhao), "Perth, WA" (Western
-  // Australia) and "Tbilisi, Georgia". countryFromLocation stays silent because it is not certain,
-  // the 2-letter scan then finds a US-looking token, and deriveCountry short-circuits to "US" before
-  // it ever consults placeFromLocation — so in several of those cases the correct country has already
-  // been computed and is thrown away.
+  // The obvious repair — "if the city says a non-US country, drop the state" — was implemented and
+  // MEASURED and is worse than the bug: "Berlin, NH" became Germany and "Paris, TX" became France,
+  // because the city tier only knows one Berlin and one Paris. Trading a wrong foreign answer for a
+  // wrong American one is not a fix.
   //
-  // The obvious repair — "if placeFromLocation says a non-US country, drop the state" — was tried and
-  // MEASURED, and it is worse than the bug: it turns "Berlin, NH" into Germany and "Paris, TX" into
-  // France, because the city tier only knows one Berlin and one Paris. Trading a wrong foreign answer
-  // for a wrong US answer is not a fix.
-  //
-  // Doing this correctly needs a subdivision-CODE table (is "TN" a subdivision of IN? is "MI" one of
-  // IT?) so the city's country can be corroborated by the region code rather than merely asserted.
-  // places.ts currently maps subdivision NAMES only, so that table does not exist yet.
-  return usStateFromLocation(location);
+  // So the city's country has to be CORROBORATED by the region code beside it:
+  //   Chennai + TN -> TN is Tamil Nadu in IN, and the city says IN     -> not Tennessee
+  //   Berlin  + NH -> NH is not a German subdivision, whatever the city says -> New Hampshire stands
+  // src/subdivisionCodes.ts is generated for exactly this question. "Tbilisi, Georgia" works the same
+  // way through the country-name half of that table, which keeps the ambiguous names places.ts drops.
+  const byCity = cityCountryFromLocation(location);
+  if (byCity && byCity !== "US"
+      && (isSubdivisionCodeOf(st, byCity)
+          || countryCodeByName(foldDiacritics(stateNameIn(location, st))) === byCity)) return null;
+  return st;
+}
+
+/** The words in `location` that produced this state abbreviation, if it was matched by full NAME
+ *  rather than by its two-letter code. "" when the code was what matched. Used only to ask whether
+ *  that name is also a country ("Georgia"). */
+function stateNameIn(location: string, abbr: string): string {
+  const low = location.toLowerCase();
+  for (const [name, a] of Object.entries(US_STATES)) {
+    if (a === abbr && new RegExp(`(^|[^a-z])${name}([^a-z]|$)`).test(low)) return name;
+  }
+  return "";
 }
 
 /** Country for a location: what geo is sure of, else "US" when a US state survived deriveState

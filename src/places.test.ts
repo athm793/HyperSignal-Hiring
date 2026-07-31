@@ -30,11 +30,28 @@ test("a US state ALWAYS beats a foreign region of the same name", () => {
   // the ordering in deriveCountry, each of these US jobs would be filed abroad.
   for (const [loc, name] of [
     ["Birmingham, AL", "birmingham"], ["Paris, TX", "paris"], ["Berlin, CT", "berlin"],
-    ["Rome, GA", "rome"], ["Milan, MI", "milan"], ["Vienna, VA", "vienna"], ["Dublin, OH", "dublin"],
+    ["Rome, GA", "rome"], ["Vienna, VA", "vienna"], ["Dublin, OH", "dublin"],
   ] as const) {
     assert.ok(subdivisionCc(name), `${name} must actually be in the table, or this test proves nothing`);
     assert.equal(deriveCountry(loc), "US", `${loc} must stay in the US`);
   }
+});
+
+// "Milan, MI" was in the list above and now resolves to Italy. That is a deliberate reversal, and it
+// is narrower than it looks: this rule fires only when the two-letter code is ACTUALLY a subdivision
+// of the country the city names. MI is the province of Milano; AL is not a British subdivision, so
+// "Birmingham, AL" is untouched, and neither is TX French or CT German.
+//
+// Checked against the live table before changing it: there is not one "Milan, MI" row either way (7
+// Milan rows, all spelling out "Italy"), so no stored data moves. What DOES move is "Tbilisi,
+// Tbilisi, Georgia" — 3 rows, filed as Georgia the US state — and the shape generally, which is what
+// Workable, Recruitee and Personio emit when their country field is blank.
+test("a region code that corroborates the city wins over the US state it spells", () => {
+  assert.equal(deriveCountry("Milan, MI"), "IT", "MI is the province of Milano");
+  assert.equal(deriveState("Milan, MI"), null);
+  // …and the same string WITH a US country marker is still American.
+  assert.equal(deriveCountry("Milan, MI, United States"), "US");
+  assert.equal(deriveState("Milan, MI, United States"), "MI");
 });
 
 test("a country name inside a longer region name is not a second country", () => {
@@ -68,7 +85,13 @@ test("Georgia stays a US state, deliberately", () => {
   // nobody "fixes" it by adding the country and quietly breaks every Atlanta posting.
   assert.equal(deriveCountry("Atlanta, Georgia"), "US");
   assert.equal(deriveState("Atlanta, Georgia"), "GA");
-  assert.equal(deriveCountry("Tbilisi, Georgia"), "US", "the accepted cost of the rule above");
+  // …and the cost is no longer paid. This line used to assert "US" as "the accepted cost of the rule
+  // above". It does not have to be: the country stays out of the name table exactly as before, and
+  // Tbilisi is decided instead by CORROBORATION — the city says GE and "georgia" is GE's own name in
+  // the alias table, so the two agree. Atlanta cannot trigger it, because no city in that string
+  // resolves to GE. Three live rows were stored as Georgia-the-US-state.
+  assert.equal(deriveCountry("Tbilisi, Georgia"), "GE");
+  assert.equal(deriveState("Tbilisi, Georgia"), null);
 });
 
 test("a shortlist of alternatives has no country", () => {

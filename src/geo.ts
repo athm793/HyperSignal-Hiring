@@ -12,6 +12,7 @@
 // dataset (native spellings, informal aliases) and are consulted FIRST.
 
 import { EXTRA_COUNTRY_NAMES, subdivisionCc, cityCc } from "./places.ts";
+import { isSubdivisionCodeOf, countryCodeByName } from "./subdivisionCodes.ts";
 
 // ── country detection ───────────────────────────────────────────────────────────────────────────
 
@@ -194,16 +195,31 @@ export function usStateFromLocation(loc: string | null | undefined): string | nu
   for (const m of raw.matchAll(/\b([A-Z]{2})\b/g)) if (US_STATE_ABBRS.has(m[1]!)) return m[1]!;
   const low = lc(raw);
   if (/(^|[^a-z])d\.\s?c\.?([^a-z]|$)/.test(low)) return "DC"; // the punctuated "Washington, D.C."
-  // Longest name first, and word-bounded. Object key order put "virginia" before "west virginia", so
-  // every spelled-out "Charleston, West Virginia" was stored as VA; and a bare `includes` made
-  // "Washington, DC" match "washington" and become WA. The abbreviation loop above has always been
-  // boundary-safe (\b([A-Z]{2})\b) — this one was not.
-  for (const [name, abbr] of US_STATES_BY_LENGTH) {
-    if (new RegExp(`(^|[^a-z])${name}([^a-z]|$)`).test(low)) return abbr;
+  // Word-bounded, and then TWO tie-breaks, because the obvious single one is wrong each way round.
+  //
+  // The bug being fixed: a bare `low.includes(name)` over an object whose key order puts "virginia"
+  // before "west virginia" stored every spelled-out "Charleston, West Virginia" as VA, and made
+  // "Washington, DC" match "washington" and become WA. (The abbreviation loop above has always been
+  // boundary-safe; only this path was not.)
+  //
+  // Sorting longest-first fixes the first case and BREAKS a second one: "Washington, Indiana" is a
+  // town in Indiana, and "washington" is the longer name, so it started resolving to WA. Measured on
+  // the live table while writing the repair script — one row, but a wrong rule.
+  //
+  //   1. CONTAINMENT — drop a match that sits inside a longer match. "virginia" inside
+  //      "west virginia" is not evidence for Virginia.
+  //   2. POSITION — of what survives, take the LAST. A location reads "City, State, Country", so the
+  //      state is the later name and the city is the earlier one. "Washington, Indiana" -> IN;
+  //      "Kansas City, Missouri" -> MO; "Indiana, Pennsylvania" -> PA.
+  const hits: Array<{ at: number; len: number; abbr: string }> = [];
+  for (const [name, abbr] of Object.entries(US_STATES)) {
+    const m = new RegExp(`(^|[^a-z])(${name})([^a-z]|$)`).exec(low);
+    if (m) hits.push({ at: m.index + m[1]!.length, len: name.length, abbr });
   }
-  return null;
+  if (!hits.length) return null;
+  const outer = hits.filter((h) => !hits.some((o) => o !== h && o.at <= h.at && o.at + o.len >= h.at + h.len));
+  return outer.reduce((best, h) => (h.at > best.at ? h : best)).abbr;
 }
-const US_STATES_BY_LENGTH = Object.entries(US_STATES).sort((a, b) => b[0].length - a[0].length);
 
 /**
  * Is this country-name match merely part of a longer place name? ("wales" inside "New South Wales")
@@ -389,6 +405,33 @@ export function placeFromLocation(loc: string | null | undefined): string | null
     if (found.size > 1) return null;   // named several places in different countries — unknowable
   }
   return null;
+}
+
+/**
+ * The CITY tier of placeFromLocation on its own, plus the country named in the same string.
+ *
+ * deriveState needs the city's opinion SEPARATELY from the subdivision's, which placeFromLocation
+ * cannot give it: that function consults subdivisions first and returns as soon as they agree, so
+ * for "Chennai, TN" the subdivision tier sees both Tennessee and Tamil Nadu, falls silent, and the
+ * city decides — but for "Austin, TX" the subdivision tier answers US and the city is never asked.
+ * The caller needs the city's answer in both cases, because it is corroborating a two-letter code
+ * against it.
+ *
+ * Same disagreement rule as every other tier: two cities in different countries means silence.
+ * Also answers for a country NAME in the string, including the ambiguous ones places.ts must drop —
+ * "Tbilisi, Georgia" is decided by tbilisi and georgia agreeing on GE.
+ */
+export function cityCountryFromLocation(loc: string | null | undefined): string | null {
+  const raw = (loc ?? "").trim();
+  if (!raw || LIST_OF_ALTERNATIVES.test(raw)) return null;
+  const segs = raw.split(/[,/;|\n]/).map((s) => foldDiacritics(s).toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim()).filter(Boolean);
+  const found = new Set<string>();
+  // The hand-written CITY_COUNTRY first, exactly as countryOnly consults it: it is richer than the
+  // generated table where it overlaps, and the generated one DROPS any city name that occurs in two
+  // countries — which is why cityCc alone knows nothing about Perth.
+  for (const s of segs) { const cc = CITY_COUNTRY[s] ?? cityCc(s) ?? countryCodeByName(s); if (cc) found.add(cc); }
+  return found.size === 1 ? [...found][0]! : null;
 }
 
 /** Is this location a shortlist of alternatives rather than one place? See LIST_OF_ALTERNATIVES. */

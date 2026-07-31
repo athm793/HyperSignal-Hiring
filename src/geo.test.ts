@@ -163,3 +163,48 @@ test("Washington DC is the District, not Washington state", () => {
   assert.equal(usStateFromLocation("Seattle, Washington"), "WA");
   assert.equal(usStateFromLocation("Spokane, WA"), "WA");
 });
+
+// A world city followed by a region code that collides with a US state abbreviation. This is the
+// standard output of Workable, Recruitee and Personio, which compose the location from separate
+// city/region/country fields where the country field is often blank — so it is not an edge case, it
+// is the common foreign shape.
+//
+// The rule is CORROBORATION, not assertion: the city's country only wins when the two-letter code
+// beside it really is a subdivision of that country. The naive version ("if the city says a foreign
+// country, drop the state") was implemented and measured first, and it broke the four US cases at
+// the bottom of this test — which is why they are here.
+test("a foreign city is not filed under a US state", () => {
+  assert.equal(deriveState("Chennai, TN"), null, "TN is Tamil Nadu, not Tennessee");
+  assert.equal(deriveCountry("Chennai, TN"), "IN");
+  assert.equal(deriveState("Sao Paulo, MA"), null, "MA is Maranhao, not Massachusetts");
+  assert.equal(deriveCountry("Sao Paulo, MA"), "BR");
+  assert.equal(deriveState("Milan, MI"), null, "MI is Milano, not Michigan");
+  assert.equal(deriveCountry("Milan, MI"), "IT");
+  // The full-NAME half of the same problem, decided by the country-alias table rather than the
+  // subdivision codes: Tbilisi and Georgia agree on GE.
+  assert.equal(deriveState("Tbilisi, Georgia"), null, "Georgia the country, not the US state");
+  assert.equal(deriveCountry("Tbilisi, Georgia"), "GE");
+});
+
+test("…and a US city that shares a foreign name keeps its state", () => {
+  // Every one of these broke under the naive rule. NH is not a German subdivision and TX is not a
+  // French one, so the city's opinion is not corroborated and the state stands.
+  assert.equal(deriveState("Berlin, NH"), "NH");
+  assert.equal(deriveCountry("Berlin, NH"), "US");
+  assert.equal(deriveState("Paris, TX"), "TX");
+  assert.equal(deriveCountry("Paris, TX"), "US");
+  assert.equal(deriveState("Rome, GA"), "GA");
+  assert.equal(deriveState("Athens, OH"), "OH");
+});
+
+// The two tie-breaks in usStateFromLocation, each of which fixes what the other one breaks.
+test("the state is the LAST name in the string, not the longest", () => {
+  // Position: a location reads "City, State, Country", so an earlier name is the city.
+  assert.equal(usStateFromLocation("Washington, Indiana, United States"), "IN");
+  assert.equal(usStateFromLocation("Kansas City, Missouri, United States"), "MO");
+  assert.equal(usStateFromLocation("Indiana, Pennsylvania, United States"), "PA");
+  assert.equal(usStateFromLocation("Rome, New York, United States"), "NY");
+  // Containment still wins over position, because "virginia" INSIDE "west virginia" is not a
+  // separate, later mention — it is the same one.
+  assert.equal(usStateFromLocation("Wheeling, West Virginia, United States"), "WV");
+});
