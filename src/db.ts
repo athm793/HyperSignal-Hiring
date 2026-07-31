@@ -2000,15 +2000,28 @@ export function dbCheckCounters(table: "signal_checks" | "account_searches", id:
 export function dbFinishSignalCheck(id: string, status: string, error: string | null = null): void {
   db.prepare("UPDATE signal_checks SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?").run(status, error, id);
 }
+// found + total_hits are DERIVED HERE, from the rows that actually exist, rather than read from the
+// stored columns. Those columns are written while a check runs and never revisited, so every path
+// that deletes from `signals` afterwards — each of the six repair scripts, and any future one —
+// leaves them frozen at their original values. Measured live: a check advertised 773 signals across
+// 152 of 1,280 domains where the truth was 107 across 48, a 7.2x overstatement the user cannot
+// reconcile with the feed underneath it, because that feed is drawn from `signals`.
+//
+// Deriving at READ time rather than patching the six scripts is what makes it stay fixed: a seventh
+// script cannot reintroduce it. `checked` still comes from the stored column — it counts domains
+// visited, which deleting a signal does not change. dbRederiveSignalCheckCounts remains for
+// repairing the stored columns and the per-domain JSON the results grid reads.
+const DERIVED = `(SELECT COUNT(DISTINCT s.domain) FROM signals s WHERE s.check_id = signal_checks.id) AS found,
+     (SELECT COUNT(*) FROM signals s WHERE s.check_id = signal_checks.id) AS totalHits`;
 export interface SignalCheckSummary { id: string; name: string; status: string; total: number; checked: number; found: number; totalHits: number; createdAt: string; updatedAt: string }
 export function dbListSignalChecks(q?: string): SignalCheckSummary[] {
-  const base = "SELECT id, name, status, total, checked, found, total_hits AS totalHits, created_at AS createdAt, updated_at AS updatedAt FROM signal_checks";
+  const base = `SELECT id, name, status, total, checked, ${DERIVED}, created_at AS createdAt, updated_at AS updatedAt FROM signal_checks`;
   const rows = q ? db.prepare(`${base} WHERE name LIKE ? ORDER BY created_at DESC`).all(`%${q}%`) : db.prepare(`${base} ORDER BY created_at DESC`).all();
   return rows as unknown as SignalCheckSummary[];
 }
 export function dbGetSignalCheck(id: string): (SignalCheckSummary & { params: unknown; results: unknown[]; error: string | null }) | null {
   const r = db.prepare(
-    "SELECT id, name, params, status, total, checked, found, total_hits AS totalHits, results, error, created_at AS createdAt, updated_at AS updatedAt FROM signal_checks WHERE id = ?",
+    `SELECT id, name, params, status, total, checked, ${DERIVED}, results, error, created_at AS createdAt, updated_at AS updatedAt FROM signal_checks WHERE id = ?`,
   ).get(id) as Record<string, unknown> | undefined;
   if (!r) return null;
   const safe = (s: unknown, fb: unknown) => { try { return JSON.parse(String(s)); } catch { return fb; } };
