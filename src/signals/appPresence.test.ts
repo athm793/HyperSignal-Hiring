@@ -49,3 +49,54 @@ test("no candidate at all yields nothing rather than the top search result", () 
   assert.equal(pick("NTT DATA Business Solutions", [{ trackName: "MAKIRA", sellerName: "Unrelated Studio" }]), undefined);
   assert.equal(pick("Acme Logistics", []), undefined);
 });
+
+// ── Which Android app the verdict was standing on ───────────────────────────────────────────────
+//
+// The Android arm stored the string "1" and nothing else. "This company has an Android app" was
+// therefore a claim with no package, no name and no link behind it — unfalsifiable. The iOS arm
+// stores the id, title and URL, which is the only reason a later pass could re-check 65 iOS
+// attributions against Apple and find 20 wrong: a freight forwarder credited with a church app, a
+// basketball app, a Target retail app, an undead-defense game. The 46 Android attributions could not
+// be checked at all, and the repair script had to report the number and move on.
+//
+// The HTML fragments below are the real shapes read off play.google.com while investigating.
+import { pickAndroidPackage } from "./appPresence.ts";
+
+const page = (...ids: string[]) => ids.map((i) => `<a href="/store/apps/details?id=${i}">`).join("");
+
+test("the package that names the company wins, even when it is not the first result", () => {
+  // Measured live: searching "Lynden" returns com.lynden.compassapp alongside a yoga collective and
+  // several unrelated apps. Taking the first result is how a freight company acquires a yoga app.
+  const p = pickAndroidPackage("Lynden",
+    page("com.fitnessmobileapps.lyndenyogacollective43122", "com.lynden.compassapp", "cn.noerdenfit.life"),
+    ["Compass"]);
+  assert.equal(p?.id, "com.lynden.compassapp");
+  assert.equal(p?.basis, "package names the company");
+});
+
+test("the id and a link to it are recorded, so a later pass can check this one", () => {
+  // The whole point: the row must address a page somebody can fetch and disagree with.
+  const p = pickAndroidPackage("Chrobinson", page("com.chrobinson.navispherecarrier"), ["Navisphere Carrier"]);
+  assert.equal(p?.id, "com.chrobinson.navispherecarrier");
+  assert.equal(p?.url, "https://play.google.com/store/apps/details?id=com.chrobinson.navispherecarrier");
+});
+
+test("a weaker basis is recorded AS weaker, never silently as the same thing", () => {
+  // No package names the company, so this rests on nothing but search-result order. That is what the
+  // old code was already doing — the change is that it now says so instead of storing a bare "1".
+  const p = pickAndroidPackage("Interport", page("com.example.somethingelse", "io.other.app"), []);
+  assert.equal(p?.id, "com.example.somethingelse");
+  assert.equal(p?.basis, "first result on the search page");
+  assert.notEqual(p?.basis, "package names the company", "the two must stay distinguishable in the row");
+});
+
+test("a page with no app links yields nothing rather than a guess", () => {
+  assert.equal(pickAndroidPackage("Lynden", "<html>no results</html>", ["Lynden"]), null);
+});
+
+test("a short company name cannot claim a package — the same floor the label match uses", () => {
+  // "us" or "ey" would otherwise match a segment of almost any package id, which is the exact
+  // non-distinctive-stem failure that put ten unrelated employers under one domain.
+  const p = pickAndroidPackage("US", page("com.us.somethingunrelated", "com.other.app"), []);
+  assert.equal(p?.basis, "first result on the search page", "two characters must not corroborate anything");
+});

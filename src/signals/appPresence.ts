@@ -19,6 +19,39 @@ const labelNamesCompany = (label: string, company: string): boolean => {
   return new RegExp(`(^| )${c.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}( |$)`).test(norm(label));
 };
 
+/**
+ * WHICH Android app the "has an Android app" verdict was standing on.
+ *
+ * The Android arm used to store the string "1" and nothing else, so the claim had nothing behind it:
+ * no package, no name, no link. The iOS arm stores the id, title and URL, which is the only reason a
+ * later pass could re-check 65 iOS attributions against Apple and find 20 of them wrong — a freight
+ * forwarder credited with a church app, a basketball app, a Target retail app, an undead-defense
+ * game. The 46 Android attributions could not be checked at all; the repair script had to report the
+ * number and move on. A verdict whose evidence was discarded cannot be audited, only believed.
+ *
+ * The package id is the right thing to keep, and the live page says why: searching "C.H. Robinson"
+ * returns com.chrobinson.navispherecarrier 57 characters from the label "Navisphere Carrier". The id
+ * names the company itself, it is stable, and it addresses a details page a later check can fetch.
+ *
+ * Prefer an id whose dotted segments name the company, using the same word-bounded, length-floored
+ * test the label match uses. Otherwise fall back to the first result — which is what the hit was
+ * already resting on — and SAY SO in `basis`, because "the package names the company" and "it was
+ * top of the search page" are not equally good evidence and must not become indistinguishable once
+ * they are both just a row in the database.
+ *
+ * Exported so the test exercises this rule rather than a copy of it, as pickCompanyApp is below.
+ */
+export interface AndroidPick { id: string; url: string; label?: string; basis: string }
+export function pickAndroidPackage(company: string, html: string, labels: string[]): AndroidPick | null {
+  const ids = [...new Set([...html.matchAll(/\/store\/apps\/details\?id=([A-Za-z0-9_.]+)/g)].map((m) => m[1]!))];
+  const named = ids.find((id) => id.split(".").some((seg) => labelNamesCompany(seg, company)));
+  const id = named ?? ids[0];
+  if (!id) return null;
+  const label = labels.find((l) => labelNamesCompany(l, company));
+  return { id, url: `https://play.google.com/store/apps/details?id=${id}`, ...(label ? { label } : {}),
+    basis: named ? "package names the company" : "first result on the search page" };
+}
+
 /** Shape of an iTunes Search result, narrowed to the fields ownership is decided on. */
 export interface StoreApp { trackName: string; sellerName: string }
 
@@ -153,7 +186,18 @@ export const appPresenceProducer: SignalProducer = {
           // two-letter company matched almost everything.
           const hit = /\/store\/apps\/details\?id=/.test(html) && labels.some((l) => labelNamesCompany(l, company));
           measured.android = hit || hinted; // same rule as iOS: a miss in a store they may not use proves nothing
-          if (hit) { facts["Android app"] = "found on Google Play"; state["android"] = "1"; }
+          if (hit) {
+            facts["Android app"] = "found on Google Play";
+            state["android"] = "1";
+            // Keep the evidence, not just the verdict — see pickAndroidPackage for why and how.
+            const pick = pickAndroidPackage(company, html, labels);
+            if (pick) {
+              state["androidId"] = pick.id;
+              state["androidUrl"] = pick.url;
+              if (pick.label) state["androidLabel"] = pick.label;
+              state["androidBasis"] = pick.basis;
+            }
+          }
           else facts["Android app"] = hinted ? `none on Google Play (${fronts[0]})` : "none on Google Play (US) — this company's region is unknown, so other stores weren't checked";
         }
       }
@@ -173,7 +217,11 @@ export const appPresenceProducer: SignalProducer = {
     // measurement is allowed to change (or clear) a platform's stored state. The per-platform "checked"
     // marker (_ck:<plat>) is carried too, so we remember we'd definitively measured that platform.
     if (!measured.ios) for (const k of ["ios", "iosUpdated", "iosUrl", "iosName", "iosSeller", "_ck:ios"]) { const v = prior.get(k); if (v != null) state[k] = v; }
-    if (!measured.android) for (const k of ["android", "_ck:android"]) { const v = prior.get(k); if (v != null) state[k] = v; }
+    // The evidence keys ride along with the verdict they justify. Carrying "android" forward without
+    // androidId/Url/Label/Basis would restore the bare claim and drop what backs it, recreating by
+    // omission the exact hole this producer just closed — and it would do it on every scan where
+    // Play was unreachable, which is the common case (Play is scrape-hostile).
+    if (!measured.android) for (const k of ["android", "androidId", "androidUrl", "androidLabel", "androidBasis", "_ck:android"]) { const v = prior.get(k); if (v != null) state[k] = v; }
     // The scan-level markers are only re-written when something WAS measured, so a scan that measured
     // nothing must carry them or dbReplaceDomainState drops them — losing _fronts would then look
     // like a scope change and re-baseline for no reason, and losing _checked would forget we had ever
@@ -195,8 +243,22 @@ export const appPresenceProducer: SignalProducer = {
             // below already carried a month. Gated by the presence diff above, so a listed app that
             // stays listed cannot re-fire.
             dedupKey: `app-published:${domain}:${plat}:${new Date().toISOString().slice(0, 7)}`, type: "app-published",
-            title: `Published ${plat === "ios" ? "an iOS" : "an Android"} app${plat === "ios" && facts["iOS app"] ? `: ${facts["iOS app"]}` : ""}`,
-            company, url: state["iosUrl"] ?? null, detail: { platform: plat },
+            // THE LINK MUST POINT AT THE APP THE SIGNAL IS ABOUT.
+            //
+            // Both platforms used state["iosUrl"], so an ANDROID app-published signal opened the
+            // company's iOS listing — or, when there was no iOS app, nothing at all. Clicking through
+            // to a different app than the one the headline names is worse than no link: it looks like
+            // corroboration. The Android arm had no URL to offer until it started recording which
+            // package it found, which is why this could not be fixed before.
+            title: plat === "ios"
+              ? `Published an iOS app${facts["iOS app"] ? `: ${facts["iOS app"]}` : ""}`
+              : `Published an Android app${state["androidLabel"] ? `: ${state["androidLabel"]}` : ""}`,
+            company,
+            url: (plat === "ios" ? state["iosUrl"] : state["androidUrl"]) ?? null,
+            // Name the package and say what the attribution rested on, so the signal carries its own
+            // evidence rather than asking the reader to trust it.
+            detail: plat === "ios" ? { platform: plat }
+              : { platform: plat, app: state["androidId"] ?? null, basis: state["androidBasis"] ?? null },
           });
         }
       }

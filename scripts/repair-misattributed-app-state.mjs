@@ -42,8 +42,16 @@ const rows = db.prepare(
 const android = db.prepare(
   "SELECT COUNT(*) c FROM domain_state WHERE producer = 'apps' AND key = 'android'",
 ).get().c;
+// The Android arm used to store the bare string "1", so there was nothing in the row to re-check and
+// this script could only report the number and move on. It now records the package id it found, the
+// label that matched and whether the package itself names the company — so newer rows carry their own
+// evidence. Split the count rather than calling the whole set unrepairable, which stopped being true.
+const androidWithId = db.prepare(
+  "SELECT COUNT(*) c FROM domain_state WHERE producer = 'apps' AND key = 'androidId' AND value <> ''",
+).get().c;
 console.log(`domains with a stored iOS app: ${rows.length}`);
-console.log(`domains with a stored Android app: ${android} (not repairable from the row — re-scan clears these)\n`);
+console.log(`domains with a stored Android app: ${android} — ${androidWithId} name the package they rest on, `
+  + `${android - androidWithId} predate that and hold no evidence at all (the next scan records it)\n`);
 if (!rows.length) process.exit(0);
 
 // One /lookup per 100 ids. Apple returns only the ids it knows; a missing one is unverified, never a
