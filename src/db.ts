@@ -1048,6 +1048,39 @@ export function dbDeliveryHealth(): DeliveryHealth[] {
   return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 
+export interface DeliveryBacklog { owner: string; kind: "matches" | "signals"; n: number; oldest: string | null }
+/**
+ * What is queued for delivery and how long it has been waiting.
+ *
+ * Delivery retires anything with no sink — a signal whose type routes nowhere is marked delivered
+ * immediately, because the dashboard is then the only destination. So a row still sitting undelivered
+ * does NOT mean "no webhook is configured": it means no pass has ever run over it. That is a fault,
+ * and it had no way to reach the screen. The dashboard reads the matches and signals tables directly,
+ * never the delivered flag, so the app looks completely healthy while a backlog ages.
+ *
+ * Measured on the live database: 350 signals for a realtime client produced by the paced worker over
+ * four hours with no delivery path at all, plus 110 from two one-off checks stuck permanently because
+ * the call that would have retired them was guarded on a webhook being configured.
+ *
+ * Grouped by OWNER (client name, or the check id) because the fix differs per owner, and the operator
+ * needs to know which one is stuck, not just that something is.
+ */
+export function dbDeliveryBacklog(): DeliveryBacklog[] {
+  const out: DeliveryBacklog[] = [];
+  for (const r of db.prepare(
+    `SELECT COALESCE(client, 'check ' || substr(COALESCE(check_id,'?'), 1, 8)) AS owner,
+            COUNT(*) AS n, MIN(created_at) AS oldest
+       FROM signals WHERE delivered IS NULL OR delivered = 0
+      GROUP BY owner ORDER BY n DESC LIMIT 20`).all() as unknown as Array<{ owner: string; n: number; oldest: string | null }>)
+    out.push({ owner: r.owner, kind: "signals", n: r.n, oldest: r.oldest });
+  for (const r of db.prepare(
+    `SELECT client AS owner, COUNT(*) AS n, MIN(created_at) AS oldest
+       FROM matches WHERE delivered IS NULL OR delivered = 0
+      GROUP BY client ORDER BY n DESC LIMIT 20`).all() as unknown as Array<{ owner: string; n: number; oldest: string | null }>)
+    out.push({ owner: r.owner, kind: "matches", n: r.n, oldest: r.oldest });
+  return out.sort((a, b) => b.n - a.n);
+}
+
 export function dbSignalsForCheckDomain(checkId: string, domain: string): { count: number; types: string[] } {
   const rows = db.prepare("SELECT DISTINCT type FROM signals WHERE check_id = ? AND domain = ?").all(checkId, domain) as { type: string }[];
   const n = db.prepare("SELECT COUNT(*) c FROM signals WHERE check_id = ? AND domain = ?").get(checkId, domain) as { c: number };

@@ -7,8 +7,8 @@ import "./env.ts";   // MUST be first: populates process.env from .env before an
 import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
-import { startSlowQueue } from "./signals/slowQueue.ts";
-import { flushPendingDeliveries } from "./delivery.ts";
+import { startSlowQueue, setSlowQueueDelivery } from "./signals/slowQueue.ts";
+import { flushPendingDeliveries, deliverSignals, isRealtime } from "./delivery.ts";
 import { registerTechTagger, dbMigrate } from "./db.ts";
 import { seedTechnologiesIfEmpty } from "./techSeed.ts";
 import { tagJobTech, backfillTech, techReady, techTagsStale } from "./techDetect.ts";
@@ -63,6 +63,18 @@ setTimeout(async () => {
     if (!clients.length) console.error("No client configs found. Add one via the dashboard or in clients/*.yaml.");
     console.log(`Loaded ${clients.length} client(s): ${clients.map((c) => c.name).join(", ") || "(none)"}`);
     resumeAccountChecks();   // re-launch any account check paused by a prior graceful shutdown
+    // The paced worker inserts signals but has no way to deliver them — wire that up before starting
+    // it, or everything it finds between scans waits for the next boot. Realtime clients only, the
+    // same rule flushPendingDeliveries follows: a scheduled client's contract is "at the digest time",
+    // and delivering early would break that promise rather than keep it.
+    setSlowQueueDelivery(async (names) => {
+      for (const name of names) {
+        const client = getClients().find((c) => c.name === name);
+        if (!client || client.active === false || !isRealtime(client)) continue;
+        const n = await deliverSignals(client);
+        if (n) console.log(`[deliver-signals:${name}] sent ${n} from the paced queue`);
+      }
+    });
     startSlowQueue();        // drip through work owed to rate-limited producers, left over from any prior run
     // Matches/signals a previous run persisted but never got to deliver. Not awaited: a slow or dead
     // webhook must not hold the dashboard on its loading screen, and the backlog stays queued either

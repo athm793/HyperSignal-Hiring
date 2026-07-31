@@ -36,6 +36,24 @@ export const slowWorkInFlight = (): boolean => inFlight > 0;
 let stopped = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * Who to tell when this worker has produced signals for a client, and the queue has gone quiet.
+ *
+ * The worker INSERTS signals; it never delivered them. Delivery runs from exactly three places — a
+ * scheduled run, an on-demand scan, and the boot backlog flush — and this worker is none of them. So
+ * everything it found sat queued until the app was next restarted or the client was next scanned.
+ * For a realtime client, whose contract is "send it as soon as we have it", that is the whole promise
+ * broken: measured on the live database, 350 signals for one realtime client, produced by this worker
+ * over the four and a half hours after the last run finished, none of them delivered.
+ *
+ * Injected rather than imported so this module keeps knowing nothing about delivery or client config
+ * (index.ts wires it at boot). Undefined = nobody wired it, which is what the tests run with.
+ */
+let onSignals: ((clients: string[]) => Promise<void>) | null = null;
+export function setSlowQueueDelivery(fn: (clients: string[]) => Promise<void>): void { onSignals = fn; }
+/** Clients this worker has produced signals for since the last flush. */
+const pendingClients = new Set<string>();
+
 /** Process exactly one queued item for `producer`. Returns false when the queue had nothing due.
  *  Exported for the tests — the soft-failure path below is the part worth pinning down. */
 export async function drainOne(producerKey: string): Promise<boolean> {
@@ -74,6 +92,7 @@ export async function drainOne(producerKey: string): Promise<boolean> {
     }
 
     dbSetDomainFlag(item.domain, producerKey, out.flag.hit, out.flag.summary);
+    if (out.signals.length && item.client) pendingClients.add(item.client);
     for (const s of out.signals) {
       dbInsertSignal({
         dedupKey: s.dedupKey, domain: item.domain, company: s.company ?? null, type: s.type,
@@ -117,6 +136,18 @@ export function startSlowQueue(): void {
       catch (e) { console.warn(`[slowqueue] ${p.key} tick failed: ${(e as Error).message}`); }
     }
     if (stopped) return;
+    // Flush when the queue goes QUIET, not after every item. A paced producer emits one signal every
+    // few seconds; delivering per item would fire a webhook POST per signal. Waiting for idle batches
+    // a drain into one delivery, and "idle" here is at most tickMs away — seconds, not the hours the
+    // backlog used to wait for the next boot.
+    if (!worked && pendingClients.size && onSignals) {
+      const names = [...pendingClients];
+      pendingClients.clear();
+      // Never let a delivery failure kill the worker: the rows stay queued and the next flush (or the
+      // boot backlog sweep) retries them, exactly as the fetch path already behaves.
+      try { await onSignals(names); }
+      catch (e) { console.warn(`[slowqueue] delivery flush failed, still queued: ${(e as Error).message}`); }
+    }
     arm(worked ? tickMs : IDLE_MS);
   };
   const arm = (ms: number) => {

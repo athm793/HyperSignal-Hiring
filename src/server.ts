@@ -7,7 +7,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
   dbGetAccountSearch, dbDeleteAccountSearch, dbDedupeJobs,
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
-  dbCheckpoint, dbDeliveryHealth, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
+  dbCheckpoint, dbDeliveryHealth, dbDeliveryBacklog, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, dbSlowQueueStats,
   dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
@@ -612,6 +612,11 @@ export function startServer(port: number): import("node:http").Server {
     // unverified" is indistinguishable from "everything is fine and nothing changed".
     res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()),
       deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok),
+      // deliveryBacklog is the third silence. A queued row is not "waiting for a webhook to be
+      // configured" — delivery retires anything with no sink — it is work no pass has ever run over.
+      // The dashboard reads the signals and matches tables directly, never the delivered flag, so a
+      // backlog can age for days behind a screen that looks entirely healthy.
+      deliveryBacklog: dbDeliveryBacklog(),
       unverifiedStale: dbUnverifiedStale(),
       signalQueue: { paced, items: queue } });
   });
@@ -1386,7 +1391,14 @@ export function startServer(port: number): import("node:http").Server {
           // On resume, `webhook` arg is undefined — read it off the stored params, which dbGetSignalCheck
           // returns ALREADY PARSED (an object), so index it directly (a JSON.parse(String(obj)) would break).
           const hook = webhook ?? ((dbGetSignalCheck(id)?.params as { webhook?: string } | undefined)?.webhook ?? "");
-          if (hook) { try { const n = await deliverCheckSignals(id, hook); if (n) console.log(`[deliver-signals:check ${id.slice(0, 8)}] sent ${n}`); } catch (e) { console.warn(`[deliver-signals:check] ${(e as Error).message}`); } }
+          // CALLED UNCONDITIONALLY. deliverCheckSignals already handles "no webhook" correctly — it
+          // marks the rows delivered, because the dashboard is then the only sink and there is nothing
+          // to send. Guarding the CALL on `hook` meant a check without a webhook never retired its
+          // signals at all, and no other pass covers them: deliverSignals() is scoped to a client, and
+          // a check's signals carry check_id with client NULL. They stayed queued permanently.
+          // Measured on the live database: 110 signals from two checks in July, still undelivered.
+          try { const n = await deliverCheckSignals(id, hook); if (n) console.log(`[deliver-signals:check ${id.slice(0, 8)}] sent ${n}`); }
+          catch (e) { console.warn(`[deliver-signals:check] ${(e as Error).message}`); }
         }
       } catch (e) {
         const status = run.control.paused ? "paused" : "error";

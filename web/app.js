@@ -792,6 +792,19 @@ async function loadSystem(opts) {
           `${un.length > 1 ? un.length + " sources have" : "this source has"} not been fetched since these were last seen — ` +
           `${worst.originKey} is the largest (${fmtNum(worst.jobs)}). They stay open until something checks.`]);
       }
+      // Work that has been found but never handed on. A queued row does NOT mean "no webhook is set"
+      // — delivery retires anything with no destination the moment it runs — it means no delivery pass
+      // has ever covered it. The rest of the dashboard reads the signals and matches tables directly,
+      // never the delivered flag, so without this card a backlog ages for days behind a healthy screen.
+      const bl = h.deliveryBacklog || [];
+      if (bl.length) {
+        const n = bl.reduce((a, r) => a + (r.n || 0), 0);
+        const worst = bl[0];
+        const days = worst.oldest ? Math.floor((Date.now() - new Date(worst.oldest.replace(" ", "T") + "Z")) / 86400000) : 0;
+        cards.push(["Waiting to be sent", fmtNum(n),
+          `${worst.owner} has the most (${fmtNum(worst.n)} ${worst.kind}${days >= 1 ? `, oldest ${days} day${days === 1 ? "" : "s"} old` : ""}). ` +
+          `These are found but not yet handed to a webhook — they go out on the next delivery pass.`]);
+      }
       const q = (h.signalQueue && h.signalQueue.items) || [];
       for (const it of q) {
         if (!it.queued) continue;
