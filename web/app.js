@@ -3150,7 +3150,13 @@ function wireLocationAc(p) {
 function renderHcFilters(p, opts = {}) {
   hcState[p] = { mode: "corporate", locations: [], workplaceTypes: [], commitmentTypes: [], seniorityLevels: [], departments: [], roleTypes: [], fundingStages: [], securityClearances: [], organizationTypes: [], companySizeRanges: [] };
   const showCoverage = opts.coverage !== false; // hidden for domain-only panels (account check has no local tier)
-  const ms = (field) => `<div class="field hc-ms"><label class="hc-lab">${HC_LABELS[field]}</label><div class="ms"><button type="button" class="pill ms-btn" id="${p}_${field}_btn">${HC_LABELS[field]} <span class="caret">${icon('chevron')}</span></button><div class="ms-panel" id="${p}_${field}_panel"></div></div></div>`;
+  // A domain-only panel scans /org/<domain>, which takes no filter parameters — every filter it shows
+  // is re-applied locally from the facts each job carries (src/orgFacets.ts). "Role" is the one that
+  // cannot be: hiring.cafe records Individual Contributor / People Manager on the SEARCH, never on the
+  // job, so there is nothing on the row to compare against. A control that silently cannot work is
+  // worse than no control, so this panel does not offer it.
+  const skip = new Set(opts.domainOnly ? ["roleTypes"] : []);
+  const ms = (field) => skip.has(field) ? "" : `<div class="field hc-ms"><label class="hc-lab">${HC_LABELS[field]}</label><div class="ms"><button type="button" class="pill ms-btn" id="${p}_${field}_btn">${HC_LABELS[field]} <span class="caret">${icon('chevron')}</span></button><div class="ms-panel" id="${p}_${field}_panel"></div></div></div>`;
   $(p + "Filters").innerHTML = `
     ${showCoverage ? `<div class="hc-sec">Coverage</div>
     <div class="hc-mode" id="${p}_mode">
@@ -3189,11 +3195,11 @@ function renderHcFilters(p, opts = {}) {
       <div class="field"><label class="hc-lab">Founded after</label><input type="number" id="${p}_yrMin" min="1800" max="2030" placeholder="any" /></div>
       <div class="field"><label class="hc-lab">Founded before</label><input type="number" id="${p}_yrMax" min="1800" max="2030" placeholder="any" /></div>
     </div>
-    <div class="hc-sec">Sort</div>
-    <div class="field"><label class="hc-lab">Order results by</label><select id="${p}_sort">${HCO.sortBy.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
+    ${opts.domainOnly ? "" : `<div class="hc-sec">Sort</div>
+    <div class="field"><label class="hc-lab">Order results by</label><select id="${p}_sort">${HCO.sortBy.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>`}
   `;
   if (showCoverage) $(p + "_mode").querySelectorAll("button").forEach((b) => b.onclick = () => { hcState[p].mode = b.dataset.v; $(p + "_mode").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b)); });
-  for (const f of HC_MS_FIELDS) { buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), hcState[p][f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
+  for (const f of HC_MS_FIELDS) { if (skip.has(f)) continue; buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), hcState[p][f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
   wireLocationAc(p);
 }
 function collectHcFilters(p) {
@@ -3213,7 +3219,8 @@ function collectHcFilters(p) {
     onlyTransparentSalary: $(p + "_transparent").checked,
     minYearFounded: num("yrMin"), maxYearFounded: num("yrMax"),
     datePostedDays: Number($(p + "_date").value) || 0,
-    sortBy: $(p + "_sort").value,
+    // absent on a domain-only panel: sortBy orders a hiring.cafe SEARCH, and /org/ is not a search.
+    sortBy: $(p + "_sort")?.value ?? "default",
   };
 }
 function fillHcFilters(p, s) {
@@ -3223,7 +3230,9 @@ function fillHcFilters(p, s) {
   if (modeEl) modeEl.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.v === st.mode));
   st.locations = Array.isArray(s.locations) ? s.locations.slice() : []; renderLocChips(p);
   const arrs = { workplaceTypes: s.workplaceTypes, commitmentTypes: s.commitmentTypes, seniorityLevels: s.seniorityLevels, departments: s.departments, roleTypes: s.roleTypes, organizationTypes: s.organizationTypes, fundingStages: s.fundingStages, securityClearances: s.securityClearances };
-  for (const [f, arr] of Object.entries(arrs)) { st[f] = (arr || []).slice(); buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), st[f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
+  // A domain-only panel omits controls it cannot honour (see renderHcFilters), so the elements are
+  // not there to fill. Skipping them keeps the stored value intact rather than throwing mid-render.
+  for (const [f, arr] of Object.entries(arrs)) { st[f] = (arr || []).slice(); if (!$(`${p}_${f}_btn`)) continue; buildMultiselect(`${p}_${f}_panel`, `${p}_${f}_btn`, hcMsOpts(f), st[f], HC_LABELS[f], () => refreshMsBtn(p, f)); refreshMsBtn(p, f); }
   st.companySizeRanges = (s.companySizeRanges || []).map((t) => `${t[0]}-${t[1] == null ? "" : t[1]}`);
   buildMultiselect(`${p}_companySizeRanges_panel`, `${p}_companySizeRanges_btn`, hcMsOpts("companySizeRanges"), st.companySizeRanges, "Company size", () => refreshMsBtn(p, "companySizeRanges")); refreshMsBtn(p, "companySizeRanges");
   const setv = (id, v) => { $(p + "_" + id).value = v == null ? "" : v; };
@@ -3231,10 +3240,11 @@ function fillHcFilters(p, s) {
   $(p + "_cur").value = s.salaryCurrency || "USD"; $(p + "_freq").value = s.salaryFrequency || "Yearly";
   $(p + "_transparent").checked = !!s.onlyTransparentSalary;
   setv("yrMin", s.minYearFounded); setv("yrMax", s.maxYearFounded);
-  $(p + "_date").value = String(s.datePostedDays || 0); $(p + "_sort").value = s.sortBy || "default";
+  $(p + "_date").value = String(s.datePostedDays || 0);
+  const sortEl = $(p + "_sort"); if (sortEl) sortEl.value = s.sortBy || "default";
 }
 renderHcFilters("f");
-renderHcFilters("ac", { coverage: false }); // account check is domain-only — no corporate/local toggle
+renderHcFilters("ac", { coverage: false, domainOnly: true }); // /org/ scan — no coverage toggle, and no Role filter (not on the job)
 
 // ---- Fetch New Jobs (background trigger) + next-fetch countdown + global activity feed ----
 let cooldownTimer = null, nextFetchTimer = null;

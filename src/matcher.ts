@@ -2,6 +2,7 @@ import type { ClientConfig, HcPlace, Match, RawJob } from "./types.ts";
 import { getFilters } from "./materialize.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { countryFromLocation } from "./geo.ts";
+import { orgFacetsAllowed } from "./orgFacets.ts";
 import { detectedTechNames } from "./techDetect.ts";
 
 // Keyword haystack: title + company + location + description text (the stored/composed JD, when the
@@ -217,6 +218,13 @@ export function evaluate(
     // Local country/state gate: org rows, watchlists, and cross-client hiringcafe rows (whose geo was
     // only vetted server-side for the client that fetched them).
     if ((isOrg || isWatchlist || isHiringCafe) && !geoAllowed(job, client.search?.locations)) return null;
+    // …and every OTHER hiring.cafe filter, for exactly the same reason and on exactly the same rows.
+    // Geo was the only facet being enforced locally; workplace type, commitment, seniority,
+    // department, org type, clearance, industry, funding stage, company size, year founded, years of
+    // experience and salary were all accepted from the form and then ignored, because /org/ takes no
+    // filter parameters and nothing re-applied them. Measured: 13 of 16 controls on the Account Check
+    // had no effect. See src/orgFacets.ts for the per-facet rules and why unknown never fails a test.
+    if ((isOrg || isWatchlist || isHiringCafe) && !orgFacetsAllowed(job, client.search)) return null;
   }
 
   const reason = [
