@@ -67,8 +67,9 @@ export async function drainOne(producerKey: string): Promise<boolean> {
     // — GDELT does, on both the "found funding" and "found none" paths.
     if (out.flag === undefined) {
       const why = Object.values(out.facts)[0] ?? "producer could not determine state";
-      console.warn(`[slowqueue] ${producerKey}@${item.domain} inconclusive, staying queued: ${why}`);
-      dbDeferSlow(producerKey, item.domain, String(why));
+      const kept = dbDeferSlow(producerKey, item.domain, String(why));
+      console.warn(`[slowqueue] ${producerKey}@${item.domain} inconclusive, `
+        + `${kept ? "staying queued" : "giving up for now, will re-queue on the next scan"}: ${why}`);
       return true;
     }
 
@@ -85,8 +86,9 @@ export async function drainOne(producerKey: string): Promise<boolean> {
     // Producers are meant to fail soft and return facts rather than throw; if one throws anyway, the
     // item stays queued with a growing backoff instead of being silently dropped.
     const msg = (e as Error).message;
-    console.warn(`[slowqueue] ${producerKey}@${item.domain} failed: ${msg}`);
-    dbDeferSlow(producerKey, item.domain, msg);
+    const kept = dbDeferSlow(producerKey, item.domain, msg);
+    console.warn(`[slowqueue] ${producerKey}@${item.domain} failed`
+      + `${kept ? "" : " too many times, dropping until the next scan"}: ${msg}`);
   } finally {
     inFlight--;
   }

@@ -1900,8 +1900,34 @@ const enqueueSlow = db.prepare(`
     client  = COALESCE(excluded.client,  slow_queue.client),
     company = COALESCE(excluded.company, slow_queue.company)
 `);
-/** Queue one (producer, domain). Already queued → refresh its attribution, keep its place and backoff. */
-export function dbEnqueueSlow(producer: string, domain: string, client: string | null, company: string | null): void {
+/**
+ * Queue one (producer, domain). Already queued → refresh its attribution, keep its place and backoff.
+ *
+ * Queue a domain for a paced producer — UNLESS it was checked recently enough to still be true.
+ *
+ * Without the recency test this is not a queue, it is a leak. Every scheduled scan enqueued every
+ * watched domain, the worker drains one per paceMs, and a watchlist larger than
+ * (scan interval / paceMs) can therefore never converge: it is refilled faster than it empties, and
+ * coverage freezes at whatever the first few dozen items were.
+ *
+ * Measured on the live database: GDELT had reached 26 domains of 1,313, with 947 queued — and the
+ * queue GREW by 54 during four hours of observation. 802 of those had never been attempted at all.
+ * At its 5.2s gap, draining once is 82 minutes of the app running continuously, and the app quits
+ * with the dashboard.
+ *
+ * `recheckDays` on the producer is how long an answer stays good. A domain whose flag was written
+ * inside that window is skipped, so each scan enqueues only what has actually gone stale and the
+ * queue drains to empty instead of ratcheting.
+ */
+export function dbEnqueueSlow(
+  producer: string, domain: string, client: string | null, company: string | null, recheckDays = 0,
+): void {
+  if (recheckDays > 0) {
+    const fresh = db.prepare(
+      "SELECT 1 FROM domain_flags WHERE domain = ? AND producer = ? AND checked_at > datetime('now', ?)",
+    ).get(domain, producer, `-${recheckDays} days`);
+    if (fresh) return;
+  }
   enqueueSlow.run(producer, domain, client, company);
 }
 export interface SlowQueueItem { producer: string; domain: string; client: string | null; company: string | null; attempts: number }
@@ -1915,12 +1941,30 @@ export function dbTakeSlow(producer: string): SlowQueueItem | null {
 export function dbDoneSlow(producer: string, domain: string): void {
   db.prepare("DELETE FROM slow_queue WHERE producer = ? AND domain = ?").run(producer, domain);
 }
+/** How many times a domain may fail before the queue gives up on it for this round. */
+export const SLOW_MAX_ATTEMPTS = 8;
 /** Failed — keep it, but push it out so one unreachable domain can't monopolise the drip. Exponential
- *  to a 6h ceiling; the row survives a restart, so a transient outage costs coverage, not the item. */
-export function dbDeferSlow(producer: string, domain: string, error: string): void {
+ *  to a 6h ceiling; the row survives a restart, so a transient outage costs coverage, not the item.
+ *  Returns false when the item was dropped at the attempt cap instead of deferred. */
+export function dbDeferSlow(producer: string, domain: string, error: string): boolean {
+  const row = db.prepare("SELECT attempts FROM slow_queue WHERE producer = ? AND domain = ?")
+    .get(producer, domain) as { attempts: number } | undefined;
+  // GIVE UP rather than retry forever. On the live queue, 81 items sat at attempts=7 against errors
+  // that do not clear by trying again in an hour — "HTTP 429" (39), "aborted due to timeout" (59),
+  // "fetch failed" (47). Each one holds a slot the paced worker could have spent on a domain it has
+  // never looked at, and 802 of the 947 queued had never been attempted once.
+  //
+  // Dropping the item is not dropping the work: the next scan re-enqueues it, subject to the recency
+  // test above. That turns an unreachable domain from a permanent occupant into one retried on the
+  // next round — which is what the caller's own "will retry next scan" message already claims.
+  if (row && row.attempts + 1 >= SLOW_MAX_ATTEMPTS) {
+    db.prepare("DELETE FROM slow_queue WHERE producer = ? AND domain = ?").run(producer, domain);
+    return false;
+  }
   db.prepare(`UPDATE slow_queue SET attempts = attempts + 1, last_error = ?,
       next_at = datetime('now', '+' || MIN(360, 2 * (1 << MIN(attempts, 7))) || ' minutes')
     WHERE producer = ? AND domain = ?`).run(error.slice(0, 200), producer, domain);
+  return true;
 }
 export interface SlowQueueStat { producer: string; queued: number; ready: number; failing: number; oldest: string | null }
 /** Per-producer queue depth for the System panel. `ready` excludes items still in backoff. */

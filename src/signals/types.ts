@@ -67,6 +67,15 @@ export interface SignalProducer {
   // A paced producer that succeeds without a flag would be retried forever.
   paceMs?: number;
   /**
+   * How many days an answer from this producer stays good enough not to ask again.
+   *
+   * Only meaningful alongside paceMs, and it is what makes the queue converge: without it every
+   * scan re-enqueues every domain, the worker drains one per paceMs, and a watchlist bigger than
+   * (scan interval / paceMs) never catches up. GDELT was at 26 domains covered of 1,313, with 947
+   * queued and growing.
+   */
+  recheckDays?: number;
+  /**
    * Is this flag worth OFFERING as a filter?
    *
    * Separate from `flagged`, which only says the producer writes a domain_flags row. Both tech and

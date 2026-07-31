@@ -77,6 +77,10 @@ export const gdeltProducer: SignalProducer = {
   description: "Funding headlines from GDELT's worldwide news index — regional and non-English press the Google News editions miss. Free, no key.",
   needsCompany: true,
   paceMs: PACE_MS,   // scheduled scans queue this producer instead of waiting on it — see types.ts
+  // Funding coverage does not change hour to hour, and at one lookup per 5.2s a 1,300-domain
+  // watchlist is 82 minutes of continuous draining. Re-asking weekly is what lets the queue reach
+  // the end of the list at all — see dbEnqueueSlow.
+  recheckDays: 7,
   flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();

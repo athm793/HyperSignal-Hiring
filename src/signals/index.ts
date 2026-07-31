@@ -121,7 +121,9 @@ async function runClientSignalsInner(client: ClientConfig): Promise<number> {
     };
     // Queue the paced ones and move on. The name resolved above rides along so the worker doesn't
     // have to re-fetch the homepage hours later just to learn what the company is called.
-    for (const key of paced) dbEnqueueSlow(key, domain, client.name, company);
+    for (const key of paced) {
+      dbEnqueueSlow(key, domain, client.name, company, producerByKey(key)?.recheckDays ?? 0);
+    }
     await Promise.all(keys.map(async (key) => {
       try { apply(key, await producerByKey(key)!.check(domain, { company })); }
       catch (e) {
