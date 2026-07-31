@@ -9,7 +9,7 @@ import { Semaphore } from "./sources/browser.ts";
 import { hcCooldownWait, gateDescConcurrency } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { discoverAndCacheAts, atsAdapter } from "./sources/ats.ts";
-import { normalizeOrgDomain } from "./normalize.ts";
+import { normalizeOrgDomain, isDomainShaped } from "./normalize.ts";
 import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin, dbTransaction } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { buildSearchState } from "./hiringcafeFilters.ts";
@@ -140,16 +140,28 @@ export async function runAccountCheck(
   // de-dupe input rows → cache keys, normalizing each to its bare registrable domain
   const seenKey = new Set<string>();
   const items: AcItem[] = [];
+  // A line that is not a domain is REPORTED, not silently dropped — same rule as the signal check.
+  // normalizeOrgDomain reduces, it does not validate: "www." survives as "www", ".com" as "com", "a"
+  // as "a", and all three used to be scanned as if they were companies. errors is already documented
+  // as "the lookup FAILED rather than found nothing", which is exactly what this is.
+  const rejected: CompanyResult[] = [];
   for (const raw of domains) {
     const norm = normalizeOrgDomain(raw); if (!norm) continue;
+    if (!isDomainShaped(norm)) {
+      rejected.push({ input: String(raw).trim().slice(0, 120), matched: 0, companyNames: [], hits: [], errors: ["not a domain — skipped"] });
+      continue;
+    }
     const key = `domain:${norm}|${facetKey}`;
     if (!seenKey.has(key)) { seenKey.add(key); items.push({ name: norm, key, norm }); }
   }
-  const total = items.length;
+  const total = items.length + rejected.length;
 
   const cached = dbGetAccountCache(items.map((i) => i.key), CACHE_TTL_HOURS);
   const results = new Map<string, CompanyResult>();
   let found = 0, done = 0, totalHits = 0;
+  // Report the rejected lines straight away — already decided, and counted in `total`, so holding them
+  // back would leave the progress bar permanently short of its own total.
+  if (rejected.length) { done += rejected.length; onProgress?.({ checked: done, total, found, totalHits, newHits: [] }); }
   let descBudget = scrapeDesc ? DESC_MAX : 0; // per-run ceiling on detail-page fetches
 
   // Turn a domain's jobs into its result (matcher applies role/seniority/date/geo/keyword filters).
@@ -263,5 +275,6 @@ export async function runAccountCheck(
     done++;
     onProgress?.({ checked: done, total, found, totalHits, newHits: hits });
   })));
-  return items.map((it) => results.get(it.key) ?? { input: it.name, matched: 0, companyNames: [], hits: [] });
+  // Rejected lines lead: they are what the user needs to fix about their list, and `total` counted them.
+  return [...rejected, ...items.map((it) => results.get(it.key) ?? { input: it.name, matched: 0, companyNames: [], hits: [] })];
 }

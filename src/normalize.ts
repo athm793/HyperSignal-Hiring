@@ -262,6 +262,28 @@ export function normalizeOrgDomain(input: string | null | undefined): string {
   return parts.join(".");
 }
 
+/**
+ * Is a NORMALIZED value actually shaped like a domain?
+ *
+ * normalizeOrgDomain reduces input to an org key; it deliberately does not validate. Fed junk it
+ * returns junk that is still truthy, so a `.filter(Boolean)` gate lets it through: "https://" and
+ * "?a=b" normalize to "", but "www." becomes "www", ".com" becomes "com", and "a" stays "a" — none of
+ * which is a domain, and all of which were accepted as one by the bulk Signal Check and Account Check
+ * entry points. Whatever came back then got stored under that key in domain_flags, domain_state,
+ * signals and slow_queue, and it is indistinguishable there from a real answer about a real company.
+ *
+ * The single-domain route (/api/companies/domain) already had this exact regex inline. Having the
+ * strict check on the one-at-a-time path and no check at all on the thousand-at-a-time path is
+ * backwards, so it lives here now and every entry point uses it.
+ *
+ * Deliberately shape-only: it says "this could be a domain", never "this company exists". A caller
+ * that wants proof fetches it.
+ */
+const DOMAIN_SHAPE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
+export function isDomainShaped(normalized: string | null | undefined): boolean {
+  return DOMAIN_SHAPE.test(String(normalized ?? ""));
+}
+
 /** Build a normalized RawJob, filling id/state/remote consistently. */
 /** Mojibake signature: a lead byte from the UTF-8 range immediately followed by a continuation byte,
  *  both sitting in the page as separate Latin-1 characters. */

@@ -5,7 +5,7 @@
 // Mirrors runAccountCheck's harness: dedup+normalize → bounded concurrency → incremental progress →
 // cooperative stop. Producers are individually fail-soft — one failing never sinks the run.
 import { Semaphore } from "./sources/browser.ts";
-import { normalizeOrgDomain } from "./normalize.ts";
+import { normalizeOrgDomain, isDomainShaped } from "./normalize.ts";
 import { dbInsertSignal, dbSetDomainFlag, dbSignalsForCheckDomain } from "./db.ts";
 import { producerByKey } from "./signals/index.ts";
 import { resolveCompanyIdentity } from "./signals/company.ts";
@@ -40,15 +40,28 @@ export async function runSignalCheck(
   const control = opts.control;
 
   // dedup + normalize the input list (same rules as account checks)
+  //
+  // A line that is not a domain is REPORTED, not silently dropped. normalizeOrgDomain does not
+  // validate — "www." survives as "www", ".com" as "com", "a" as "a" — so the old `if (norm)` gate
+  // accepted all three as companies and every producer then wrote its answer under that key. Junk in,
+  // and the result was indistinguishable on screen from a real company with no signals. The user needs
+  // to see that their line was rejected, so it comes back as a row carrying the reason.
   const seen = new Set<string>();
   const items: string[] = [];
+  const rejected: SignalCheckDomainResult[] = [];
   for (const raw of domains) {
     const norm = normalizeOrgDomain(raw);
-    if (norm && !seen.has(norm)) { seen.add(norm); items.push(norm); }
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    if (isDomainShaped(norm)) items.push(norm);
+    else rejected.push({ domain: String(raw).trim().slice(0, 120), facts: {}, signals: 0, types: [], errors: ["not a domain — skipped"] });
   }
-  const total = items.length;
-  const results: SignalCheckDomainResult[] = [];
+  const total = items.length + rejected.length;
+  const results: SignalCheckDomainResult[] = [...rejected];
   let checked = 0, found = 0, totalHits = 0;
+  // Report the rejected lines straight away. They are already decided, and `total` counts them — so
+  // withholding them would leave the progress bar permanently short of its own total.
+  for (const r of rejected) { checked++; opts.onProgress?.({ checked, total, found, totalHits, newResults: [r] }); }
 
   const needsCompany = producers.some((p) => p.needsCompany);
   const sem = new Semaphore(CONCURRENCY);

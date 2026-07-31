@@ -32,7 +32,7 @@ import { closeBrowsers } from "./sources/browser.ts";
 import { closeTypeahead } from "./signals/metaPage.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
 import { runAccountCheck, type AccountHit, type AccountProgress } from "./accountCheck.ts";
-import { normalizeOrgDomain } from "./normalize.ts";
+import { normalizeOrgDomain, isDomainShaped } from "./normalize.ts";
 import { asIso, publicSource, csvCell as cell, csvList } from "./payload.ts";
 import { safeFetch, ownerFetch } from "./safeFetch.ts";
 import { resolveCompanyBatch, resolveMissingDomains, autoResolveAfterFetch } from "./domainResolver.ts";
@@ -664,12 +664,14 @@ export function startServer(port: number): import("node:http").Server {
   // Manually set a company's domain (fills the Companies view + unlocks "Check signals"). Always 'manual'.
   // normalizeOrgDomain only strips scheme/www/path — it does NOT validate shape, so a stricter
   // domain-shape check gates junk like "not a domain" (the resolver's domains are already fetch-verified).
-  const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
+  // The regex used to live here, on this one-at-a-time route only, while the bulk Signal Check and
+  // Account Check paths had no check at all — backwards. It is normalize.ts's isDomainShaped now, and
+  // all three share it.
   app.post("/api/companies/domain", (req, res) => {
     const company = String(req.body?.company ?? "").trim();
     const domain = normalizeOrgDomain(String(req.body?.domain ?? ""));
     if (!company) return res.status(400).json({ error: "company required" });
-    if (!domain || !DOMAIN_RE.test(domain)) return res.status(400).json({ error: "provide a valid domain, e.g. stripe.com" });
+    if (!isDomainShaped(domain)) return res.status(400).json({ error: "provide a valid domain, e.g. stripe.com" });
     dbSetCompanyDomain(company, domain, "manual");
     res.json({ ok: true, company, domain, source: "manual" });
   });

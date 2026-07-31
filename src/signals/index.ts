@@ -1,6 +1,6 @@
 // Signal-producer registry + the continuous-monitoring runner (Mode B).
 // Mode A (one-off checks on an uploaded list) lives in src/signalCheck.ts and uses the same registry.
-import { normalizeOrgDomain } from "../normalize.ts";
+import { normalizeOrgDomain, isDomainShaped } from "../normalize.ts";
 import { dbInsertSignal, dbSetDomainFlag, dbEnqueueSlow } from "../db.ts";
 import { velocityProducer } from "./velocity.ts";
 import { dnsProducer } from "./dns.ts";
@@ -70,7 +70,10 @@ export async function runClientSignals(client: ClientConfig): Promise<number> {
 
 async function runClientSignalsInner(client: ClientConfig): Promise<number> {
   const enabled = (client.signals ?? []).filter((k) => producerByKey(k));
-  const domains = (client.search?.orgDomains ?? []).map((d) => normalizeOrgDomain(String(d ?? ""))).filter(Boolean);
+  // isDomainShaped, not just truthy: normalizeOrgDomain reduces without validating, so a watchlist
+  // entry of "www." or ".com" survives as "www" / "com" and every producer would then write an answer
+  // into domain_flags under that key, indistinguishable from a real company's.
+  const domains = (client.search?.orgDomains ?? []).map((d) => normalizeOrgDomain(String(d ?? ""))).filter(isDomainShaped);
   if (!enabled.length || !domains.length) return 0;
   // Rate-limited producers (those declaring paceMs) are QUEUED, not awaited. This loop is serial per
   // domain, so awaiting a producer that must sleep 5.2s between calls does not slow that producer down
@@ -145,7 +148,7 @@ export async function checkDomainNow(rawDomain: string, keys?: string[], opts: {
   results: Array<{ key: string; label: string; facts: Record<string, string>; hit: boolean | null; summary: string | null; error?: string }>;
 }> {
   const domain = normalizeOrgDomain(String(rawDomain ?? ""));
-  if (!domain) throw new Error("no valid domain");
+  if (!isDomainShaped(domain)) throw new Error("no valid domain");
   const producers = (keys?.length ? keys.map((k) => producerByKey(k)).filter(Boolean) as SignalProducer[] : SIGNAL_PRODUCERS);
   // `company` is the KEYABLE name handed to the producers (null when the resolved string is too
   // generic to match on); `displayName` is what the drawer shows either way, so the user can see WHY
