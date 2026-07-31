@@ -8,7 +8,7 @@
 // orphans in the four side tables.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { db, dbPurgeOldJobs, dbSweepClosed, dbPurgeOrphans } from "./db.ts";
+import { db, dbPurgeOldJobs, dbSweepClosed, dbPurgeOrphans, dbUnverifiedStale } from "./db.ts";
 
 const insAged = db.prepare(
   `INSERT OR REPLACE INTO raw_jobs (id, external_id, source, title, company, url, domain, status, seen_at, posted_at, last_seen_at, expires_at)
@@ -25,11 +25,18 @@ const reset = () => {
 };
 
 /** Seed a job whose age (in days) is exactly `ageDays`, with a match and a tech row attached. */
-const seedAged = (id: string, ageDays: number, status = "open") => {
+const seedAged = (id: string, ageDays: number, status = "open", originKey: string | null = "hiringcafe@ret-client") => {
   const off = `-${ageDays} days`;
   insAged.run(id, id, `https://example.com/${id}`, status, off, off, off, null);
+  db.prepare("UPDATE raw_jobs SET origin_key = ? WHERE id = ?").run(originKey, id);
   insMatch.run(id, "ret-client"); insTech.run(id);
 };
+
+/** Record that a source completed a clean fetch `agoDays` ago — the evidence the sweep requires. */
+const sawAt = (key: string, agoDays: number) =>
+  db.prepare(`INSERT INTO source_fetches (key, last_ok_at) VALUES (?, datetime('now', ?))
+              ON CONFLICT(key) DO UPDATE SET last_ok_at = excluded.last_ok_at`).run(key, `-${agoDays} days`);
+const forgetFetches = () => db.prepare("DELETE FROM source_fetches WHERE key LIKE '%ret-client'").run();
 
 test("purge deletes only jobs PAST the cutoff, and leaves the boundary alone", () => {
   reset();
@@ -81,9 +88,10 @@ test("the cutoff compares instants, not text — the boundary day is not silentl
 });
 
 test("the sweep closes jobs not seen for the stale window, and stamps closed_at", () => {
-  reset();
+  reset(); forgetFetches();
   seedAged("ret-stale", 60);   // last_seen_at 60 days ago
   seedAged("ret-fresh", 1);
+  sawAt("hiringcafe@ret-client", 0);   // the source looked TODAY and did not find ret-stale
   const { stale } = dbSweepClosed(14);
   assert.ok(stale >= 1, "the 60-day-old job must be closed");
   const row = db.prepare("SELECT status, closed_at FROM raw_jobs WHERE id = 'ret-stale'").get() as { status: string; closed_at: string | null };
@@ -105,8 +113,9 @@ test("the sweep closes a job past its explicit expiry", () => {
 });
 
 test("the sweep is idempotent — a second pass closes nothing new", () => {
-  reset();
+  reset(); forgetFetches();
   seedAged("ret-stale", 60);
+  sawAt("hiringcafe@ret-client", 0);
   dbSweepClosed(14);
   const second = dbSweepClosed(14);
   assert.equal(second.stale, 0, "an already-closed job must not be re-closed, or closed_at would keep moving");
@@ -230,4 +239,78 @@ test("the daily pass does NOT hard-delete jobs unless retention is set to delete
   assert.equal(did.jobs, 0, "retentionMode is off — nothing may be hard-deleted");
   assert.equal(n("SELECT COUNT(*) c FROM raw_jobs WHERE id = 'ret-daily-old'"), 1);
   reset();
+});
+
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// "CLOSED" MUST MEAN "WE LOOKED AND IT WAS GONE".
+//
+// The sweep used to decide on last_seen_at alone, which makes "closed" mean two different things —
+// the posting was taken down, or nobody fetched — and the dashboard renders both as a company that
+// stopped hiring. Measured on the live database on 2026-07-31, with the sweep running on every
+// reload: 12,574 jobs would have closed on 08-07 and all 26,356 by 08-13, while the search carrying
+// 63% of the match table had had exactly ONE successful fetch, sixteen days earlier.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a job is NOT closed when its source has not looked since", () => {
+  reset(); forgetFetches();
+  seedAged("ret-nolook", 60);
+  sawAt("hiringcafe@ret-client", 90);   // the last clean fetch predates the sighting
+  const { stale } = dbSweepClosed(14);
+  assert.equal(stale, 0, "nothing has looked since this job was last seen — it cannot be known to be gone");
+  assert.equal((db.prepare("SELECT status FROM raw_jobs WHERE id='ret-nolook'").get() as { status: string }).status, "open");
+  reset(); forgetFetches();
+});
+
+test("…and IS closed as soon as that source completes a clean fetch without it", () => {
+  reset(); forgetFetches();
+  seedAged("ret-look", 60);
+  sawAt("hiringcafe@ret-client", 0);
+  assert.equal(dbSweepClosed(14).stale, 1);
+  assert.equal((db.prepare("SELECT status FROM raw_jobs WHERE id='ret-look'").get() as { status: string }).status, "closed");
+  reset(); forgetFetches();
+});
+
+test("one source's fetch cannot close another source's jobs", () => {
+  // The whole reason the evidence is keyed per source. A watchlist refreshing daily must not license
+  // the sweep to close a keyword search's jobs, which is exactly the shape the live data was in.
+  reset(); forgetFetches();
+  seedAged("ret-other", 60, "open", "hiringcafe@ret-otherclient");
+  sawAt("hiringcafe@ret-client", 0);    // a DIFFERENT source looked
+  assert.equal(dbSweepClosed(14).stale, 0, "a fetch of one source says nothing about another's postings");
+  reset(); forgetFetches();
+  db.prepare("DELETE FROM source_fetches WHERE key LIKE '%ret-otherclient'").run();
+});
+
+test("a job with no recorded source is never closed by staleness", () => {
+  // Every row written before origin_key existed, plus anything a script imports. Leaving a dead
+  // posting open is a smaller error than reporting a live company as dormant, and the row starts
+  // behaving normally the moment any working source sees it once.
+  reset(); forgetFetches();
+  seedAged("ret-legacy", 60, "open", null);
+  sawAt("hiringcafe@ret-client", 0);
+  assert.equal(dbSweepClosed(14).stale, 0);
+  assert.equal((db.prepare("SELECT status FROM raw_jobs WHERE id='ret-legacy'").get() as { status: string }).status, "open");
+  reset(); forgetFetches();
+});
+
+test("an explicit expiry still closes, with or without a fetch", () => {
+  // An expiry date IS evidence — the source told us when it ends — so that branch is untouched.
+  reset(); forgetFetches();
+  insAged.run("ret-exp2", "ret-exp2", "https://example.com/ret-exp2", "open", "-1 days", "-1 days", "-1 days",
+    new Date(Date.now() - 86_400_000).toISOString());
+  assert.ok(dbSweepClosed(14).expired >= 1, "an expiry needs no fetch to be believed");
+  reset(); forgetFetches();
+});
+
+test("the unverified-stale report names what is NOT being closed, and why", () => {
+  // Silence is what made the old rule dangerous. A job the sweep declines to close has to be
+  // visible, or "we have not checked in a while" is indistinguishable from "nothing has changed".
+  reset(); forgetFetches();
+  seedAged("ret-unver", 60);
+  sawAt("hiringcafe@ret-client", 90);
+  const rows = dbUnverifiedStale(14).filter((r) => r.originKey === "hiringcafe@ret-client");
+  assert.equal(rows.length, 1, "the stale-but-unverified job must be reported");
+  assert.equal(rows[0]!.jobs, 1);
+  reset(); forgetFetches();
 });

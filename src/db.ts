@@ -5,6 +5,7 @@ import { mkdirSync, statSync } from "node:fs";
 const statSize = (p: string): number => { try { return statSync(p).size; } catch { return 0; } };
 import { dirname } from "node:path";
 import { extractDomain, isPlatformDomain, deriveCountry, fixMojibake } from "./normalize.ts";
+import { currentSourceKey } from "./fetchContext.ts";
 import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match } from "./types.ts";
@@ -175,6 +176,13 @@ db.exec(`
     -- from the error column, which means the whole run failed. Without this the only trace of a
     -- broken scraper was a console.warn nobody reads, and the run rendered as a clean "found 0 jobs".
     warnings TEXT
+  );
+  -- When each configured source last completed a fetch WITHOUT error. The job-close sweep reads
+  -- it to answer "did we actually look?" — see dbSweepClosed. Keyed by the runSource label
+  -- (type@owner), which is also what raw_jobs.origin_key stores.
+  CREATE TABLE IF NOT EXISTS source_fetches (
+    key TEXT PRIMARY KEY,
+    last_ok_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS ats_boards (
     domain TEXT NOT NULL,
@@ -401,6 +409,7 @@ reconcileOrphanedRuns();
     const runCols = db.prepare("PRAGMA table_info(fetch_runs)").all() as { name: string }[];
     if (!runCols.some((c) => c.name === "warnings")) db.exec("ALTER TABLE fetch_runs ADD COLUMN warnings TEXT");
   }
+  if (!has("origin_key")) db.exec("ALTER TABLE raw_jobs ADD COLUMN origin_key TEXT");
   if (!has("domain")) db.exec("ALTER TABLE raw_jobs ADD COLUMN domain TEXT");
   if (!has("status")) db.exec("ALTER TABLE raw_jobs ADD COLUMN status TEXT DEFAULT 'open'");
   if (!has("last_seen_at")) db.exec("ALTER TABLE raw_jobs ADD COLUMN last_seen_at TEXT");
@@ -1275,15 +1284,76 @@ export function dbBackfillDomains(): number {
   return changed;
 }
 
-/** Mark jobs closed: explicit expiry passed, or not re-seen in `staleDays` (disappeared). */
+/** Record that a source completed a fetch with no error. The evidence dbSweepClosed requires. */
+export function dbRecordSourceFetch(key: string): void {
+  if (!key) return;
+  db.prepare(
+    `INSERT INTO source_fetches (key, last_ok_at) VALUES (?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET last_ok_at = excluded.last_ok_at`,
+  ).run(key);
+}
+
+/**
+ * Mark jobs closed: an explicit expiry has passed, or the source LOOKED AND THE POSTING WAS GONE.
+ *
+ * The second half used to be "not re-seen in `staleDays`", full stop — a date comparison with no
+ * knowledge of whether anything had actually gone looking. That makes "closed" mean two completely
+ * different things: the posting was taken down, or nobody fetched. The dashboard renders both as a
+ * company that stopped hiring.
+ *
+ * It was days away from mattering. Measured on the live database on 2026-07-31, with the sweep
+ * running on every reload:
+ *
+ *     2026-08-07:  12,574 jobs would close
+ *     2026-08-08:   3,690
+ *     2026-08-10:   6,625
+ *     2026-08-13:   3,467   — i.e. all 26,356 of them
+ *
+ * …while "Any funding activity", which carries 16,687 matches (63% of the whole match table), had
+ * had exactly ONE successful fetch, on 2026-07-24, and "Companies Using Clay" one on 07-23. Unless
+ * those searches happened to run again first, the app would have reported every one of those
+ * companies as having stopped hiring, and the cause would have been that it stopped asking.
+ *
+ * The rule now: a posting closes only when the source that last saw it has since completed a fetch
+ * WITHOUT error and did not find it. raw_jobs.origin_key records who saw it (stamped on every
+ * sighting, see touchJob) and source_fetches records who has looked since.
+ *
+ * A job with no origin_key — every row written before this existed, plus anything imported by a
+ * script — is never closed by staleness. That is the conservative side on purpose: leaving a dead
+ * posting open is a smaller error than reporting a live company as dormant, and such a row starts
+ * behaving normally the moment any working source sees it once. The expiry branch is untouched,
+ * because an expiry date IS evidence.
+ */
 export function dbSweepClosed(staleDays = 14): { expired: number; stale: number } {
   const exp = db.prepare(
     "UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE status='open' AND expires_at IS NOT NULL AND expires_at < datetime('now')",
   ).run();
   const stale = db.prepare(
-    "UPDATE raw_jobs SET status='closed', closed_at=datetime('now') WHERE status='open' AND last_seen_at IS NOT NULL AND last_seen_at < datetime('now', ?)",
+    `UPDATE raw_jobs SET status='closed', closed_at=datetime('now')
+      WHERE status='open'
+        AND last_seen_at IS NOT NULL
+        AND last_seen_at < datetime('now', ?)
+        AND origin_key IS NOT NULL
+        AND EXISTS (SELECT 1 FROM source_fetches f
+                     WHERE f.key = raw_jobs.origin_key
+                       AND f.last_ok_at > raw_jobs.last_seen_at)`,
   ).run(`-${staleDays} days`);
   return { expired: Number(exp.changes), stale: Number(stale.changes) };
+}
+
+/** Jobs the sweep is deliberately NOT closing because nothing has looked for them. Surfaced in the
+ *  System panel so "we have not checked in a while" is visible rather than silently indistinguishable
+ *  from "nothing has changed". */
+export function dbUnverifiedStale(staleDays = 14): Array<{ originKey: string | null; jobs: number; lastSeen: string }> {
+  return db.prepare(
+    `SELECT COALESCE(origin_key, '(unknown source)') AS originKey, COUNT(*) AS jobs, MAX(last_seen_at) AS lastSeen
+       FROM raw_jobs
+      WHERE status='open' AND last_seen_at IS NOT NULL AND last_seen_at < datetime('now', ?)
+        AND (origin_key IS NULL
+             OR NOT EXISTS (SELECT 1 FROM source_fetches f
+                             WHERE f.key = raw_jobs.origin_key AND f.last_ok_at > raw_jobs.last_seen_at))
+      GROUP BY originKey ORDER BY jobs DESC`,
+  ).all(`-${staleDays} days`) as Array<{ originKey: string | null; jobs: number; lastSeen: string }>;
 }
 
 /** Counts for the dashboard status filter (open vs closed across visible matches in scope). */
@@ -1317,13 +1387,20 @@ const insertJob = db.prepare(`
 // canonical key)? If so we refresh that row instead of inserting a duplicate.
 const findByDedup = db.prepare("SELECT id, status FROM raw_jobs WHERE dedup_key = ? AND id <> ? LIMIT 1");
 // Re-sighting an existing job: bump last_seen_at and re-open it (it's still listed).
+// origin_key rides along on the re-sighting, and the WHERE gains a clause for it: without that, the
+// one-hour throttle below would skip the update entirely and a job re-seen by a DIFFERENT source
+// would keep pointing at the old one — so the sweep would ask the wrong source whether it looked.
 const touchJob = db.prepare(`
-  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'open', closed_at = NULL
-  WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-1 hour') OR status = 'closed')
+  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'open', closed_at = NULL,
+                      origin_key = COALESCE(?, origin_key)
+  WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-1 hour')
+                    OR status = 'closed' OR (? IS NOT NULL AND origin_key IS NOT ?))
 `);
 // Re-sighting a job the source still reports as CLOSED (e.g. hiring.cafe is_expired): keep it closed.
 const touchClosed = db.prepare(`
-  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'closed', closed_at = COALESCE(closed_at, datetime('now')) WHERE id = ?
+  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'closed',
+                      closed_at = COALESCE(closed_at, datetime('now')), origin_key = COALESCE(?, origin_key)
+  WHERE id = ?
 `);
 
 // ---- ATS board discovery cache (domain → which Greenhouse/Lever/Ashby boards it publishes) ----
@@ -2227,7 +2304,8 @@ export function upsertJob(j: RawJob): boolean {
   const desc = rawDescription(rawStr);
   const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
   if (canon) { // dupe of an existing posting → touch it, and let it learn what it lacked
-    (j.status === "closed" ? touchClosed : touchJob).run(canon.id);
+    const ok = currentSourceKey();
+    if (j.status === "closed") touchClosed.run(ok, canon.id); else touchJob.run(ok, canon.id, ok, ok);
     learnDomain.run(j.domain ?? "", canon.id, j.domain ?? "");
     const co = (j.company ?? "").trim();
     // company is an INDEXED field, so learning one has to reindex or the job stays unfindable by the
@@ -2246,7 +2324,8 @@ export function upsertJob(j: RawJob): boolean {
     j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc, rawStr, rawStr,
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
-    (j.status === "closed" ? touchClosed : touchJob).run(j.id);
+    const ok2 = currentSourceKey();
+    if (j.status === "closed") touchClosed.run(ok2, j.id); else touchJob.run(ok2, j.id, ok2, ok2);
     learnDomain.run(j.domain ?? "", j.id, j.domain ?? "");   // an /org/ re-scan knows the domain a keyword hit didn't
     const co = (j.company ?? "").trim();
     learnCompany.run(co, j.id, co);                          // ...and a naming source knows the employer an ATS API doesn't

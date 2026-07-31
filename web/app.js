@@ -780,6 +780,18 @@ async function loadSystem(opts) {
       // Rate-limited signals (GDELT) finish hours after the scan that asked for them, so without a
       // number here "GDELT is showing nothing" looks identical to "GDELT is still working through
       // 1,200 companies". Only shown while work is actually owed.
+      // Postings the sweep is DELIBERATELY not closing, because nothing has looked for them since
+      // they were last seen. That refusal is correct — "closed" must mean "we checked and it's gone"
+      // — but on its own it is silent, and silence here reads as "nothing changed" when the truth is
+      // "this source has not run in three weeks". Only shown when a source is actually behind.
+      const un = h.unverifiedStale || [];
+      if (un.length) {
+        const jobs = un.reduce((n, r) => n + (r.jobs || 0), 0);
+        const worst = un[0];
+        cards.push(["Unverified postings", fmtNum(jobs),
+          `${un.length > 1 ? un.length + " sources have" : "this source has"} not been fetched since these were last seen — ` +
+          `${worst.originKey} is the largest (${fmtNum(worst.jobs)}). They stay open until something checks.`]);
+      }
       const q = (h.signalQueue && h.signalQueue.items) || [];
       for (const it of q) {
         if (!it.queued) continue;

@@ -1,5 +1,7 @@
 import { getAdapter } from "./sources/index.ts";
 import { collectDegraded } from "./sources/degraded.ts";
+import { withSourceKey } from "./fetchContext.ts";
+import { dbRecordSourceFetch } from "./db.ts";
 import { db, upsertJob, upsertMatch, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
@@ -206,51 +208,59 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
   let fetched = 0, fresh = 0, matched = 0;
   let degraded: string[] = [];
   try {
-    // Scheduled runs fetch incrementally (newest-first + stop at the first fully-stored page);
-    // manual fetches keep full depth.
-    const { result: jobs, warnings } = await collectDegraded(() =>
-      adapter(scheduled ? { ...source, incremental: true } : source));
-    degraded = warnings;
-    fetched = jobs.length;
-    const matchedNew: RawJob[] = [];
-    // Process in CHUNKS: each chunk runs inside one transaction (one fsync instead of one per job —
-    // upsertJob does tech-tagging + FTS sync, so a 4k-job source used to autocommit 4k times), and we
-    // YIELD the event loop between chunks so queued HTTP requests (the dashboard) get served instead of
-    // starving behind a long synchronous burst — the "every page shows an infinite skeleton while a
-    // fetch runs" bug. node:sqlite is synchronous; this is the only way to share the single thread.
-    // 50 keeps commits ~50× rarer than per-job autocommit while yielding often enough that even
-    // 8 parallel source workers can't stack multi-second synchronous stretches between yields.
-    const CHUNK = 50;
-    for (let c = 0; c < jobs.length; c += CHUNK) {
-      const slice = jobs.slice(c, c + CHUNK);
-      db.exec("BEGIN");
-      try {
-        for (const job of slice) {
-          if (!upsertJob(job)) continue; // dupe
-          fresh++;
-          // Give the matcher the same description text upsertJob just stored, so OTHER clients' keyword
-          // refinement can see the posting body (title-only phrase matching is too brittle).
-          if (job.description == null) job.description = rawDescription(JSON.stringify(job.raw ?? null));
-          let matchedAny = false;
-          for (const client of clients) {
-            if (!client.active) continue;
-            // Only the client whose search fetched this source may trust hiring.cafe's server-side
-            // filtering; every other client applies its own keyword/geo refinement (no cross-client leaks).
-            const m = evaluate(job, client, { serverFiltered: client.name === owner });
-            if (m && upsertMatch(m)) { matched++; matchedAny = true; }
+    // Everything stored below is attributed to THIS source, and a clean finish records that this
+    // source looked. Together those are what let dbSweepClosed tell "the posting is gone" from
+    // "nobody fetched" — see that function for what the old date-only rule was about to do.
+    return await withSourceKey(label, async () => {
+      // Scheduled runs fetch incrementally (newest-first + stop at the first fully-stored page);
+      // manual fetches keep full depth.
+      const { result: jobs, warnings } = await collectDegraded(() =>
+        adapter(scheduled ? { ...source, incremental: true } : source));
+      degraded = warnings;
+      fetched = jobs.length;
+      const matchedNew: RawJob[] = [];
+      // Process in CHUNKS: each chunk runs inside one transaction (one fsync instead of one per job —
+      // upsertJob does tech-tagging + FTS sync, so a 4k-job source used to autocommit 4k times), and we
+      // YIELD the event loop between chunks so queued HTTP requests (the dashboard) get served instead of
+      // starving behind a long synchronous burst — the "every page shows an infinite skeleton while a
+      // fetch runs" bug. node:sqlite is synchronous; this is the only way to share the single thread.
+      // 50 keeps commits ~50× rarer than per-job autocommit while yielding often enough that even
+      // 8 parallel source workers can't stack multi-second synchronous stretches between yields.
+      const CHUNK = 50;
+      for (let c = 0; c < jobs.length; c += CHUNK) {
+        const slice = jobs.slice(c, c + CHUNK);
+        db.exec("BEGIN");
+        try {
+          for (const job of slice) {
+            if (!upsertJob(job)) continue; // dupe
+            fresh++;
+            // Give the matcher the same description text upsertJob just stored, so OTHER clients' keyword
+            // refinement can see the posting body (title-only phrase matching is too brittle).
+            if (job.description == null) job.description = rawDescription(JSON.stringify(job.raw ?? null));
+            let matchedAny = false;
+            for (const client of clients) {
+              if (!client.active) continue;
+              // Only the client whose search fetched this source may trust hiring.cafe's server-side
+              // filtering; every other client applies its own keyword/geo refinement (no cross-client leaks).
+              const m = evaluate(job, client, { serverFiltered: client.name === owner });
+              if (m && upsertMatch(m)) { matched++; matchedAny = true; }
+            }
+            if (matchedAny) matchedNew.push(job);
           }
-          if (matchedAny) matchedNew.push(job);
-        }
-        db.exec("COMMIT");
-      } catch (e) { db.exec("ROLLBACK"); throw e; }
-      if (c + CHUNK < jobs.length) await new Promise((r) => setImmediate(r)); // let the dashboard breathe
-    }
-    await enrichJobDescriptions(matchedNew); // full JDs for new matches → dashboard + webhook
+          db.exec("COMMIT");
+        } catch (e) { db.exec("ROLLBACK"); throw e; }
+        if (c + CHUNK < jobs.length) await new Promise((r) => setImmediate(r)); // let the dashboard breathe
+      }
+      await enrichJobDescriptions(matchedNew); // full JDs for new matches → dashboard + webhook
+      // Recorded ONLY on the success path. A run that threw proves nothing about what is still listed,
+      // and recording it would license the sweep to close everything that run failed to see.
+      dbRecordSourceFetch(label);
+      console.log(`[ingest] ${label.padEnd(24)} fetched=${fetched} new=${fresh} matched=${matched}${degraded.length ? ` DEGRADED: ${degraded.length}` : ""}`);
+      return { type: source.type, owner, fetched, fresh, matched, ...(degraded.length ? { warnings: degraded } : {}) };
+    });
   } catch (e) {
     return { type: source.type, owner, fetched, fresh, matched, error: (e as Error).message, ...(degraded.length ? { warnings: degraded } : {}) };
   }
-  console.log(`[ingest] ${label.padEnd(24)} fetched=${fetched} new=${fresh} matched=${matched}${degraded.length ? ` DEGRADED: ${degraded.length}` : ""}`);
-  return { type: source.type, owner, fetched, fresh, matched, ...(degraded.length ? { warnings: degraded } : {}) };
 }
 
 export interface FetchProgress {

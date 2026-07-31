@@ -14,6 +14,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbCheckCounters, dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
 import { SIGNAL_PRODUCERS, producerByKey, runClientSignals, checkDomainNow } from "./signals/index.ts";
+import { dbUnverifiedStale } from "./db.ts";
 import { stopSlowQueue, slowWorkInFlight, pacedProducers } from "./signals/slowQueue.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
 import { AD_REGIONS, normalizeAdRegion } from "./signals/adActivity.ts";
@@ -605,8 +606,13 @@ export function startServer(port: number): import("node:http").Server {
     // Seconds, not minutes: a two-item queue rounded to "0 minutes left", which reads as "finished".
     const queue = dbSlowQueueStats().map((s) => ({ ...s,
       etaSec: Math.round((s.queued * (producerByKey(s.producer)?.paceMs ?? 0)) / 1000) }));
+    // unverifiedStale is the OTHER half of the job-close fix. The sweep now refuses to close a
+    // posting whose source has not looked since, which is correct — and silent. Without a number on
+    // screen, "this source has not been fetched in three weeks and 12,000 of its postings are
+    // unverified" is indistinguishable from "everything is fine and nothing changed".
     res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()),
       deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok),
+      unverifiedStale: dbUnverifiedStale(),
       signalQueue: { paced, items: queue } });
   });
   // Fetch-run history (paginated + sortable) for the System panel.
