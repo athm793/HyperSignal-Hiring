@@ -48,7 +48,16 @@ async function fetchOrgJobs(
   const hc = (async () => {
     for (let attempt = 0; ; attempt++) {
       if (shouldStop?.()) return [] as RawJob[];
-      try { return await scrapeHiringCafeOrg(domain, maxPages, { shouldStop }); }
+      try {
+        return await scrapeHiringCafeOrg(domain, maxPages, { shouldStop,
+          // The page limit, not the end of the company's list, is what stopped the scan. Say it against
+          // THIS company's row: "142 openings" and "142 of 2,885 openings" are different answers, and
+          // the check had no way to tell them apart. Reachable on live data — fedex.com (2,885) and
+          // ups.com (2,405) both exceed the 90-page default.
+          onTruncated: ({ collected, total }) =>
+            errors.push(`only the first ${collected} of ${total} openings were read — raise the page limit to see the rest`),
+        });
+      }
       catch (e) {
         const msg = String((e as Error)?.message ?? e);
         const blocked = msg.includes("blocked");

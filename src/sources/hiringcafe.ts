@@ -8,6 +8,7 @@ import { jitter } from "./browser.ts";
 import { hcFetchHtml, hcCooldownWait, gateWave, gateWaveJitter } from "./hcGate.ts";
 import { load } from "cheerio";
 import { makeJob, extractDomain, normalizeOrgDomain, jobId } from "../normalize.ts";
+import { reportDegraded } from "./degraded.ts";
 import { dbJobKnown } from "../db.ts";
 // Incremental early-stop probes the STORED id, which is sha1(source:externalId) — NOT the raw hiring.cafe
 // hit id. Hash the raw id with its source before the lookup, or every probe misses and the stop never fires.
@@ -74,6 +75,10 @@ export interface ScrapeOpts {
    *  page instead of re-crawling the full depth. Callers only pass this for newest-first ordering
    *  (scheduled search runs force sortBy:"date"; org pages list newest openings first). */
   isKnown?: (id: string) => boolean;
+  /** Called when the PAGE LIMIT — not the end of the company's list — is what ended an /org/ scan.
+   *  reportDegraded already surfaces this on a fetch run; this is for callers with their own
+   *  per-company channel to the user (the Account Check shows it against that company's row). */
+  onTruncated?: (info: { domain: string; collected: number; total: number; maxPages: number }) => void;
 }
 
 export async function scrapeHiringCafe(searchState: Record<string, unknown>, maxPages: number, opts: ScrapeOpts = {}): Promise<RawJob[]> {
@@ -163,7 +168,7 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
  *  hiring.cafe detail href (for optional description scraping) by pairing the page's /job/ anchors
  *  with initialJobs by index (only when the counts match). */
 export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts: ScrapeOpts = {}): Promise<RawJob[]> {
-  const { shouldStop, isKnown } = opts;
+  const { shouldStop, isKnown, onTruncated } = opts;
   const dom = normalizeOrgDomain(domain);
   if (!dom) return [];
   const url = (n: number) => `${BASE}/org/${encodeURIComponent(dom)}${n > 0 ? `?page=${n}` : ""}`;
@@ -199,6 +204,28 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
   const lastPage = first.total
     ? Math.min(maxPages - 1, Math.ceil(first.total / perPage) - 1)
     : maxPages - 1;
+
+  // SAY SO WHEN THE PAGE LIMIT IS WHAT STOPPED US.
+  //
+  // Page 0 reports the company's TRUE total, so a scan that cannot reach it knows exactly how short it
+  // fell — and said nothing. The caller received a shorter list and no way to tell "this company has
+  // 200 openings" from "we were allowed to look at 200 of its 2,885". Every count downstream then
+  // inherits the wrong number: the check's per-company total, the Companies view's role count, the
+  // hiring-velocity signal that compares this scan against the last one.
+  //
+  // Reachable on the live data, not theoretical: at the Account Check's 90-page default (2,250
+  // openings) fedex.com (2,885) and ups.com (2,405) both truncate, and at the "Fast" depth (8 pages,
+  // 200 openings) ten watched companies do.
+  //
+  // This is arithmetic on the stated total, deliberately independent of the incremental early-stop
+  // below: stopping because everything deeper is already stored is a correct optimisation, not a
+  // truncation, and must not be reported as one.
+  if (first.total && Math.ceil(first.total / perPage) > maxPages) {
+    const reach = maxPages * perPage;
+    const msg = `${dom}: page limit reached — read about ${reach} of ${first.total} openings`;
+    reportDegraded(msg);
+    onTruncated?.({ domain: dom, collected: reach, total: first.total, maxPages });
+  }
   if (lastPage < 1) return finish();
 
   if (isKnown) {
