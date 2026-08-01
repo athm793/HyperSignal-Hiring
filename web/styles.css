@@ -447,7 +447,29 @@
   /* toast notifications */
   /* One fixed stack, two live regions inside it (assertive for errors, polite for the rest) — the
      regions are plain flex children so they read as a single column of toasts. */
-  .toasts { position: fixed; right: 18px; bottom: 18px; z-index: 200; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+  /* Raised off the bottom edge to clear the support button, which is permanent furniture in that
+     corner — toasts stack ABOVE it rather than landing on top of it. */
+  .toasts { position: fixed; right: 18px; bottom: 70px; z-index: 200; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+
+  /* Support button. Deliberately NOT the stock bright-green filled circle: that reads as a bolted-on
+     third-party chat plugin, and this is the app's own furniture. Same treatment as every other
+     control here (hairline border, card background, --elev-2 because it genuinely floats), with the
+     brand green carried only by the glyph, which is the part that has to be recognisable at a glance.
+     What it is for is carried by the tooltip and the aria-label, not by a word on screen. */
+  .wa-support {
+    /* Above .app-overlay (500), not just the toasts. The boot/shutdown overlay covers the whole
+       screen, and an app that is stuck starting is the single most likely moment someone reaches for
+       support — a button the failure mode hides is not a support button. */
+    position: fixed; right: 18px; bottom: 18px; z-index: 505;
+    display: grid; place-items: center; width: 40px; height: 40px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 50%;
+    text-decoration: none; box-shadow: var(--elev-2);
+    transition: background var(--dur-fast), border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast);
+  }
+  .wa-support:hover { text-decoration: none; background: var(--bg); border-color: var(--line-strong); box-shadow: var(--elev-3); }
+  .wa-support:active { transform: translateY(1px); box-shadow: var(--elev-2); }
+  .wa-support svg { width: 20px; height: 20px; color: #25d366; display: block; }
+  @media (prefers-reduced-motion: reduce) { .wa-support { transition: none; } .wa-support:active { transform: none; } }
   .toast-region { display: flex; flex-direction: column; gap: 10px; }
   .toast-region:empty { display: none; }   /* no gap reserved for a region holding nothing */
   .toast { display: flex; align-items: center; gap: 9px; background: var(--card); border: 1px solid var(--line);
