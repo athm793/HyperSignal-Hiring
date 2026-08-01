@@ -140,10 +140,10 @@ test("no detected technology is an empty list, not null", () => {
   assert.deepEqual(s.technologies, []);
 });
 
-// ── the README is a third channel, and it drifts exactly like the other two ───────────────────────
+// ── the DOCS are a third channel, and they drift exactly like the other two ───────────────────────
 //
 // The webhook payload is a published contract: someone builds a CRM integration against the example
-// in README.md. A field that ships without being documented is a feature nobody can use, and a field
+// in docs/webhooks.md. A field that ships without being documented is a feature nobody can use, and a field
 // documented after being removed is an integration that breaks on a null nobody expected.
 //
 // Found by running this as a one-off: `matched_at` had been shipping undocumented since it was added,
@@ -153,14 +153,14 @@ test("no detected technology is an empty list, not null", () => {
 
 /** Every field name in the README's matches.new example, including nested objects. */
 function documentedPayloadFields(): Set<string> {
-  const md = SRC("../README.md");
+  const md = SRC("../docs/webhooks.md");
   const after = md.split('"event": "matches.new"')[1];
-  assert.ok(after, "the README no longer contains a matches.new example — this test is measuring nothing");
+  assert.ok(after, "docs/webhooks.md no longer contains a matches.new example — this test is measuring nothing");
   const block = after.split("```")[0]!;
   return new Set([...block.matchAll(/"([a-z_]+)":/g)].map((m) => m[1]!));
 }
 
-test("every field the webhook actually sends is in the README example", () => {
+test("every field the webhook actually sends is in the documented example", () => {
   // Envelope keys are asserted separately below; this is about the per-signal item.
   const item = toSignal({
     id: "j", title: "T", company: "C", domain: "acme.com", location: "Austin, TX", state: "TX",
@@ -178,10 +178,10 @@ test("every field the webhook actually sends is in the README example", () => {
   const doc = documentedPayloadFields();
   const undocumented = [...flat(item)].filter((k) => !doc.has(k));
   assert.deepEqual(undocumented, [],
-    `the webhook sends these and README.md never mentions them: ${undocumented.join(", ")}`);
+    `the webhook sends these and docs/webhooks.md never mentions them: ${undocumented.join(", ")}`);
 });
 
-test("the README does not promise a field the webhook stopped sending", () => {
+test("the docs do not promise a field the webhook stopped sending", () => {
   // The other direction, and the one that breaks a live integration rather than merely hiding a
   // feature. Envelope keys are excluded because they are siblings of `signals`, not fields of it.
   const ENVELOPE = new Set(["event", "schema_version", "client", "delivery_id", "batch", "index",
@@ -199,14 +199,14 @@ test("the README does not promise a field the webhook stopped sending", () => {
   const sent = flat(item);
   const phantom = [...documentedPayloadFields()].filter((k) => !ENVELOPE.has(k) && !sent.has(k));
   assert.deepEqual(phantom, [],
-    `README.md documents these and the webhook does not send them: ${phantom.join(", ")}`);
+    `docs/webhooks.md documents these and the webhook does not send them: ${phantom.join(", ")}`);
 });
 
-test("the README's CSV column COUNT matches the export", () => {
+test("the documented CSV column COUNT matches the export", () => {
   // A number in prose is the easiest thing in a README to leave behind: it said "15 columns" while
   // the route emitted 20. Read from the route rather than trusted.
   const n = jobsCsvCols().length;
-  const claimed = /`GET \/api\/admin\/jobs\/export`,\s*(\d+)\s*columns/.exec(SRC("../README.md"));
-  assert.ok(claimed, "the README no longer states a column count for the jobs export");
-  assert.equal(Number(claimed[1]), n, `README says ${claimed[1]} columns, the route emits ${n}`);
+  const claimed = /`GET \/api\/admin\/jobs\/export`,\s*(\d+)\s*columns/.exec(SRC("../docs/exports.md"));
+  assert.ok(claimed, "docs/exports.md no longer states a column count for the jobs export");
+  assert.equal(Number(claimed[1]), n, `docs/exports.md says ${claimed[1]} columns, the route emits ${n}`);
 });

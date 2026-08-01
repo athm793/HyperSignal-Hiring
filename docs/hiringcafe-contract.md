@@ -1,4 +1,4 @@
-# hiring.cafe filter contract (reverse-engineered, Step 0)
+# hiring.cafe filter contract (reverse-engineered)
 
 Captured from the live site's `__NEXT_DATA__` + JS bundle (`src/probeHiringCafe*.ts`). This is the
 ground truth for building the exact `searchState` so hiring.cafe filters server-side (true 1:1).
