@@ -16,13 +16,16 @@ Every source it reads is free and public.
 [![Licence](https://img.shields.io/badge/licence-Apache%202.0-0f766e)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A5%2022.5-0f766e)](#requirements)
 
+[hypersignal-site.vercel.app](https://hypersignal-site.vercel.app)
+
 </div>
 
 ---
 
 ## What it watches
 
-Give it company domains. Thirteen independent readings answer *"what changed here?"*
+Give it company domains. Thirteen independent readings run against each one, producing 27 kinds of
+signal, grouped here into the eight things you would actually act on.
 
 | | |
 |---|---|
