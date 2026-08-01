@@ -5378,6 +5378,21 @@ function evalCond(c, hit, cs) {
   return true;
 }
 
+// The release stage shown beside the product name, read from the SERVER rather than typed into the
+// HTML. A version written into markup keeps claiming whatever it said the day it was written — it
+// would still read "alpha" long after this stopped being one, which is the app misstating what it
+// is. The markup holds "alpha" only as the pre-fetch placeholder; this replaces it with the truth.
+async function showAppVersion() {
+  const el = $("appVer"); if (!el) return;
+  try {
+    const h = await (await fetch("/api/health")).json();
+    if (!h.version) return;                    // no answer is not a reason to invent one
+    const m = String(h.version).match(/-(alpha|beta|rc)\.?(\d+)?$/i);
+    el.textContent = m ? (m[2] ? m[1] + " " + m[2] : m[1]) : String(h.version);
+    el.setAttribute("data-tip", "Version " + h.version);
+  } catch { /* leave the placeholder — a failed fetch must not blank the badge */ }
+}
+
 (async () => {
   const ok = await waitForReady();
   if (!ok) return;                         // shutting down — leave the overlay up
@@ -5394,6 +5409,7 @@ function evalCond(c, hit, cs) {
   } else {
     showView(localStorage.getItem("se_view") || "home"); // the Accounts home; returning users keep their last tab
   }
+  showAppVersion();    // the badge beside the product name, from the server's own package.json
   labelFields();       // name every .field control that only had a visual caption
   connectActivity();   // one always-on feed: shows every manual + scheduled fetch live
   refreshUnseenBadges(); // sidebar NEW badges from the last-seen watermarks

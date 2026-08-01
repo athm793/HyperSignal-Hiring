@@ -54,9 +54,12 @@
 
   header { background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 28px;
     display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 10; }
-  .logo { width: 32px; height: 32px; border-radius: var(--r-md); background: linear-gradient(135deg, #14b8a6, #0f766e);
-    display: grid; place-items: center; color: #fff; flex: none; }
-  .logo svg { width: 18px; height: 18px; }
+  /* NO CONTAINER TILE. The mark used to sit on a teal gradient square in nearly its own colour, so
+     it read as a smudge rather than a logo — and a gradient rounded square is the most generic
+     app-icon shape there is. The mark stands on its own in one solid ink, which is what lets it hold
+     up at any size, on any background, and in a single colour. */
+  .logo { width: 30px; height: 30px; display: grid; place-items: center; color: var(--accent); flex: none; }
+  .logo svg { width: 100%; height: 100%; }
   .brand h1 { font-size: 16px; margin: 0; font-weight: 680; letter-spacing: -.01em; }
   .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
 
@@ -1252,11 +1255,14 @@
     transition: width .34s var(--ease-spring); }
   .side-top { display: flex; align-items: center; gap: 8px; padding: 4px 6px 14px; }
   .side-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-  .side-brand .logo { width: 30px; height: 30px; flex: none; color: var(--accent); }
+  .side-brand .logo { width: 28px; height: 28px; flex: none; color: var(--accent); }
   .side-brand .logo svg { width: 100%; height: 100%; }
   .sb-name { min-width: 0; transition: opacity .2s ease; }
   .sb-name h1 { font-size: 15px; margin: 0; letter-spacing: -.01em; white-space: nowrap; }
-  .sb-name p { font-size: 11px; color: var(--faint); margin: 1px 0 0; white-space: nowrap; }
+  /* The release badge lives on this line, so it must be allowed to wrap. nowrap made the badge
+     overflow the sidebar and sit under the collapse button — measured: subtitle right edge 210px
+     against a button starting at 193px. The name above still never wraps. */
+  .sb-name p { font-size: 11px; color: var(--faint); margin: 1px 0 0; white-space: normal; }
   .side-collapse { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--line);
     background: var(--card); border-radius: 8px; color: var(--muted); cursor: pointer; transition: background .15s, color .15s, transform .34s var(--ease-spring); }
   .side-collapse svg { width: 17px; height: 17px; }
@@ -1352,3 +1358,13 @@
   :is(button, input, select, textarea, .btn, .pill, .chip, .od-btn, .od-val, .ms-btn, .adm-act,
       .seg button, .seg2 button, .sched-chip, .tip, .jd-toggle) {
     font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1; }
+
+/* Release stage, next to the product name. An alpha that does not say so anywhere in the product
+   leaves the user to discover its limits by hitting them. Small, muted and non-interactive — it is
+   a statement of fact, not a control, so it must not compete with the name it sits beside. */
+.sb-name p .ver {
+  font-size: 9.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-line);
+  border-radius: 999px; padding: 0 5px; vertical-align: 1px; margin-left: 4px; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

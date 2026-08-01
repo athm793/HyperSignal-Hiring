@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>HyperSignal-Hiring — Hiring Radar</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -11,7 +12,7 @@
 <!-- Startup loading screen — covers the page until the backend reports ready (/api/ready) -->
 <div class="app-overlay" id="bootScreen">
   <div class="ov-card">
-    <div class="ov-logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
+    <div class="ov-logo"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.1" fill="none" stroke="currentColor" stroke-width="1.7" opacity=".38"/><path d="M12 12 L12 2.9 A9.1 9.1 0 0 1 20.1 7.9 Z" fill="currentColor"/><circle cx="12" cy="12" r="1.9" fill="currentColor"/></svg></div>
     <div class="ov-spin"></div>
     <h2>Starting HyperSignal…</h2>
     <p id="bootMsg">Loading your monitors, matches, and any paused tasks</p>
@@ -29,8 +30,8 @@
 <nav class="sidebar" id="sidebar">
   <div class="side-top">
     <div class="side-brand">
-      <div class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" opacity=".5"/></svg></div>
-      <div class="sb-name"><h1>HyperSignal</h1><p>Hiring signal radar</p></div>
+      <div class="logo"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.1" fill="none" stroke="currentColor" stroke-width="1.7" opacity=".38"/><path d="M12 12 L12 2.9 A9.1 9.1 0 0 1 20.1 7.9 Z" fill="currentColor"/><circle cx="12" cy="12" r="1.9" fill="currentColor"/></svg></div>
+      <div class="sb-name"><h1>HyperSignal</h1><p>Hiring signal radar <span class="ver" id="appVer">alpha</span></p></div>
     </div>
     <button class="side-collapse" id="sideCollapse" data-tip="Collapse sidebar" aria-label="Toggle sidebar">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg>

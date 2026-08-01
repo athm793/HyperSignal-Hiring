@@ -2,6 +2,7 @@ import express from "express";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { readFileSync } from "node:fs";
 import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountOldJobs, dbPurgeOldJobs,
   dbCountOldMatches, dbHideOldMatches, dbCountHidden, dbRestoreHidden, dbHideJob, dbUnhideJob, dbSweepClosed, dbStatusCounts,
   dbCreateAccountSearch, dbAccountProgress, dbFinishAccountSearch, dbListAccountSearches,
@@ -60,6 +61,20 @@ function nextCronRun(cron: string, from = new Date()): number | null {
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The version the running code actually is, read from package.json rather than written out again
+ * here. A second copy of a version string is a copy that goes stale, and a stale one is worse than
+ * none: it is the app stating, in its own interface, something untrue about itself. Falls back to
+ * "unknown" rather than to a guessed number, for the same reason every other reading in this
+ * codebase reports "could not determine" instead of inventing a value.
+ */
+export const APP_VERSION: string = (() => {
+  try {
+    const raw = readFileSync(join(__dirname, "..", "package.json"), "utf8");
+    return String(JSON.parse(raw).version ?? "") || "unknown";
+  } catch { return "unknown"; }
+})();
 const WEB_DIR = join(__dirname, "..", "web");
 
 // ── Graceful lifecycle: a ready flag (gates the dashboard's startup loading screen) + a clean
@@ -623,6 +638,7 @@ export function startServer(port: number): import("node:http").Server {
       // These are the scheduler's own strings, recorded as it armed the timers — not a second
       // prediction of the same thing.
       configWarnings: getConfigWarnings(),
+      version: APP_VERSION,
       signalQueue: { paced, items: queue } });
   });
   // Fetch-run history (paginated + sortable) for the System panel.
