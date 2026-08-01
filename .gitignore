@@ -1,7 +1,15 @@
 node_modules/
 dist/
-data/
 .env
+
+# data/ holds the user's own database and scratch files, so it is ignored by default. The two seed
+# lists below are the exception: they are the technology dictionary the detector needs, and without
+# them a fresh clone starts with ZERO technologies, which reads as "the feature is broken" rather
+# than "there is no data yet". `data/*` rather than `data/` so these negations can apply at all —
+# git does not descend into an ignored directory.
+data/*
+!data/technologies.csv
+!data/webappanalyzer.json
 
 # Watchlists are the user's own commercial targeting data (which companies they are going after).
 # Ignore the directory so a routine `git add -A` can never sweep a real one in; the starter example

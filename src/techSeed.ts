@@ -1,11 +1,29 @@
-// Technology dictionary seeding + import. Primary source: the user's TheirStack CSV (local, gitignored)
-// loaded once on first boot; the Settings import screen can later merge or replace the list. All parsing
-// uses a real RFC-4180 CSV reader (some rows contain quoted commas), never a naive split.
+// Technology dictionary seeding + import. The dictionary ships WITH the app and is loaded once on
+// first boot; the Settings import screen can later merge or replace it. All parsing uses a real
+// RFC-4180 CSV reader (some rows contain quoted commas), never a naive split.
 import { readFileSync, existsSync } from "node:fs";
 import { db } from "./db.ts";
 import { rebuildTechIndex } from "./techDetect.ts";
 
-const SEED_CSV = process.env.TECH_CSV ?? "data/theirstack-technologies.csv";
+/* Where the starter dictionary comes from, in order.
+ *
+ * This used to be one path, `data/theirstack-technologies.csv`, and `data/` is gitignored — so the
+ * file existed on exactly one machine and every clone booted with ZERO technologies. Nothing said so:
+ * seeding logged one line to the console and returned, the Technologies screen rendered an empty list,
+ * and the filter's typeahead searched an empty table and found nothing. To a user that is not "no data
+ * yet", it is "this feature is broken", and it was reported as exactly that.
+ *
+ * The lists below are committed, so a fresh clone has a working dictionary offline on first boot. */
+const SEED_CSVS = [
+  process.env.TECH_CSV,                     // explicit override always wins
+  "data/technologies.csv",                  // shipped with the repo
+  "data/theirstack-technologies.csv",       // the older local file, for installs that already have it
+].filter((p): p is string => !!p);
+
+// Merged on top of whichever CSV was used. Public, MIT-licensed Wappalyzer fork; also committed, so
+// the seeded dictionary matches the ~29k the detector's tests are calibrated against without a
+// network call at boot. Refresh it with `npm run cache:webappanalyzer`.
+const SEED_WAPP = "data/webappanalyzer.json";
 
 export interface TechRow { name: string; category?: string | null; aliases?: string[]; companies?: number; jobs?: number }
 
@@ -95,14 +113,45 @@ export function parseImport(text: string): TechRow[] {
   return out;
 }
 
-/** On first boot, seed the technologies table from the local TheirStack CSV if it's empty. */
+/** On first boot, seed the technologies table from the lists that ship with the app.
+ *
+ *  Both sources are merged, because that is what the detector was tuned against: the CSV carries the
+ *  adoption counts that rank the leaderboard, and webappanalyzer carries several thousand names the
+ *  CSV does not have. Missing either one is survivable; missing both leaves the feature with no data,
+ *  and THAT is now said out loud rather than logged and forgotten. */
 export function seedTechnologiesIfEmpty(): void {
   const count = (db.prepare("SELECT COUNT(*) c FROM technologies").get() as { c: number }).c;
   if (count > 0) { rebuildTechIndex(); return; }
-  if (!existsSync(SEED_CSV)) { console.log(`[tech] no seed CSV at ${SEED_CSV} — technology detection idle until a list is imported`); return; }
-  try {
-    const rows = parseTheirStackCsv(readFileSync(SEED_CSV, "utf8"));
-    const n = importTechnologies(rows, "replace");
-    console.log(`[tech] seeded ${n} technologies from ${SEED_CSV}`);
-  } catch (e) { console.warn(`[tech] seed failed: ${(e as Error).message}`); }
+
+  let seeded = 0;
+  const csv = SEED_CSVS.find((p) => existsSync(p));
+  if (csv) {
+    try {
+      seeded = importTechnologies(parseTheirStackCsv(readFileSync(csv, "utf8")), "replace");
+      console.log(`[tech] seeded ${seeded} technologies from ${csv}`);
+    } catch (e) { console.warn(`[tech] seed from ${csv} failed: ${(e as Error).message}`); }
+  }
+
+  if (existsSync(SEED_WAPP)) {
+    try {
+      const rows = JSON.parse(readFileSync(SEED_WAPP, "utf8")) as Array<{ name?: unknown; category?: unknown }>;
+      const clean = (Array.isArray(rows) ? rows : [])
+        .filter((r) => typeof r?.name === "string" && r.name.trim())
+        .map((r) => ({ name: String(r.name).trim(), category: typeof r.category === "string" ? r.category : null }));
+      if (clean.length) {
+        // MERGE, never replace: this runs after the CSV and must not drop its adoption counts.
+        const n = importTechnologies(clean, "merge");
+        seeded = n;
+        console.log(`[tech] merged ${clean.length} webappanalyzer technologies → ${n} total`);
+      }
+    } catch (e) { console.warn(`[tech] webappanalyzer merge failed: ${(e as Error).message}`); }
+  }
+
+  if (!seeded) {
+    console.warn(
+      `[tech] NO technology dictionary loaded — looked for ${SEED_CSVS.join(", ")} and ${SEED_WAPP}. ` +
+      `Technology detection and the technology filter will find nothing until a list is imported ` +
+      `(Settings → Technologies), because there is nothing to match against.`,
+    );
+  }
 }
