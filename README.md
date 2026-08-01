@@ -7,8 +7,8 @@
 **Watch companies. See what changed. Reach them while it still matters.**
 
 A sales-signal radar that runs on your own machine. Give it a list of companies you sell to, and
-it tells you when something moves — they started hiring, raised money, switched tools, laid people
-off — on a dashboard and over webhooks.
+it tells you when something moves: they started hiring, raised money, switched tools or laid
+people off. You see it on a dashboard and over webhooks.
 
 Every source it reads is free and public.
 
@@ -37,9 +37,9 @@ Give it company domains. Thirteen independent readings answer *"what changed her
 
 Each one works two ways:
 
-- **Watch continuously** — it re-checks on a schedule and reports only what *changed* since last
+- **Watch continuously.** It re-checks on a schedule and reports only what *changed* since last
   time, so a brand-new list doesn't bury you in history.
-- **Check once** — upload a CSV of domains, get a facts grid, export it. No monitoring, no waiting.
+- **Check once.** Upload a CSV of domains, get a facts grid, export it. No monitoring, no waiting.
 
 ## Why it costs nothing to run
 
@@ -47,7 +47,7 @@ It reads public pages and open data: job boards, SEC EDGAR, Companies House, GDE
 state WARN registries, the App Store and Google Play, Product Hunt, the Meta Ad Library, and
 companies' own websites and careers pages.
 
-No account to create, no key to buy, no proxies. One optional source — UK Companies House — takes a
+No account to create, no key to buy, no proxies. One optional source, UK Companies House, takes a
 free API key if you want it. Everything else works without one.
 
 ## Requirements
@@ -71,7 +71,7 @@ Nothing is fetched until you add a monitor and either press Fetch or let its sch
 ```bash
 npm run cycle
 ```
-Runs one fetch cycle and exits, without starting the dashboard — useful from a cron job.
+Runs one fetch cycle and exits, without starting the dashboard. Useful from a cron job.
 
 ## Where your data lives
 
@@ -85,7 +85,7 @@ you enter. Their exact payloads are documented in [`docs/webhooks.md`](docs/webh
 ## Configuring it
 
 Most of it happens in the dashboard. Beyond that, `.env.example` lists every environment variable
-the code reads, each commented out and showing its real default — so an untouched copy changes
+the code reads, each commented out and showing its real default, so an untouched copy changes
 nothing. Copy it to `.env` and uncomment only what you want to change.
 
 ## Project status
@@ -94,12 +94,12 @@ nothing. Copy it to `.env` and uncomment only what you want to change.
 
 - It runs **on your computer**, not a server. Close the laptop and scheduled checks stop until you
   open it again.
-- Several signals are **best-effort by nature** — they read public pages that can change shape or
+- Several signals are **best-effort by nature.** They read public pages that can change shape or
   rate-limit. When a reading fails, the app reports that it could not tell, rather than a confident
   "no". That distinction is deliberate and load-bearing throughout.
 - Reading each company's own job board is optional and **slow to start**: every company is checked
   once before the first job is fetched. The app says so where you switch it on.
-- One monitor watches up to **10,000 companies**. Past that, split it — it refuses rather than
+- One monitor watches up to **10,000 companies**. Past that, split it. It refuses rather than
   quietly dropping the rest.
 
 ## Contributing
@@ -112,5 +112,5 @@ Issues and pull requests welcome. Two things worth knowing:
 
 ## Licence
 
-[Apache 2.0](LICENSE) — commercial use, modification and distribution permitted, with an explicit
+[Apache 2.0](LICENSE). Commercial use, modification and distribution permitted, with an explicit
 patent grant.
