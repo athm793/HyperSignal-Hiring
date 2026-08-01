@@ -23,7 +23,7 @@ import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress 
 import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
-import { getClientRaw, saveClient, deleteClient, renameClient } from "./config.ts";
+import { getClientRaw, saveClient, deleteClient, renameClient, DOMAIN_CAP } from "./config.ts";
 import { getClients, reload, reloadAsync } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, isAnyFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
@@ -1300,7 +1300,9 @@ export function startServer(port: number): import("node:http").Server {
   // Runs live server-side (independent of any open browser tab), persist progress to the DB, and
   // fan out live updates to subscribed SSE clients. A run survives a tab close; reconnecting
   // re-syncs from the DB snapshot then tails live events.
-  const ACCOUNT_CAP = Number(process.env.ACCOUNT_MAX ?? 10000); // batched+cached, so a high ceiling is fine
+  // ONE number for both surfaces. This used to read the env var itself, so an Account Check and a
+  // watchlist could disagree about the ceiling — and the watchlist had no ceiling at all.
+  const ACCOUNT_CAP = DOMAIN_CAP;
   // No cumulative hits array: the reconnect snapshot is served from the DB (GET .../stream reads
   // dbGetAccountSearch), and holding a second copy of a 9,588-domain run in memory bought nothing.
   interface AcRun { control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }

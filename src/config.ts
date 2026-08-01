@@ -8,6 +8,24 @@ import { dbGetAllClientConfigs, dbGetClientConfig, dbClientExists, dbUpsertClien
 // Single source backbone: hiring.cafe always, Craigslist + SimplyHired added in "corporate_local".
 export const SOURCE_TYPES = ["hiringcafe", "craigslist", "simplyhired"] as const;
 
+/**
+ * MOST DOMAINS A SINGLE MONITOR MAY WATCH.
+ *
+ * Cost per domain is not the fetch — it is the ATS discovery that runs BEFORE any job is fetched:
+ * every watched company is probed for a Greenhouse/Lever/Ashby board, measured at ~4 a second on a
+ * cold cache. A 7,470-company watchlist therefore spent about half an hour finding nothing before it
+ * started, which is what prompted this limit.
+ *
+ * Enforced HERE, in the schema, rather than only in the browser, so it holds for a hand-edited YAML
+ * file and the API too — the same fail-closed rule the rest of this codebase follows. It REJECTS
+ * rather than trimming: silently keeping the first 10,000 and dropping the rest is exactly the silent
+ * cap this project keeps having to hunt down, and the owner of the list is the only one who can say
+ * which companies matter.
+ *
+ * Matches ACCOUNT_MAX, the Account Check upload ceiling, so the two surfaces agree on one number.
+ */
+export const DOMAIN_CAP = Math.max(1, Number(process.env.ACCOUNT_MAX ?? 10000));
+
 const num = z.number().nullish();
 const strArr = z.array(z.string()).optional();
 const clientSchema = z.object({
@@ -66,6 +84,13 @@ const clientSchema = z.object({
 }).refine(
   (c) => c.kind !== "watchlist" || ((c.search?.orgDomains ?? []).filter(Boolean).length > 0),
   { message: "A watchlist needs at least one domain to monitor", path: ["search", "orgDomains"] },
+).refine(
+  (c) => (c.search?.orgDomains ?? []).filter(Boolean).length <= DOMAIN_CAP,
+  (c) => ({
+    message: `${(c.search?.orgDomains ?? []).filter(Boolean).length.toLocaleString("en-US")} domains is over the `
+      + `${DOMAIN_CAP.toLocaleString("en-US")} limit — split this into more than one monitor`,
+    path: ["search", "orgDomains"],
+  }),
 );
 
 const CLIENTS_DIR = process.env.CLIENTS_DIR ?? "clients";

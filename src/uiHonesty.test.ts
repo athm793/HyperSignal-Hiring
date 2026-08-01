@@ -91,3 +91,26 @@ test("the filterable-signal list is not a second hand-written copy of the engine
   assert.match(SRC, /loadFilterableSignals/, "the filter must be built from /api/signals/producers");
   assert.match(SRC, /p\.flagged/, "…using the flag the producers themselves declare");
 });
+
+test("the editor's domain limit is the one the server actually enforces", async () => {
+  // The browser holds its own copy of DOMAIN_CAP so the watchlist editor can say "over the limit"
+  // while you are still editing, rather than only when the save comes back rejected. Two copies of a
+  // number drift, and this one drifting is worse than useless: the editor would either refuse a list
+  // the server would have taken, or promise to accept one the server then rejects after the rest of
+  // the form is filled in. src/config.ts is the authority — it rejects an over-limit save from any
+  // source, including a hand-edited YAML file.
+  const { DOMAIN_CAP } = await import("./config.ts");
+  const m = SRC.match(/^const DOMAIN_CAP = (\d+);/m);
+  assert.ok(m, "web/app.js must declare DOMAIN_CAP");
+  assert.equal(Number(m![1]), DOMAIN_CAP, "web/app.js and src/config.ts disagree about the domain limit");
+});
+
+test("an over-limit list is refused, never silently trimmed to fit", async () => {
+  // Keeping the first 10,000 and dropping the rest is the silent cap this project keeps having to
+  // hunt down — and here the dropped rows are companies the user chose. Which ones matter is theirs
+  // to decide, so the save fails and says by how much.
+  const cfg = await import("node:fs").then((fs) => fs.readFileSync("src/config.ts", "utf8"));
+  const i = cfg.indexOf("is over the");
+  assert.ok(i > 0, "the schema must reject an over-limit list with a message saying so");
+  assert.ok(!/orgDomains[^\n]*\.slice\(0, DOMAIN_CAP\)/.test(cfg), "it must not trim the list to fit");
+});

@@ -1789,6 +1789,10 @@ const linkifyFact = (v) => esc(String(v)).replace(/(https?:\/\/[^\s<]+)/g, '<a c
 // Results are paginated like every other table (15/page). Page state lives here and resets when a
 // detail opens; a running check streams new rows into the TOTAL while the user's page stays put.
 const SC_PAGE_SIZE = 15;
+// Most domains one monitor may watch. The authority is DOMAIN_CAP in src/config.ts, which rejects an
+// over-limit save whatever sent it (browser, API, or a hand-edited YAML file). This copy exists so the
+// editor can say so BEFORE the save, and src/uiHonesty.test.ts fails if the two ever drift apart.
+const DOMAIN_CAP = 10000;
 let scGridPage = 0;
 // Client-side because the whole result set is already in scSnapshot.results — a check is bounded by
 // the domain list the user uploaded, so there is nothing to page in from the server.
@@ -3967,7 +3971,17 @@ function normDomain(input) {
 const wlSplitDomains = (text) => [...new Set((text || "").split(/[\s,;]+/).map(normDomain).filter(Boolean))];
 function wlUpdateCount() {
   const n = wlSplitDomains($("wlDomains").value).length;
-  $("wlCount").textContent = n ? `${n} domain${n === 1 ? "" : "s"} to watch` : "No domains yet";
+  const el = $("wlCount");
+  // Over the limit is stated HERE, where the list is, rather than only on save. Finding out that a
+  // 12,000-row paste is refused after filling in the rest of the form is the worst place to learn it.
+  if (n > DOMAIN_CAP) {
+    el.innerHTML = `<b>${fmtNum(n)} domains — ${fmtNum(n - DOMAIN_CAP)} over the ${fmtNum(DOMAIN_CAP)} limit.</b> `
+      + `Remove some, or split this into more than one monitor. Nothing is dropped for you: which companies matter is your call.`;
+    el.style.color = "var(--danger)";
+  } else {
+    el.textContent = n ? `${fmtNum(n)} domain${n === 1 ? "" : "s"} to watch${n > DOMAIN_CAP * 0.6 ? ` · limit ${fmtNum(DOMAIN_CAP)}` : ""}` : "No domains yet";
+    el.style.color = "";
+  }
 }
 $("wlDomains").oninput = wlUpdateCount;
 wireDrop("wlDrop", "wlFile");
@@ -3991,7 +4005,12 @@ $("wlFile").onchange = async () => {
   const cells = (looksHeader ? rows.slice(1) : rows).map(r => r[col] || "");
   const domains = wlSplitDomains(cells.join("\n"));
   $("wlDomains").value = domains.join("\n");
-  $("wlDrop").innerHTML = dropChosenHtml(f.name, `${domains.length} domain${domains.length === 1 ? "" : "s"}`);
+  // The uploaded file is loaded WHOLE, over-limit and all, and the count below says so. Trimming it to
+  // the first 10,000 here would be a silent cap on a file the user never sees again — they would have
+  // no way to know which companies were dropped, and no say in it.
+  $("wlDrop").innerHTML = dropChosenHtml(f.name, domains.length > DOMAIN_CAP
+    ? `${fmtNum(domains.length)} domains — over the ${fmtNum(DOMAIN_CAP)} limit`
+    : `${fmtNum(domains.length)} domain${domains.length === 1 ? "" : "s"}`);
   wlUpdateCount();
 };
 // Signal-producer catalog (for the watchlist editor's checkboxes + the Signals view) — cached.
