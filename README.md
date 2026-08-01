@@ -85,6 +85,19 @@ and the dashboard binds to localhost.
 The only thing that leaves your machine is what you configure yourself: webhook deliveries, to URLs
 you enter. Their exact payloads are documented in [`docs/webhooks.md`](docs/webhooks.md).
 
+## If jobs show up in the Jobs database but not under Monitoring
+
+Those two screens read different things: the Jobs database shows every stored posting, while the
+monitoring tabs show only postings a monitor claimed. Several different causes look identical on
+screen, so there is a script that names the one you actually hit.
+
+```bash
+node scripts/diagnose-monitors.mjs
+```
+
+It reads the database read-only, prints your monitors and what each one can match, and for recent
+unmatched jobs says which rule rejected them.
+
 ## Configuring it
 
 Most of it happens in the dashboard. Beyond that, `.env.example` lists every environment variable
