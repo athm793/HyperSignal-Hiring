@@ -709,6 +709,42 @@ const BUSY_MSG = "Couldn't load this — retrying. If it keeps happening, check 
 const retryTimers = {};
 function retrySoon(key, fn, ms = 8000) { clearTimeout(retryTimers[key]); retryTimers[key] = setTimeout(fn, ms); }
 
+/* The empty state for a monitor tab.
+ *
+ * "No matches for these filters." was the only thing it ever said, and on the commonest way to end up
+ * here it is actively misleading: the two monitor tabs are scoped by kind (Client Monitoring reads
+ * kind "search", Account Monitoring reads "watchlist"), so if every monitor you own is a watchlist,
+ * Client Monitoring is empty no matter what the filters say — and the message sends you off to widen
+ * filters that were never the problem. This is the same defect homeOpenCompany was fixed for; it just
+ * also needed fixing at the place you actually land.
+ *
+ * So: name which tab your monitors are on, and give a button that goes there. */
+function renderMatchEmpty(rowCount, boxId = "empty", filteredMsg = "No matches for these filters.") {
+  const box = $(boxId);
+  if (rowCount) { box.style.display = "none"; return; }
+  box.style.display = "block";
+
+  const kindOf = (c) => c.kind ?? "search";
+  const here = CONFIGS.filter((c) => kindOf(c) === state.kind);
+  const elsewhere = CONFIGS.filter((c) => kindOf(c) !== state.kind);
+
+  if (here.length) { box.textContent = filteredMsg; return; }
+
+  const thisTab = state.kind === "watchlist" ? "Account Monitoring" : "Client Monitoring";
+  if (!elsewhere.length) {
+    box.textContent = `No monitors here yet. Create one and press Fetch, and its results appear on this tab.`;
+    return;
+  }
+  const otherTab = state.kind === "watchlist" ? "Client Monitoring" : "Account Monitoring";
+  const otherView = state.kind === "watchlist" ? "clients" : "accounts";
+  const n = elsewhere.length;
+  box.innerHTML =
+    `You have no ${esc(thisTab)} monitors, so this tab is empty whatever the filters say. ` +
+    `Your ${n} monitor${n === 1 ? " is" : "s are"} on <b>${esc(otherTab)}</b>: ` +
+    `${elsewhere.slice(0, 4).map((c) => esc(c.name)).join(", ")}${n > 4 ? `, and ${n - 4} more` : ""}.` +
+    `<div class="empty-cta"><button class="btn" type="button" data-goview="${otherView}">Open ${esc(otherTab)}</button></div>`;
+}
+
 async function loadMatches(opts) {
   const tok = loadToken("matches");
   maybeSkeleton(opts, "rows", 12, state.limit);
@@ -724,7 +760,7 @@ async function loadMatches(opts) {
   state.total = data.total;
   matchRowsById = {};
   for (const r of data.items) matchRowsById[r.id] = r;
-  $("empty").style.display = data.items.length ? "none" : "block";
+  renderMatchEmpty(data.items.length);
   const lastSeen = lastSeenTs();
   $("rows").innerHTML = data.items.map((r, i) => `
     <tr class="job-row${Number(r.starred) ? ' is-starred' : ''}" data-jobid="${esc(r.id)}" style="--i:${i}">
@@ -2011,7 +2047,7 @@ async function loadCompanies(opts) {
   }
   if (loadStale("companies", tok)) return;
   coState.total = d.total;
-  $("coEmpty").style.display = d.items.length ? "none" : "block";
+  renderMatchEmpty(d.items.length, "coEmpty", "No companies in this view yet.");
   $("coRows").innerHTML = d.items.map((c, i) => {
     const domain = String(c.domains || "").split(",").filter(Boolean)[0] || "";
     const isAuto = c.domainSource === "auto";
