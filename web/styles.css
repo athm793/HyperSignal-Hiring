@@ -309,6 +309,13 @@
      rest are flat here, and a shadow on a resting cell is the thing the elevation rule exists to stop. */
   table.adm-tbl :where(th, td):nth-child(2),
   table.post-tbl :where(th, td):nth-child(3) { border-right: 1px solid var(--line2); }
+  /* When a single watchlist is open, #tablePanel gets .hide-client and the 120px Client column
+     (nth-child 2) is display:none. Company (nth-child 3) then flows right after triage at 62px, but
+     its pinned offset above still reads 182px — the running total that assumed Client was present —
+     so it freezes 120px to the right of its own column and lands on top of Role. Re-point the pin to
+     62px (and slide the hidden Client stub to 0) whenever the Client column is out. */
+  .hide-client table.post-tbl :where(th, td):nth-child(3) { left: 62px; }
+  .hide-client table.post-tbl :where(th, td):nth-child(2) { left: 0; }
   .src { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; text-transform: capitalize; }
 
   .pager { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; border-top: 1px solid var(--line2); gap: 12px; }
