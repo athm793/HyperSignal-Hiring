@@ -24,12 +24,35 @@ export interface RawJob {
   description?: string | null;
 }
 
+/** One reason a job matched: a term that hit, and the field it hit in. Surfaced as the "What matched"
+ *  column. `field` is "title" | "description" | "company" | "location" | "tech" | "rule" (a matchFilter
+ *  condition that passed). Best-effort — an empty/absent array just renders nothing. */
+export interface MatchedOn {
+  term: string;
+  field: "title" | "description" | "company" | "location" | "tech" | "rule";
+}
+
 /** A job that matched a client's filters. */
 export interface Match {
   jobId: string;
   client: string;
   matchReason: string;
+  /** Per-match provenance: which terms matched in which fields (keyword scope, technologies, rules). */
+  matchedOn?: MatchedOn[];
 }
+
+// ---- Advanced-filter query tree (shared shapes) ----
+// The visual filter builder's model. Compiled to SQL by src/db.ts (compileQueryTree) for stored-job
+// views, evaluated per-RawJob by src/queryEval.ts (evalQueryTreeJob) for tracker-time matching, and
+// mirrored in the browser (web/app.js evalQueryTree) for account-check results.
+export type QueryOp =
+  | "contains" | "ncontains" | "eq" | "neq" | "empty" | "nempty"
+  | "is" | "isnot" | "anyof" | "noneof" | "istrue" | "isfalse" | "withindays" | "olderdays"
+  | "gte" | "lte" | "between" | "has" | "nhas" | "matches" | "nmatches"
+  | "word" | "nword"          // whole-word (exact) contains / does-not-contain (§ exact matches)
+  | "containsany" | "ncontainsany"; // contains ANY / NONE of several values (Clay-style multi-value)
+export interface QueryCond { field: string; op: QueryOp; value?: string | number | string[]; }
+export interface QueryGroup { combinator: "AND" | "OR"; children: Array<QueryCond | QueryGroup>; caseSensitive?: boolean; }
 
 // ---- Client config (validated by src/config.ts) ----
 
@@ -68,9 +91,13 @@ export interface HcPlace {
  */
 export interface SearchSpec {
   keywords: string[];                       // searchQuery (one query per keyword, unioned)
+  keywordScope?: "anywhere" | "title" | "description"; // which field include keywords must hit (default "anywhere" = title+company+location+description)
   exclude?: string[];                       // words that drop a posting (local)
+  excludeKeywordScope?: "anywhere" | "title" | "description"; // which field exclude keywords test (default "anywhere")
+  exactMatch?: boolean;                     // whole-word keyword matching for include+exclude (default false = prefix-aware). ".net"/"c++" keep no leading boundary
   excludeCompanies?: string[];              // company names to drop (local)
   technologies?: string[];                  // detected-technology gate (local): a posting must mention ANY of these to match
+  matchFilter?: QueryGroup;                 // advanced matching rule tree — a job must satisfy it to match (evaluated per-job by src/queryEval.ts)
   sourceMode?: "corporate" | "corporate_local"; // corporate = hiring.cafe only; +local adds Craigslist/SimplyHired
   orgDomains?: string[];                    // deterministic per-company monitoring via hiring.cafe /org/<domain>
   includeOrgJobs?: boolean;                 // search-only opt-in: also match org-domain rows fetched by OTHER monitors / account-checks (default off = only this search's own fetches). Ignored for watchlists.

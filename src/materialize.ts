@@ -225,10 +225,16 @@ function buildFilters(client: ClientConfig) {
     excludeCompanies: s.excludeCompanies ?? [],
     technologies: (s.technologies ?? []).filter(Boolean),
     datePostedDays: s.datePostedDays || 0,
+    keywordScope: s.keywordScope ?? "anywhere",
+    excludeKeywordScope: s.excludeKeywordScope ?? "anywhere",
+    exactMatch: !!s.exactMatch,
+    matchFilter: s.matchFilter,
   };
 }
 export function getFilters(client: ClientConfig): {
   include_keywords: string[]; exclude_keywords: string[]; excludeCompanies: string[]; technologies: string[]; datePostedDays: number;
+  keywordScope: "anywhere" | "title" | "description"; excludeKeywordScope: "anywhere" | "title" | "description";
+  exactMatch: boolean; matchFilter: import("./types.ts").QueryGroup | undefined;
 } {
   let f = filtersCache.get(client);
   if (!f) { f = buildFilters(client); filtersCache.set(client, f); }

@@ -34,9 +34,13 @@ const clientSchema = z.object({
   kind: z.enum(["search", "watchlist"]).default("search"), // watchlist = Account Monitoring (domain-scoped)
   search: z.object({
     keywords: z.array(z.string()).default([]),
+    keywordScope: z.enum(["anywhere", "title", "description"]).optional(),     // which field include keywords must hit
     exclude: strArr,
+    excludeKeywordScope: z.enum(["anywhere", "title", "description"]).optional(), // which field exclude keywords test
+    exactMatch: z.boolean().optional(),              // whole-word keyword matching (include + exclude)
     excludeCompanies: strArr,
     technologies: strArr,                            // local detected-technology gate (match only postings mentioning ANY of these)
+    matchFilter: z.any().optional(),                 // advanced matching rule tree (evaluated per-job by src/queryEval.ts)
     sourceMode: z.enum(["corporate", "corporate_local"]).optional(),
     orgDomains: strArr,                              // hiring.cafe /org/<domain> deterministic monitoring
     includeOrgJobs: z.boolean().optional(),          // search-only: also match org rows fetched by other monitors/account-checks

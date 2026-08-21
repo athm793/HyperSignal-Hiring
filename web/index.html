@@ -47,17 +47,13 @@
       <span class="si-label">Signals</span>
     </button>
     <div class="side-group-label">Set up &amp; data</div>
-    <button class="side-item" data-view="clients" data-tip="Client Monitoring">
+    <button class="side-item" data-view="clients" data-tip="Monitors — keyword searches and watched account lists">
       <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
-      <span class="si-label">Client Monitoring</span>
+      <span class="si-label">Monitors</span>
     </button>
-    <button class="side-item" data-view="accounts" data-tip="Account Monitoring">
-      <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg></span>
-      <span class="si-label">Account Monitoring</span>
-    </button>
-    <button class="side-item" data-view="checking" data-tip="Account Checking">
+    <button class="side-item" data-view="checking" data-tip="One-off checks">
       <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="m9 14 2 2 4-4"/></svg></span>
-      <span class="si-label">Account Checking</span>
+      <span class="si-label">One-off checks</span>
     </button>
     <button class="side-item" data-view="admin" data-tip="Jobs database">
       <span class="si-ico"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6a8 3 0 0 0 16 0V5"/><path d="M4 11v6a8 3 0 0 0 16 0v-6"/></svg></span>
@@ -261,7 +257,7 @@
             <col style="width:70px"><col style="width:74px"><col style="width:70px"><col style="width:64px">
           </colgroup>
           <thead><tr>
-            <th scope="col" class="col-triage"></th><th scope="col" class="col-client" data-msort="client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h" data-msort="description">Job description</th><th scope="col" data-msort="salary" data-tip="Highest stated salary on the posting, in the currency the posting used. Currencies are not converted, so sorting this column ranks the raw numbers: a large figure in rupees or yen outranks a smaller one in dollars. Filter by Salary currency in the advanced filter to compare like with like.">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col" data-msort="reason">Why</th>
+            <th scope="col" class="col-triage"></th><th scope="col" class="col-client" data-msort="client">Client</th><th scope="col" data-msort="company">Company</th><th scope="col" data-msort="title">Role</th><th scope="col" class="jd-h" data-msort="description">Job description</th><th scope="col" data-msort="salary" data-tip="Highest stated salary on the posting, in the currency the posting used. Currencies are not converted, so sorting this column ranks the raw numbers: a large figure in rupees or yen outranks a smaller one in dollars. Filter by Salary currency in the advanced filter to compare like with like.">Salary</th><th scope="col" data-msort="location">Location</th><th scope="col" data-msort="state">State</th><th scope="col" data-msort="status">Status</th><th scope="col" data-msort="posted">Posted</th><th scope="col" data-msort="matched">Found</th><th scope="col" data-msort="reason" data-tip="Which of your keywords, technologies, or rules matched, and in which field (title, description, company, location).">What matched</th>
           </tr></thead>
           <tbody id="rows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
         </table>
@@ -303,19 +299,36 @@
     <button class="x" id="drawerClose" data-tip="Close" aria-label="Close">&times;</button>
   </header>
   <div class="body">
-    <input type="text" id="fName" class="inline-title" placeholder="Name this search…" aria-label="Search name" />
+    <input type="text" id="fName" class="inline-title" placeholder="Name this tracker…" aria-label="Tracker name" />
+
+    <div class="sec">How often</div>
+    <div class="field">
+      <div class="hc-mode cadence" id="fCadence" role="group" aria-label="How often this tracker runs">
+        <button type="button" data-v="watch" class="active">Keep watching</button>
+        <button type="button" data-v="once">Check once</button>
+      </div>
+      <div class="hc-note" id="fCadenceNote"><b>Keep watching</b> re-checks on a schedule and alerts you when something new appears. <b>Check once</b> takes a single snapshot you can export — it needs at least one company domain below.</div>
+    </div>
 
     <div class="sec">What you're looking for</div>
     <div class="field">
-      <label>Job titles or keywords <span class="hint">one per line — all of them are searched</span></label>
+      <label>Job titles or keywords <span class="hint">one per line — matched anywhere in the posting, including the full job description</span></label>
       <textarea id="fKeywords" rows="3" placeholder="customer service&#10;data entry&#10;virtual assistant"></textarea>
+      <div class="kw-opts">
+        <div class="hc-mode kw-scope" id="fKwScope" role="group" aria-label="Where keywords must appear">
+          <button type="button" data-v="anywhere" class="active">Anywhere</button>
+          <button type="button" data-v="title">Title only</button>
+          <button type="button" data-v="description">Description only</button>
+        </div>
+        <label class="check kw-exact"><input type="checkbox" id="fExactMatch" /> Exact matches only <button type="button" class="tip" aria-label="More information" data-tip="Off: a keyword matches from the start of a word, so &quot;react&quot; also finds &quot;ReactJS&quot;. On: only the whole word matches, so &quot;react&quot; finds &quot;React&quot; but not &quot;ReactJS&quot;, and &quot;java&quot; won't match &quot;JavaScript&quot;.">i</button></label>
+      </div>
     </div>
     <div class="field">
       <label>Search depth <span class="hint">how many result pages to scan</span> <button type="button" class="tip" aria-label="More information" data-tip="All pages (default) scans every result page until a query runs out — most thorough. Balanced and Fast stop sooner for a quicker fetch. Applies to keyword searches and org-domain scans alike.">i</button></label>
       <select id="fSearchDepth"><option value="deep">All pages (most thorough)</option><option value="standard">Balanced</option><option value="quick">Fast</option></select>
     </div>
-    <div class="field">
-      <label>Check for new jobs <span class="hint">when this search auto-fetches in the background</span></label>
+    <div class="field" id="fScheduleField">
+      <label>Check for new jobs <span class="hint">when this tracker auto-fetches in the background</span></label>
       <div class="sched" id="fSchedule"></div>
     </div>
     <!-- shared hiring.cafe filter panel (rendered by renderHcFilters) -->
@@ -338,6 +351,13 @@
     <div class="field">
       <label>Exclude words <span class="hint">drop postings containing these</span></label>
       <textarea id="fExclude" rows="2" placeholder="senior&#10;manager"></textarea>
+      <div class="kw-opts">
+        <div class="hc-mode kw-scope" id="fExcludeScope" role="group" aria-label="Where exclude words are checked">
+          <button type="button" data-v="anywhere" class="active">Anywhere</button>
+          <button type="button" data-v="title">Title only</button>
+          <button type="button" data-v="description">Description only</button>
+        </div>
+      </div>
     </div>
     <div class="field">
       <label>Exclude companies <span class="hint">one per line — skip these employers</span></label>
@@ -348,6 +368,13 @@
       <div class="tech-pick" id="fTechPicker"></div>
     </div>
     <div class="field">
+      <label>Advanced matching rules <span class="hint">optional — only match jobs that pass a precise rule (e.g. title contains "AE" and the description mentions Salesforce)</span></label>
+      <div class="mf-row">
+        <button type="button" class="btn ghost" id="fMatchFilterBtn">+ Add matching rules</button>
+        <button type="button" class="linklike danger" id="fMatchFilterClear" style="display:none">Clear</button>
+      </div>
+    </div>
+    <div class="field" id="fWebhookField">
       <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <button type="button" class="tip" aria-label="More information" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</button></label>
       <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
     </div>
@@ -362,7 +389,7 @@
 </aside>
 
 <section class="view" id="viewChecking" hidden>
-  <div class="view-head"><h2 id="acTitle">Account Checking</h2><p class="view-sub">One-off snapshot — upload a list and see who's hiring right now. Saved &amp; exportable.</p></div>
+  <div class="view-head"><h2 id="acTitle">One-off checks</h2><p class="view-sub">One-off snapshot — upload a list and see who's hiring right now. Saved &amp; exportable.</p></div>
   <div class="wrap">
 
     <!-- SCREEN: saved searches list -->
@@ -405,8 +432,24 @@
 
       <div class="sec">Role &amp; filters</div>
       <div class="field">
-        <label>Role keywords <span class="hint">one per line — blank = any role</span></label>
+        <label>Keywords <span class="hint">one per line — matched anywhere in the posting incl. the description; blank = any role</span></label>
         <textarea id="acKeywords" rows="2" placeholder="customer support&#10;data entry"></textarea>
+        <div class="kw-opts">
+          <div class="hc-mode kw-scope" id="acKwScope" role="group" aria-label="Where keywords must appear">
+            <button type="button" data-v="anywhere" class="active">Anywhere</button>
+            <button type="button" data-v="title">Title only</button>
+            <button type="button" data-v="description">Description only</button>
+          </div>
+          <label class="check kw-exact"><input type="checkbox" id="acExactMatch" /> Exact matches only <button type="button" class="tip" aria-label="More information" data-tip="Off: &quot;react&quot; also finds &quot;ReactJS&quot;. On: only the whole word matches.">i</button></label>
+        </div>
+      </div>
+      <div class="field">
+        <label>Exclude words <span class="hint">drop postings containing these</span></label>
+        <textarea id="acExclude" rows="2" placeholder="senior&#10;manager"></textarea>
+      </div>
+      <div class="field">
+        <label>Required technologies <span class="hint">only surface companies with a posting that mentions any of these (detected in the job text)</span></label>
+        <div class="tech-pick" id="acTechPicker"></div>
       </div>
       <div class="hint" id="acDescNote" style="margin:-2px 0 2px">Full job descriptions are scraped for every matched role (one extra page fetch each).</div>
       <!-- shared hiring.cafe filter panel (rendered by renderHcFilters) -->
@@ -543,12 +586,12 @@
             <colgroup>
               <col style="width:34px"><col style="width:140px"><col style="width:165px"><col style="width:195px">
               <col style="width:76px"><col style="width:126px"><col style="width:64px"><col style="width:92px">
-              <col style="width:74px"><col style="width:72px"><col style="width:92px">
+              <col style="width:74px"><col style="width:300px"><col style="width:72px"><col style="width:92px">
             </colgroup>
             <thead><tr>
-              <th scope="col"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h" data-asort="description">Job description</th><th scope="col" data-asort="salary" data-tip="Highest stated salary on the posting, in the currency the posting used. Currencies are not converted, so sorting this column ranks the raw numbers: a large figure in rupees or yen outranks a smaller one in dollars. Filter by Salary currency in the advanced filter to compare like with like.">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
+              <th scope="col"></th><th scope="col" data-asort="company">Company</th><th scope="col" data-asort="title">Role</th><th scope="col" class="jd-h" data-asort="description">Job description</th><th scope="col" data-asort="salary" data-tip="Highest stated salary on the posting, in the currency the posting used. Currencies are not converted, so sorting this column ranks the raw numbers: a large figure in rupees or yen outranks a smaller one in dollars. Filter by Salary currency in the advanced filter to compare like with like.">Salary</th><th scope="col" data-asort="location">Location</th><th scope="col" data-asort="status">Status</th><th scope="col" data-asort="source">Source</th><th scope="col" data-asort="matches">Matches</th><th scope="col" data-tip="Where your search hit each job, shown in context in the job's own text. When you filter (search box, technology, or advanced filter), it highlights those terms; otherwise it shows what a monitor matched.">What matched</th><th scope="col" data-asort="posted">Posted</th><th scope="col">Actions</th>
             </tr></thead>
-            <tbody id="admRows"><tr><td colspan="11" class="skel">Loading…</td></tr></tbody>
+            <tbody id="admRows"><tr><td colspan="12" class="skel">Loading…</td></tr></tbody>
           </table>
           <div class="empty" id="admEmpty" style="display:none">No job records match these filters.</div>
         </div>
@@ -1100,7 +1143,7 @@
       <button class="linklike" id="qbPresetSave" type="button">Save current…</button>
       <button class="linklike danger" id="qbPresetDel" type="button" style="display:none">Delete</button>
     </div>
-    <div class="guide">Build a precise filter across any field — stack conditions, group them with <b>ALL</b> (AND) / <b>ANY</b> (OR), and nest groups. Combines with the quick filters above.</div>
+    <div class="qb-starters" id="qbStarters"></div>
     <div id="qbRoot"></div>
   </div>
   <footer>

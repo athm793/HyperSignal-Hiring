@@ -29,11 +29,15 @@ const state = { offset: 0, limit: 15, total: 0, client: localStorage.getItem("se
   adv: (() => { try { return JSON.parse(localStorage.getItem("se_adv") || "{}"); } catch { return {}; } })() };
 const saveAdv = () => localStorage.setItem("se_adv", JSON.stringify(state.adv));
 // Per-tab kind: Client Monitoring = "search", Account Monitoring = "watchlist".
-const KIND_OF_VIEW = { clients: "search", accounts: "watchlist" };
+// Both monitor entry points now resolve to the merged "Monitors" view (kind "all" = searches +
+// watchlists together). "accounts" is kept as an alias so old deep links / bookmarks still resolve.
+const KIND_OF_VIEW = { clients: "all", accounts: "all" };
 // Active-tab noun + scope query param for maintenance actions (hide / restore / verify), so they
 // always act on exactly what the table shows: a specific client, else the active monitoring kind
 // (never silently spanning both Client and Account monitoring).
-const kindNoun = (n) => state.kind === "watchlist" ? (n === 1 ? "watchlist" : "watchlists") : (n === 1 ? "search" : "searches");
+const kindNoun = (n) => state.kind === "all" ? (n === 1 ? "tracker" : "trackers")
+  : state.kind === "watchlist" ? (n === 1 ? "watchlist" : "watchlists")
+  : (n === 1 ? "search" : "searches");
 const scopeParam = () => state.client ? "?client=" + encodeURIComponent(state.client) : "?kind=" + state.kind;
 
 const esc = (s) => (s ?? "").replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
@@ -213,15 +217,18 @@ async function loadConfig() {
     const acs = await fjson("/api/account/searches");
     AC_MONITORS = (Array.isArray(acs) ? acs : (acs.items || [])).map(a => ({ id: "ac:" + a.id, name: a.name || "(unnamed check)" }));
   } catch { retrySoon("acMonitors", loadConfig); }
-  // segmented tabs scoped to the active monitoring kind (Client vs Account)
-  const mine = CONFIGS.filter(c => (c.kind || "search") === state.kind);
-  if (state.client && !mine.some(c => c.name === state.client)) state.client = ""; // selected item isn't this kind
-  const allLabel = state.kind === "watchlist" ? "All watchlists" : "All searches";
+  // The picker lists the trackers in scope. In the merged "Monitors" view (kind "all") that is every
+  // tracker — searches AND watchlists — each tagged by type so the one list stays legible.
+  const all = state.kind === "all";
+  const mine = all ? CONFIGS.slice() : CONFIGS.filter(c => (c.kind || "search") === state.kind);
+  if (state.client && !mine.some(c => c.name === state.client)) state.client = ""; // selected item isn't in scope
+  const allLabel = all ? "All trackers" : state.kind === "watchlist" ? "All watchlists" : "All searches";
   const allCount = mine.reduce((a, c) => a + c.matches, 0);
+  const tag = (c) => all ? ((c.kind === "watchlist" ? "[Account] " : "[Keyword] ")) : "";
   // One dropdown for the picker (was a horizontal tab strip that grew unbounded with clients).
   const sel = $("clientSelect");
   sel.innerHTML = [`<option value="">${esc(allLabel)} (${fmtNum(allCount)})</option>`]
-    .concat(mine.map(c => `<option value="${esc(c.name)}">${esc(c.name)} (${fmtNum(c.matches)})</option>`)).join("");
+    .concat(mine.map(c => `<option value="${esc(c.name)}">${esc(tag(c) + c.name)} (${fmtNum(c.matches)})</option>`)).join("");
   sel.value = state.client;
   sel.onchange = () => selectClient(sel.value);
   renderSetup();
@@ -253,11 +260,9 @@ function renderSetup() {
   $("fetchBtn").disabled = !single;
   if (single) refreshFetchStatus();
   const c = CONFIGS.find(x => x.name === state.client);
-  const mineCount = CONFIGS.filter(x => (x.kind || "search") === state.kind).length;
+  const mineCount = state.kind === "all" ? CONFIGS.length : CONFIGS.filter(x => (x.kind || "search") === state.kind).length;
   if (!c) {
-    const noun = mineCount === 1
-      ? (state.kind === "watchlist" ? "watchlist" : "search")
-      : (state.kind === "watchlist" ? "watchlists" : "searches");
+    const noun = kindNoun(mineCount);
     $("setup").innerHTML = `<span><b>${mineCount}</b> ${noun} configured · combined view</span>`;
     return;
   }
@@ -295,12 +300,13 @@ function selectClient(name) {
 
 // ---- Sidebar feature switch: Client Monitoring (search) / Account Monitoring (watchlist) / Account Checking ----
 function applyKindChrome() {
-  const wl = state.kind === "watchlist";
-  $("monitorTitle").textContent = wl ? "Account Monitoring" : "Client Monitoring";
-  $("monitorSub").textContent = wl
-    ? "Account-first: watch specific company domains for the roles you care about."
+  const wl = state.kind === "watchlist", all = state.kind === "all";
+  $("monitorTitle").textContent = all ? "Monitors" : wl ? "Account Monitoring" : "Client Monitoring";
+  $("monitorSub").textContent = all
+    ? "Every tracker you're running — keyword searches and watched account lists — in one place."
+    : wl ? "Account-first: watch specific company domains for the roles you care about."
     : "Keyword-first: find everyone hiring for your roles, anywhere.";
-  $("newBtn").textContent = wl ? "+ New watchlist" : "+ New search";
+  $("newBtn").textContent = all ? "+ New tracker" : wl ? "+ New watchlist" : "+ New search";
   $("companiesTitle").textContent = wl ? "Top accounts hiring" : "Top hiring companies";
   $("tablePanel").classList.toggle("hide-client", state.client !== "");
 }
@@ -455,7 +461,7 @@ async function loadStats() {
 function filterParams() {
   const p = new URLSearchParams();
   if (state.client) p.set("client", state.client);
-  else p.set("kind", state.kind); // scope the "All" view to the active tab's kind
+  else if (state.kind !== "all") p.set("kind", state.kind); // scope the "All" view to the tab's kind; "all" = every tracker
   if ($("state").value) p.set("state", $("state").value);
   if ($("status").value) p.set("status", $("status").value);
   if ($("q").value) { p.set("q", $("q").value); if ($("qFuzzy").checked) p.set("fuzzy", "1"); }
@@ -745,6 +751,75 @@ function renderMatchEmpty(rowCount, boxId = "empty", filteredMsg = "No matches f
     `<div class="empty-cta"><button class="btn" type="button" data-goview="${otherView}">Open ${esc(otherTab)}</button></div>`;
 }
 
+// "What matched" cell: for every term the matcher recorded, show WHERE it appears in the job text —
+// a highlighted snippet from the exact field it hit (title / description / company / location), so the
+// user sees the real matched phrase in context, not just a field name. A detected technology is
+// snippeted from title + description; an advanced-rule match shows a single "rule" line (no single
+// location). Reads r.matchedOn (Monitors: one JSON array) or r.matchedOnAll (Jobs database: several
+// matches' arrays, joined by CHAR(30)). Falls back to the coarse reason when nothing is recorded.
+const MATCHED_FIELD_LABEL = { title: "title", description: "description", company: "company", location: "location", industry: "industry", tech: "tech", rule: "rule", anytext: "text" };
+function collectMatchedOn(r) {
+  const out = [], seen = new Set();
+  const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
+  const add = (arr) => { for (const it of (arr || [])) { if (!it || !it.term) continue; const k = `${it.field}:${it.term}`.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(it); } } };
+  if (r.matchedOnAll) for (const p of String(r.matchedOnAll).split(String.fromCharCode(30)).filter(Boolean)) add(parse(p));
+  if (r.matchedOn) add(typeof r.matchedOn === "string" ? parse(r.matchedOn) : r.matchedOn);
+  return out;
+}
+// A ~35-char-either-side window around the first occurrence of `term` in `text`, with the hit marked.
+function matchSnippet(text, term) {
+  text = String(text || ""); term = String(term || "");
+  if (!term) return "";
+  const i = text.toLowerCase().indexOf(term.toLowerCase());
+  if (i < 0) return `<mark class="mw-hit">${esc(term)}</mark>`; // not literally present (a stemmed/tech hit)
+  const pad = 35, s = Math.max(0, i - pad), e = Math.min(text.length, i + term.length + pad);
+  const pre = (s > 0 ? "…" : "") + text.slice(s, i);
+  const hit = text.slice(i, i + term.length);
+  const post = text.slice(i + term.length, e) + (e < text.length ? "…" : "");
+  return `${esc(pre)}<mark class="mw-hit">${esc(hit)}</mark>${esc(post)}`;
+}
+// `explicitItems` (optional) are terms from the CURRENT view filter (the Jobs-database search box /
+// technology filter / advanced-filter text conditions). When given, the column shows WHERE your filter
+// hit this row — keeping only the terms actually present in this row's text; if none are (the row
+// matched via a non-text filter like status), it falls back to the monitor provenance.
+function matchedWhereHtml(r, explicitItems) {
+  const textFor = (f) => f === "title" ? r.title : f === "description" ? r.description : f === "company" ? r.company
+    : f === "location" ? r.location : f === "industry" ? r.industry : (f === "anytext" || f === "tech") ? `${r.title || ""} ${r.description || ""}` : "";
+  let items = null;
+  if (Array.isArray(explicitItems) && explicitItems.length) {
+    const present = explicitItems.filter((it) => it.field !== "rule" && String(textFor(it.field) || "").toLowerCase().includes(String(it.term).toLowerCase()));
+    if (present.length) items = present;
+  }
+  if (!items) items = collectMatchedOn(r); // monitor provenance (or fallback when no filter term is in this row)
+  if (!items.length) { const reason = r.matchReason ? esc(r.matchReason) : ""; return `<span class="reason-plain">${reason || '<span style="color:var(--faint)">—</span>'}</span>`; }
+  const rows = [];
+  for (const it of items) {
+    if (rows.length >= 5) break;
+    if (it.field === "rule") { rows.push(`<div class="mw-line"><span class="mw-f">rule</span><span class="mw-snip">matched your advanced rule</span></div>`); continue; }
+    rows.push(`<div class="mw-line"><span class="mw-f">${esc(MATCHED_FIELD_LABEL[it.field] || String(it.field || ""))}</span><span class="mw-snip">${matchSnippet(textFor(it.field), it.term)}</span></div>`);
+  }
+  return `<div class="mw-where">${rows.join("")}</div>`;
+}
+// Terms from the CURRENT Jobs-database filter — the search box, the technology quick filter, and the
+// text conditions inside the advanced filter — as matchedOn-style items, so "What matched" can show
+// where your filter hit each row (not just what a monitor matched at ingest).
+function admFilterMatchItems() {
+  const items = [], seen = new Set();
+  const add = (term, field) => { term = String(term ?? "").trim(); if (!term) return; const k = field + ":" + term.toLowerCase(); if (seen.has(k)) return; seen.add(k); items.push({ term, field }); };
+  const q = ($("admQ").value || "").trim(); if (q) add(q, "anytext");
+  for (const t of (adm.techSel || [])) add(t, "tech");
+  const TEXT_FIELDS = new Set(["title", "description", "company", "location", "anytext", "industry"]);
+  const TEXT_OPS = new Set(["contains", "containsany", "word", "eq", "matches"]);
+  const walk = (n) => {
+    if (!n) return;
+    if (Array.isArray(n.children)) { n.children.forEach(walk); return; }
+    if (n.field === "tech" && (n.op === "has" || n.op === "anyof")) { (Array.isArray(n.value) ? n.value : [n.value]).forEach((v) => add(v, "tech")); return; }
+    if (TEXT_FIELDS.has(n.field) && TEXT_OPS.has(n.op)) { (Array.isArray(n.value) ? n.value : [n.value]).forEach((v) => add(v, n.field)); }
+  };
+  walk(state.adv.admin);
+  return items;
+}
+
 async function loadMatches(opts) {
   const tok = loadToken("matches");
   maybeSkeleton(opts, "rows", 12, state.limit);
@@ -778,7 +853,7 @@ async function loadMatches(opts) {
       <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
       <td style="white-space:nowrap">${fmtAgoHtml(r.postedAt)}</td>
       <td style="color:var(--faint);white-space:nowrap">${fmtAgoHtml(r.matchedAt)}</td>
-      <td class="reason">${esc(r.matchReason)}</td>
+      <td class="reason">${matchedWhereHtml(r)}</td>
     </tr>`).join("");
   wireJdCells($("rows"));
   wireJobRows($("rows"), (id) => openJobDrawer(matchRowsById[id]));
@@ -2334,8 +2409,10 @@ $("homeAddMenu").onclick = (e) => e.stopPropagation();
 $("homeAddMenu").querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
   $("homeAddMenu").hidden = true;
   const kind = b.dataset.add;
-  if (kind === "keyword") { showView("clients"); setTimeout(() => openEditor(null), 60); }
-  else if (kind === "watch") { showView("accounts"); setTimeout(() => openWatchlist(null), 60); }
+  // All three now open the ONE unified creator (or the CSV-based check screen for large lists),
+  // pre-set to the matching cadence/target.
+  if (kind === "keyword") { showView("clients"); setTimeout(() => openEditor(null, { cadence: "watch" }), 60); }
+  else if (kind === "watch") { showView("clients"); setTimeout(() => openEditor(null, { cadence: "watch", focus: "domains" }), 60); }
   else if (kind === "check") { showView("checking"); setTimeout(() => $("acNewBtn").click(), 60); }
 });
 
@@ -3354,6 +3431,10 @@ function fillHcFilters(p, s) {
 }
 renderHcFilters("f");
 renderHcFilters("ac", { coverage: false, domainOnly: true }); // /org/ scan — no coverage toggle, and no Role filter (not on the job)
+// Account Check now carries the same keyword/technology power as a monitor (closes the gap where a
+// one-off check could not filter by technology). acTechSel is read on Run check.
+let acTechSel = [];
+buildTechPicker("acTechPicker", acTechSel);
 
 // ---- Fetch New Jobs (background trigger) + next-fetch countdown + global activity feed ----
 let cooldownTimer = null, nextFetchTimer = null;
@@ -3737,15 +3818,53 @@ function buildTechPicker(containerId, sel) {
   paintChips();
 }
 let edTechSel = [], wlTechSel = []; // selected technologies for the search + watchlist editors (read on save)
+let edMatchFilter = null;          // the creator's optional advanced matching-rule tree (search.matchFilter)
+
+// Segmented button group (.hc-mode) as a value picker. Reads/writes the pressed button via data-v,
+// returns a getter/setter. Used for keyword scope (Anywhere / Title only / Description only).
+function segControl(id, onChange) {
+  const el = $(id); if (!el) return { get: () => "anywhere", set: () => {} };
+  const btns = [...el.querySelectorAll("button")];
+  const paint = (v) => btns.forEach((b) => b.classList.toggle("active", b.dataset.v === v));
+  btns.forEach((b) => b.onclick = () => { paint(b.dataset.v); onChange?.(b.dataset.v); });
+  return {
+    get: () => (btns.find((b) => b.classList.contains("active"))?.dataset.v) || (btns[0]?.dataset.v) || "anywhere",
+    set: (v, fire) => { paint(v || (btns[0]?.dataset.v)); if (fire) onChange?.(v); },
+  };
+}
+// One instance per scope control id; created lazily so the DOM exists first.
+const _scopeCtls = new Map();
+const scopeCtl = (id) => { let c = _scopeCtls.get(id); if (!c) { c = segControl(id); _scopeCtls.set(id, c); } return c; };
+// Wire every scope segmented control up-front. segControl attaches its click handlers on construction,
+// so a control read only at submit time (Account Check) would otherwise ignore clicks made before then.
+// The monitor editor also inits via fillForm; this makes every path safe.
+["fKwScope", "fExcludeScope", "acKwScope"].forEach((id) => scopeCtl(id));
+
+// The unified creator's cadence toggle (Keep watching / Check once). "Once" hides the schedule +
+// webhook (irrelevant to a one-off snapshot) and relabels Save; "Watch" restores them. The chosen
+// value is read at save time to route to the right backend (a saved monitor vs a one-off check).
+function applyCadence(mode) {
+  const once = mode === "once";
+  const sched = $("fScheduleField"), wh = $("fWebhookField");
+  if (sched) sched.style.display = once ? "none" : "";
+  if (wh) wh.style.display = once ? "none" : "";
+  const save = $("saveBtn"); if (save && !editingName) save.textContent = once ? "Run check" : "Save";
+}
+const cadenceCtl = segControl("fCadence", applyCadence);
 
 function fillForm(c) {
   const s = c.search || {};
   $("fName").value = c.name || "";
+  cadenceCtl.set("watch", true); // saved trackers are always continuous; a one-off check is never edited
   $("fActive").checked = c.active !== false;
   $("fKeywords").value = (s.keywords || []).join("\n");
+  scopeCtl("fKwScope").set(s.keywordScope || "anywhere");
+  $("fExactMatch").checked = !!s.exactMatch;
   $("fExclude").value = (s.exclude || []).join("\n");
+  scopeCtl("fExcludeScope").set(s.excludeKeywordScope || "anywhere");
   $("fExcludeCompanies").value = (s.excludeCompanies || []).join("\n");
   edTechSel = (s.technologies || []).slice(); buildTechPicker("fTechPicker", edTechSel);
+  edMatchFilter = s.matchFilter || null; renderMatchFilterBtn();
   $("fOrgDomains").value = (s.orgDomains || []).join("\n");
   $("fUseAts").checked = s.useAts !== false;   // absent means ON — ingest gates on `useAts !== false`
   $("fSearchDepth").value = s.searchDepth || "deep";
@@ -3759,12 +3878,21 @@ function fillForm(c) {
 }
 
 function collectForm() {
+  const kws = lines("fKeywords"), domains = lines("fOrgDomains");
+  // Target is implicit: domains-only (no keywords) is an Account Monitoring watchlist; anything with
+  // keywords is a keyword search (which may ALSO scan named domains). This is what lets one creator
+  // produce every tracker type without a separate "type" control.
+  const kind = (domains.length && !kws.length) ? "watchlist" : "search";
   return {
-    name: $("fName").value.trim(), active: $("fActive").checked,
+    name: $("fName").value.trim(), active: $("fActive").checked, kind,
     search: {
       keywords: lines("fKeywords"), exclude: lines("fExclude"),
+      keywordScope: scopeCtl("fKwScope").get(),
+      excludeKeywordScope: scopeCtl("fExcludeScope").get(),
+      exactMatch: $("fExactMatch").checked,
       excludeCompanies: lines("fExcludeCompanies"),
       technologies: edTechSel.slice(),
+      matchFilter: edMatchFilter || undefined,
       orgDomains: lines("fOrgDomains"),
       useAts: $("fUseAts").checked,
       includeOrgJobs: $("fIncludeOrg").checked,
@@ -3922,9 +4050,24 @@ function readScheduleBuilder(hostId) {
   return out;
 }
 
-async function openEditor(name) {
+// The creator's "Advanced matching rules" affordance: opens the same Clay filter builder, but its
+// Apply captures the tree onto edMatchFilter instead of filtering a view. countConds is hoisted.
+function renderMatchFilterBtn() {
+  const n = edMatchFilter ? countConds(edMatchFilter) : 0;
+  const b = $("fMatchFilterBtn"), c = $("fMatchFilterClear");
+  if (b) b.textContent = n ? `Edit matching rules · ${n}` : "+ Add matching rules";
+  if (c) c.style.display = n ? "" : "none";
+}
+$("fMatchFilterBtn").onclick = () => openBuilder("trackerRule", {
+  title: "Matching rules — this tracker",
+  initialTree: edMatchFilter,
+  onApply: (tree) => { edMatchFilter = tree; renderMatchFilterBtn(); },
+});
+$("fMatchFilterClear").onclick = () => { edMatchFilter = null; renderMatchFilterBtn(); };
+
+async function openEditor(name, opts = {}) {
   editingName = name; editingConfig = null;
-  $("drawerTitle").textContent = name ? "Edit search · " + name : "New search";
+  $("drawerTitle").textContent = name ? "Edit tracker · " + name : "New tracker";
   $("deleteBtn").style.display = name ? "inline-flex" : "none";
   // Tell the user when this fails. With no error branch, a failed request produced no drawer, no
   // toast and no feedback at all — Edit simply looked dead, so it got clicked again and again, each
@@ -3934,13 +4077,36 @@ async function openEditor(name) {
   try { cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT); }
   catch { toast("Couldn't load that search — the engine may be restarting.", true); return; }
   editingConfig = cfg; fillForm(cfg); showMsg("", false);
+  // Presets for a NEW tracker opened from a specific entry point (e.g. "One-off check" → once cadence,
+  // "Watch a domain list" → focus domains). fillForm has already reset cadence to watch.
+  if (!name) {
+    if (opts.cadence) cadenceCtl.set(opts.cadence, true);
+    if (opts.presetDomains) $("fOrgDomains").value = opts.presetDomains;
+  }
   openDrawer("drawerBg", "drawer", closeEditor);
+  if (!name && opts.focus === "domains") setTimeout(() => $("fOrgDomains")?.focus(), 60);
 }
 const closeEditor = () => { closeDrawer("drawerBg", "drawer"); };
 
 async function saveClient() {
   let cfg; try { cfg = collectForm(); } catch (e) { return showMsg(e.message, true); }
   if (!cfg.name) return showMsg("Name is required", true);
+
+  // "Check once" cadence: don't save a monitor — run a one-off account check on the named domains and
+  // jump to its live results. (Only reachable for a NEW tracker; editing an existing one is always
+  // continuous, so fillForm forces cadence back to watch.)
+  if (cadenceCtl.get() === "once") {
+    const domains = cfg.search.orgDomains || [];
+    if (!domains.length) return showMsg("Check once needs at least one company domain below.", true);
+    setBtnLoading("saveBtn", true, "Starting…"); showMsg("Starting…", false);
+    try {
+      const id = await startAccountCheck(cfg.name, domains, cfg.search);
+      if (id) closeEditor();
+    } catch (e) { showMsg(e.message || "Couldn't start the check", true); }
+    finally { setBtnLoading("saveBtn", false); }
+    return;
+  }
+
   const editing = !!editingName;
   setBtnLoading("saveBtn", true, "Saving…");
   showMsg("Saving…", false);
@@ -3984,8 +4150,15 @@ async function testWebhook() {
   } catch (e) { showMsg("Test failed: " + e.message, true); }
 }
 
-$("newBtn").onclick = () => state.kind === "watchlist" ? openWatchlist(null) : openEditor(null);
-$("editBtn").onclick = () => { if (state.client) { state.kind === "watchlist" ? openWatchlist(state.client) : openEditor(state.client); } };
+$("newBtn").onclick = () => openEditor(null); // one unified creator for every tracker type
+// Route Edit by the SELECTED tracker's own kind (state.kind is now "all" in the merged view). A
+// watchlist keeps its dedicated editor, which manages signal-producer settings the search editor
+// doesn't, so editing one here can't silently drop them. New trackers use the unified creator.
+$("editBtn").onclick = () => {
+  if (!state.client) return;
+  const c = CONFIGS.find(x => x.name === state.client);
+  (c?.kind === "watchlist") ? openWatchlist(state.client) : openEditor(state.client);
+};
 $("drawerClose").onclick = closeEditor; $("cancelBtn").onclick = closeEditor; $("drawerBg").onclick = closeEditor;
 $("saveBtn").onclick = saveClient; $("deleteBtn").onclick = deleteClient; $("testWebhook").onclick = testWebhook;
 
@@ -4540,7 +4713,7 @@ function acShow(screen) {
   $("acScreenList").style.display = screen === "list" ? "block" : "none";
   $("acScreenNew").style.display = screen === "new" ? "block" : "none";
   $("acScreenDetail").style.display = screen === "detail" ? "block" : "none";
-  $("acTitle").textContent = screen === "new" ? "New account check" : screen === "detail" ? "Account check" : "Account Checking";
+  $("acTitle").textContent = screen === "new" ? "New one-off check" : screen === "detail" ? "One-off check" : "One-off checks";
 }
 function acCloseStream() { if (acDetail.es) { acDetail.es.close(); acDetail.es = null; } }
 $("acNewBtn").onclick = () => {
@@ -4826,37 +4999,51 @@ $("acDownload").onclick = () => {
   a.href = "/api/account/searches/" + acDetail.id + "/export"; a.download = ""; a.click();
 };
 
-// ---- run a new check ----
-$("acRun").onclick = async () => {
-  acUpdateCount();
-  if (!acCompanies.length) return acMsg("Add at least one domain", true);
-  const n = acCompanies.length, CAP = 10000, toRun = Math.min(n, CAP);
+// Shared "start a one-off check + jump to its live detail". Used by BOTH the Account Check screen and
+// the unified creator's "Check once" cadence, so the confirm + POST + navigate is identical for both.
+// Returns the new check id, or null if the user cancelled / there were no domains. Throws on a server
+// error so the caller can surface it in its own message slot.
+async function startAccountCheck(name, domains, search) {
+  const CAP = 10000, n = domains.length, toRun = Math.min(n, CAP);
+  if (!n) return null;
   const secs = Math.ceil(toRun / 8) * 4; // one /org/ fetch per domain × ~8 parallel
   const estimate = secs <= 90 ? `under ${Math.ceil(secs / 30) * 30} seconds` : `roughly ${Math.max(1, Math.round(secs / 60))} min`;
   let warn = `Checking ${toRun.toLocaleString()} domain${toRun === 1 ? "" : "s"} — ${estimate} (already-checked domains are instant from cache).`;
   warn += ` Full job descriptions are scraped for each matched role (one extra fetch each).`;
   warn += ` Runs in the background — you can close this and come back to it.`;
   if (n > CAP) warn += `\n\nYour list has ${n.toLocaleString()}; only the first ${CAP.toLocaleString()} will be checked this run.`;
-  if ((toRun > 150 || n > CAP) && !await uiConfirm(warn + "\n\nStart?", { title: "Large check", confirmLabel: "Start" })) return;
-  const search = { keywords: lines("acKeywords"), ...collectHcFilters("ac") };
-  const name = $("acName").value.trim();
-  const payload = { name, mode: "domain", domains: acCompanies, search, scrapeDescriptions: true };
+  if ((toRun > 150 || n > CAP) && !await uiConfirm(warn + "\n\nStart?", { title: "Large check", confirmLabel: "Start" })) return null;
+  const payload = { name, mode: "domain", domains, search, scrapeDescriptions: true };
+  const r = await fetch("/api/account/searches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) {
+    throw new Error(r.status === 404 ? "This feature isn't on the running server — restart the app to update it." : `Server error (HTTP ${r.status}).`);
+  }
+  const d = await r.json();
+  // The pre-run warning uses a hardcoded CAP hint — the server owns the real number (ACCOUNT_MAX) and
+  // reports what was ACTUALLY dropped.
+  if (d.capped) toast(capNote(d), true);
+  acOpenDetail(d.id); // jump to the live detail view
+  return d.id;
+}
+
+// ---- run a new check (Account Check screen) ----
+$("acRun").onclick = async () => {
+  acUpdateCount();
+  if (!acCompanies.length) return acMsg("Add at least one domain", true);
+  const search = {
+    keywords: lines("acKeywords"),
+    keywordScope: scopeCtl("acKwScope").get(),
+    exactMatch: $("acExactMatch").checked,
+    exclude: lines("acExclude"),
+    technologies: acTechSel.slice(),
+    ...collectHcFilters("ac"),
+  };
   acMsg("Starting…", false); $("acRun").disabled = true;
-  let id;
   try {
-    const r = await fetch("/api/account/searches", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload) });
-    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) {
-      throw new Error(r.status === 404 ? "This feature isn't on the running server — restart the app to update it." : `Server error (HTTP ${r.status}).`);
-    }
-    const d = await r.json(); id = d.id;
-    // The pre-run warning above uses a hardcoded CAP, which is only a hint — the server owns the real
-    // number (ACCOUNT_MAX) and reports it. Say what was ACTUALLY dropped, from the response.
-    if (d.capped) toast(capNote(d), true);
+    const id = await startAccountCheck($("acName").value.trim(), acCompanies, search);
+    if (id) $("acName").value = ""; // clear so the next new check starts fresh
   } catch (e) { acMsg(e.message || "Failed to start", true); $("acRun").disabled = false; return; }
   acMsg("", false); $("acRun").disabled = false;
-  $("acName").value = ""; // clear so the next new check starts fresh
-  acOpenDetail(id); // jump to the live detail view
 };
 
 // ================= Admin: jobs DB manager (filter / edit / delete / bulk) =================
@@ -4924,18 +5111,19 @@ function admFilterParams() {
 }
 async function loadAdmin(opts) {
   const tok = loadToken("admin");
-  maybeSkeleton(opts, "admRows", 11, adm.limit);
+  maybeSkeleton(opts, "admRows", 12, adm.limit);
   const p = admFilterParams(); p.set("limit", adm.limit); p.set("offset", adm.offset);
   let d;
   try { d = await fjson("/api/admin/jobs?" + p); }
   catch {
     if (loadStale("admin", tok)) return;
-    $("admRows").innerHTML = `<tr><td colspan="11" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("admin", loadAdmin); return;
+    $("admRows").innerHTML = `<tr><td colspan="12" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("admin", loadAdmin); return;
   }
   if (loadStale("admin", tok)) return;
   adm.total = d.total;
   $("admEmpty").style.display = d.items.length ? "none" : "block";
-  $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i)).join("");
+  const admFilterItems = admFilterMatchItems(); // terms from the active filter → "What matched" per row
+  $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i, admFilterItems)).join("");
   wireJdCells($("admRows"));
   wireSortHeaders("#viewAdmin thead", "data-asort", () => adm.sort, () => adm.dir,
     (k, d) => { adm.sort = k; adm.dir = d; adm.offset = 0; loadAdmin(); });
@@ -4950,7 +5138,7 @@ async function loadAdmin(opts) {
   });
   $("admSelAll").checked = false; admPaintPager(); admPaintSel();
 }
-function admRowHtml(r, i) {
+function admRowHtml(r, i, filterItems) {
   // Cells now truncate on one line rather than wrapping, so anything that can be cut carries a tooltip
   // with the full value — truncation must never be the same thing as losing the information.
   return `<tr style="--i:${i}" data-open="${esc(r.id)}" tabindex="0" role="button" aria-label="Open ${esc(r.title || "job")}${r.company ? ` at ${esc(r.company)}` : ""}">
@@ -4963,6 +5151,7 @@ function admRowHtml(r, i) {
     <td>${r.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td><span class="meta">${esc(admSrcLabel(r.source))}</span></td>
     <td>${r.matchCount ? `<span class="chip client" data-tip="${esc(r.clients || "")}">${r.matchCount}</span>` : '<span style="color:var(--faint)">0</span>'}</td>
+    <td class="mw-cell">${matchedWhereHtml(r, filterItems)}</td>
     <td>${fmtAgoHtml(r.postedAt)}</td>
     <td><button class="adm-act" data-edit="${esc(r.id)}">Edit</button><button class="adm-act del" data-del="${esc(r.id)}" data-label="${esc(r.title)}">Delete</button></td>
   </tr>`;
@@ -5161,13 +5350,15 @@ const QB_FIELDS = [
     optLabel: (v) => monitorLabel(v) },
 ];
 const QB_FIELD = (k) => QB_FIELDS.find((f) => f.key === k) || QB_FIELDS[0];
+// Clay-style plain-English operators. Text gains "contains any of" / "does not contain any of"
+// (one condition, several needles) and the whole-word "is exactly".
 const QB_OPS = {
-  fts: [["matches", "fuzzy matches"], ["nmatches", "does not fuzzy-match"]],
-  text: [["contains", "contains"], ["ncontains", "does not contain"], ["matches", "fuzzy matches"], ["nmatches", "does not fuzzy-match"], ["eq", "equals"], ["neq", "does not equal"], ["empty", "is empty"], ["nempty", "is not empty"]],
+  fts: [["matches", "contains the words"], ["nmatches", "does not contain the words"]],
+  text: [["contains", "contains"], ["containsany", "contains any of"], ["ncontains", "does not contain"], ["ncontainsany", "does not contain any of"], ["word", "is exactly (whole word)"], ["eq", "equal to"], ["neq", "not equal to"], ["empty", "is empty"], ["nempty", "is not empty"]],
   enum: [["anyof", "is any of"], ["noneof", "is none of"], ["empty", "is empty"], ["nempty", "is not empty"]],
-  bool: [["istrue", "is yes"], ["isfalse", "is no"]],
-  date: [["withindays", "within last N days"], ["olderdays", "older than N days"]],
-  number: [["gte", "at least"], ["lte", "at most"], ["between", "between"], ["nempty", "has a value"], ["empty", "has no value"]],
+  bool: [["istrue", "yes"], ["isfalse", "no"]],
+  date: [["withindays", "in the last N days"], ["olderdays", "older than N days"]],
+  number: [["gte", "at least"], ["lte", "at most"], ["between", "between"], ["nempty", "has a value"], ["empty", "is empty"]],
   list: [["has", "includes"], ["nhas", "does not include"], ["nempty", "has any"], ["empty", "has none"]],
   tech: [["has", "includes"], ["nhas", "does not include"], ["nempty", "has any"], ["empty", "has none"]],
   monitor: [["anyof", "is any of"], ["noneof", "is none of"]],
@@ -5181,15 +5372,21 @@ const newGroup = () => ({ combinator: "AND", children: [] });
 const defaultOp = (type) => QB_OPS[type][0][0];
 const valKind = (op) => (op === "empty" || op === "nempty" || op === "istrue" || op === "isfalse") ? "none"
   : (op === "withindays" || op === "olderdays") ? "days"
-  : (op === "gte" || op === "lte") ? "num" : (op === "between") ? "range" : "scalar";
+  : (op === "gte" || op === "lte") ? "num" : (op === "between") ? "range"
+  : (op === "containsany" || op === "ncontainsany") ? "multi" : "scalar";
 
-let qbScope = null, qbTree = newGroup();
-function openBuilder(scope) {
+let qbScope = null, qbTree = newGroup(), qbApplyCb = null;
+// opts.onApply(tree|null) captures a tree instead of filtering a view (used for a tracker's matching
+// rule); opts.initialTree seeds the builder from something other than state.adv (the tracker's saved
+// rule); opts.title overrides the header.
+function openBuilder(scope, opts = {}) {
+  qbApplyCb = opts.onApply || null;
   qbScope = scope === "matches" ? "m:" + state.kind : scope; // matches → a per-kind tree
-  qbTree = state.adv[qbScope] ? structuredClone(state.adv[qbScope]) : newGroup();
+  const seed = opts.initialTree !== undefined ? opts.initialTree : state.adv[qbScope];
+  qbTree = seed ? structuredClone(seed) : newGroup();
   $("qbCase").checked = !!qbTree.caseSensitive;
-  $("qbTitle").textContent = "Advanced filter — " + (qbScope === "admin" ? "Jobs database" : qbScope === "checking" ? "Account Checking" : state.kind === "watchlist" ? "Account Monitoring" : "Client Monitoring");
-  renderBuilder();
+  $("qbTitle").textContent = opts.title || ("Filter — " + (qbScope === "admin" ? "Jobs database" : qbScope === "checking" ? "One-off checks" : "Monitors"));
+  renderQb();
   renderPresetList();
   openDrawer("qbBg", "qbDrawer", closeBuilder);
 }
@@ -5209,7 +5406,7 @@ $("qbPreset").onchange = () => {
   $("qbPresetDel").style.display = name ? "" : "none";
   if (!name) return;
   const preset = (loadPresets()[qbScope] || {})[name];
-  if (preset?.tree) { qbTree = structuredClone(preset.tree); $("qbCase").checked = !!qbTree.caseSensitive; renderBuilder(); }
+  if (preset?.tree) { qbTree = structuredClone(preset.tree); $("qbCase").checked = !!qbTree.caseSensitive; renderQb(); }
 };
 $("qbPresetSave").onclick = async () => {
   if (!countConds(qbTree)) return toast("Add at least one condition first", true);
@@ -5227,42 +5424,100 @@ $("qbPresetDel").onclick = () => {
 };
 function renderBuilder() { const r = $("qbRoot"); r.innerHTML = ""; r.appendChild(renderGroup(qbTree, null)); }
 
-function renderGroup(group, parent) {
-  const box = document.createElement("div"); box.className = "qb-group";
-  const head = document.createElement("div"); head.className = "qb-ghead";
-  const seg = document.createElement("div"); seg.className = "qb-comb";
-  for (const [v, lbl] of [["AND", "ALL"], ["OR", "ANY"]]) {
-    const b = document.createElement("button"); b.type = "button"; b.textContent = lbl; b.className = group.combinator === v ? "active" : "";
-    b.onclick = () => { group.combinator = v; renderBuilder(); }; seg.appendChild(b);
+// ============ Clay-style filter builder ============
+// One clean builder (no Simple/Advanced split): linear rows with "Where / And / Or" connectors,
+// friendly field groups + a type badge, plain-English operators, and "+ Add filter" / "+ Add filter
+// group". Emits the same tree the SQL compiler + per-job evaluator already consume.
+const treeHasGroups = (t) => (t?.children || []).some((c) => Array.isArray(c.children));
+const FRIENDLY_FIELD = { anytext: "Any text", title: "Job title", description: "Description", company: "Company",
+  location: "Location", state: "US state", country: "Country", remote: "Remote", seniority: "Seniority",
+  salaryMin: "Salary (min)", salaryMax: "Salary (max)", currency: "Salary currency", yoe: "Years of experience",
+  industry: "Industry", companySize: "Company size", source: "Source", status: "Open / closed", posted: "Posted",
+  tech: "Technology (detected)", tools: "Tool / tech (raw)", monitor: "Matched by" };
+const QB_FIELD_GROUPS = [
+  ["What the job says", ["anytext", "title", "description", "company"]],
+  ["Where", ["location", "state", "country", "remote"]],
+  ["Level & pay", ["seniority", "salaryMin", "salaryMax", "currency", "yoe"]],
+  ["Company", ["industry", "companySize", "source", "status", "posted"]],
+  ["Technology", ["tech", "tools"]],
+  ["Match source", ["monitor"]],
+];
+// A tiny type badge on each row's field (Clay puts a type glyph on the field). Plain characters, not
+// emoji. text=T, number=#, enum=list, bool=check, date=clock, tech=code, list=list, source=house.
+const TYPE_BADGE = { text: "T", fts: "T", number: "#", enum: "≡", bool: "✓", date: "◷", list: "≡", tech: "</>", monitor: "⌂" };
+const qbInitVal = (t, vk) => vk === "days" ? 7 : vk === "num" ? 0 : vk === "range" ? [0, 0] : vk === "multi" ? [] : (t === "enum" || t === "monitor") ? [] : "";
+const QB_STARTERS = [
+  ["Remote only", () => ({ field: "remote", op: "istrue" })],
+  ["Posted this week", () => ({ field: "posted", op: "withindays", value: 7 })],
+  ["Senior roles", () => ({ field: "seniority", op: "anyof", value: ["Senior Level"] })],
+  ["Mentions a technology…", () => ({ field: "tech", op: "has", value: "" })],
+  ["Has a published salary", () => ({ field: "salaryMin", op: "nempty" })],
+];
+
+// One-click starter chips above the builder.
+function renderStarters() {
+  const st = $("qbStarters"); if (!st) return; st.innerHTML = "";
+  for (const [label, make] of QB_STARTERS) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "qb-starter"; b.textContent = "+ " + label;
+    b.onclick = () => { qbTree.children.push(make()); renderQb(); };
+    st.appendChild(b);
   }
-  head.appendChild(seg);
-  const hint = document.createElement("span"); hint.className = "qb-ghint"; hint.textContent = group.combinator === "OR" ? "match ANY of" : "match ALL of"; head.appendChild(hint);
-  if (parent) { const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "× group"; rm.onclick = () => { parent.children.splice(parent.children.indexOf(group), 1); renderBuilder(); }; head.appendChild(rm); }
-  box.appendChild(head);
-  const kids = document.createElement("div"); kids.className = "qb-kids";
-  for (const child of group.children) kids.appendChild(Array.isArray(child.children) ? renderGroup(child, group) : renderCond(child, group));
-  box.appendChild(kids);
+}
+function renderQb() { renderStarters(); renderBuilder(); }
+
+function renderGroup(group, parent) {
+  const box = document.createElement("div"); box.className = "qb-group" + (parent ? " qb-nested" : "");
+  const kids = group.children || [];
+  kids.forEach((child, i) => {
+    const line = document.createElement("div"); line.className = "qb-line";
+    // Connector: "Where" on the first row, an And/Or picker on the second (sets the group's combinator),
+    // then the same word as static text on every row after — Clay's linear connector model.
+    const conn = document.createElement("div"); conn.className = "qb-conn";
+    if (i === 0) conn.textContent = "Where";
+    else if (i === 1) {
+      const sel = document.createElement("select"); sel.className = "qb-conn-sel";
+      for (const [v, lbl] of [["AND", "And"], ["OR", "Or"]]) { const o = document.createElement("option"); o.value = v; o.textContent = lbl; if ((group.combinator || "AND") === v) o.selected = true; sel.appendChild(o); }
+      sel.onchange = () => { group.combinator = sel.value; renderBuilder(); };
+      conn.appendChild(sel);
+    } else conn.textContent = (group.combinator === "OR") ? "Or" : "And";
+    line.appendChild(conn);
+    line.appendChild(Array.isArray(child.children) ? renderGroup(child, group) : renderCond(child, group));
+    box.appendChild(line);
+  });
+  if (!kids.length) { const e = document.createElement("div"); e.className = "qb-empty"; e.textContent = 'No conditions yet — add a starter above, or "+ Add filter".'; box.appendChild(e); }
   const add = document.createElement("div"); add.className = "qb-add";
-  const ac = document.createElement("button"); ac.type = "button"; ac.textContent = "+ condition"; ac.onclick = () => { group.children.push({ field: "title", op: "contains", value: "" }); renderBuilder(); };
-  const ag = document.createElement("button"); ag.type = "button"; ag.textContent = "+ group"; ag.onclick = () => { group.children.push(newGroup()); renderBuilder(); };
-  add.appendChild(ac); add.appendChild(ag); box.appendChild(add);
+  const ac = document.createElement("button"); ac.type = "button"; ac.className = "qb-addbtn"; ac.textContent = "+ Add filter"; ac.onclick = () => { group.children.push({ field: "title", op: "contains", value: "" }); renderBuilder(); };
+  const ag = document.createElement("button"); ag.type = "button"; ag.className = "qb-addbtn"; ag.textContent = "+ Add filter group"; ag.onclick = () => { group.children.push(newGroup()); renderBuilder(); };
+  add.appendChild(ac); add.appendChild(ag);
+  if (parent) { const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-addbtn qb-rmgroup"; rm.textContent = "× Remove group"; rm.onclick = () => { parent.children.splice(parent.children.indexOf(group), 1); renderBuilder(); }; add.appendChild(rm); }
+  box.appendChild(add);
   return box;
 }
 function renderCond(cond, group) {
   const row = document.createElement("div"); row.className = "qb-cond";
   const fd = QB_FIELD(cond.field);
+  // Field: a type badge + a grouped, friendly-labelled select.
+  const fw = document.createElement("div"); fw.className = "qb-fieldwrap";
+  const badge = document.createElement("span"); badge.className = "qb-typebadge"; badge.textContent = TYPE_BADGE[fd.type] || "T"; fw.appendChild(badge);
   const fsel = document.createElement("select"); fsel.className = "qb-field";
-  for (const f of QB_FIELDS) {
-    if (f.key === "monitor" && qbScope === "checking") continue; // account-check hits carry no monitor — a silent no-op condition otherwise
-    const o = document.createElement("option"); o.value = f.key; o.textContent = f.label; if (f.key === cond.field) o.selected = true; fsel.appendChild(o);
+  for (const [grp, keys] of QB_FIELD_GROUPS) {
+    const og = document.createElement("optgroup"); og.label = grp;
+    for (const k of keys) {
+      if (k === "monitor" && (qbScope === "checking" || qbScope === "trackerRule")) continue; // no monitor on account-check hits, nor at tracker-match time (job not yet attributed)
+      const o = document.createElement("option"); o.value = k; o.textContent = FRIENDLY_FIELD[k] || k; if (k === cond.field) o.selected = true; og.appendChild(o);
+    }
+    if (og.children.length) fsel.appendChild(og);
   }
-  const initVal = (t, vk) => vk === "days" ? 7 : vk === "num" ? 0 : vk === "range" ? [0, 0] : (t === "enum" || t === "monitor") ? [] : "";
-  fsel.onchange = () => { cond.field = fsel.value; const t = QB_FIELD(cond.field).type; cond.op = defaultOp(t); cond.value = initVal(t, valKind(cond.op)); renderBuilder(); };
-  row.appendChild(fsel);
+  fsel.onchange = () => { cond.field = fsel.value; const t = QB_FIELD(cond.field).type; cond.op = defaultOp(t); cond.value = qbInitVal(t, valKind(cond.op)); renderBuilder(); };
+  fw.appendChild(fsel); row.appendChild(fw);
+  // Operator: plain-English, per field type. Coerce an op the new type doesn't offer.
+  const ops = QB_OPS[fd.type] || QB_OPS.text;
+  if (!ops.some(([v]) => v === cond.op)) { cond.op = ops[0][0]; cond.value = qbInitVal(fd.type, valKind(cond.op)); }
   const osel = document.createElement("select"); osel.className = "qb-op";
-  for (const [v, lbl] of QB_OPS[fd.type]) { const o = document.createElement("option"); o.value = v; o.textContent = lbl; if (v === cond.op) o.selected = true; osel.appendChild(o); }
-  osel.onchange = () => { const prev = valKind(cond.op); cond.op = osel.value; const now = valKind(cond.op); if (prev !== now) cond.value = now === "none" ? undefined : initVal(fd.type, now); renderBuilder(); };
+  for (const [v, lbl] of ops) { const o = document.createElement("option"); o.value = v; o.textContent = lbl; if (v === cond.op) o.selected = true; osel.appendChild(o); }
+  osel.onchange = () => { const prev = valKind(cond.op); cond.op = osel.value; const now = valKind(cond.op); if (prev !== now) cond.value = now === "none" ? undefined : qbInitVal(fd.type, now); renderBuilder(); };
   row.appendChild(osel);
+  // Value
   const vk = valKind(cond.op);
   if (vk === "days" || vk === "num") { const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.value = cond.value ?? 0; inp.className = "qb-val"; inp.oninput = () => cond.value = Number(inp.value) || 0; row.appendChild(inp); }
   else if (vk === "range") {
@@ -5270,12 +5525,17 @@ function renderCond(cond, group) {
     const mk = (i, ph) => { const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.value = cond.value[i] ?? 0; inp.placeholder = ph; inp.className = "qb-val qb-val-sm"; inp.oninput = () => cond.value[i] = Number(inp.value) || 0; return inp; };
     row.appendChild(mk(0, "min")); const dash = document.createElement("span"); dash.textContent = "–"; dash.className = "qb-dash"; row.appendChild(dash); row.appendChild(mk(1, "max"));
   }
+  else if (vk === "multi") { // "contains any of" — several needles in one condition
+    if (!Array.isArray(cond.value)) cond.value = cond.value ? [String(cond.value)] : [];
+    const inp = document.createElement("input"); inp.type = "text"; inp.className = "qb-val"; inp.placeholder = "value, value, …"; inp.value = cond.value.join(", ");
+    inp.oninput = () => cond.value = inp.value.split(",").map((s) => s.trim()).filter(Boolean); row.appendChild(inp);
+  }
   else if (vk === "scalar") {
     if (fd.type === "enum" || fd.type === "monitor") row.appendChild(qbEnumValue(cond, fd));
     else if (fd.type === "tech") row.appendChild(qbTechValue(cond));
     else { const inp = document.createElement("input"); inp.type = "text"; inp.value = cond.value ?? ""; inp.placeholder = fd.type === "list" ? "tool name…" : "value…"; inp.className = "qb-val"; inp.oninput = () => cond.value = inp.value; row.appendChild(inp); }
   }
-  const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "×"; rm.dataset.tip = "Remove condition"; rm.setAttribute("aria-label", "Remove condition"); rm.onclick = () => { group.children.splice(group.children.indexOf(cond), 1); renderBuilder(); };
+  const rm = document.createElement("button"); rm.type = "button"; rm.className = "qb-rm"; rm.textContent = "×"; rm.dataset.tip = "Remove"; rm.setAttribute("aria-label", "Remove condition"); rm.onclick = () => { group.children.splice(group.children.indexOf(cond), 1); renderBuilder(); };
   row.appendChild(rm);
   return row;
 }
@@ -5320,11 +5580,14 @@ function refreshAdvBadges() {
 }
 $("qbApply").onclick = () => {
   qbTree.caseSensitive = $("qbCase").checked;
+  // Callback mode: the builder was opened to CAPTURE a tree (a tracker's matching rule) rather than to
+  // filter a view. Hand back the tree (or null when empty) and skip the view-filter plumbing.
+  if (qbApplyCb) { const cb = qbApplyCb; qbApplyCb = null; cb(countConds(qbTree) ? qbTree : null); closeBuilder(); return; }
   if (countConds(qbTree)) state.adv[qbScope] = qbTree; else delete state.adv[qbScope];
   saveAdv(); refreshAdvBadges(); closeBuilder();
   if (qbScope === "admin") admReset(); else if (qbScope === "checking") { acOffset = 0; acRenderResults(); } else resetAndLoad();
 };
-$("qbClear").onclick = () => { qbTree = newGroup(); $("qbCase").checked = false; renderBuilder(); };
+$("qbClear").onclick = () => { qbTree = newGroup(); $("qbCase").checked = false; renderQb(); };
 $("qbCloseX").onclick = closeBuilder; $("qbBg").onclick = closeBuilder;
 $("advBtn").onclick = () => openBuilder("matches");
 $("admAdvBtn").onclick = () => openBuilder("admin");
@@ -5388,6 +5651,8 @@ function evalCond(c, hit, cs) {
   switch (c.op) {
     case "contains": return norm(v).includes(norm(c.value));
     case "ncontains": return !norm(v).includes(norm(c.value));
+    case "containsany": { const hay = norm(v); return arr.length ? arr.some((x) => hay.includes(norm(x))) : true; }
+    case "ncontainsany": { const hay = norm(v); return arr.length ? !arr.some((x) => hay.includes(norm(x))) : true; }
     case "eq": return norm(v) === norm(c.value);
     case "neq": return norm(v) !== norm(c.value);
     case "empty": return ft === "number" ? (v == null) : ft === "list" ? !(Array.isArray(v) && v.length) : S(v).trim() === "";

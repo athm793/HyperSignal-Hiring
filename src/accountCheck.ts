@@ -10,8 +10,8 @@ import { hcCooldownWait, gateDescConcurrency } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { discoverAndCacheAts, atsAdapter } from "./sources/ats.ts";
 import { normalizeOrgDomain, isDomainShaped } from "./normalize.ts";
-import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin, dbTransaction } from "./db.ts";
-import { evaluate } from "./matcher.ts";
+import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin, dbTransaction, rawDescription } from "./db.ts";
+import { evaluate, specNeedsDescription } from "./matcher.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
 
 const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 8));  // parallel browser sessions
@@ -89,6 +89,7 @@ export interface AccountHit {
   location: string | null; state: string | null; remote: boolean;
   posted_at: string | null; status: string; url: string; source: string;
   ats: string | null; industry: unknown; seniority: unknown; reason: string;
+  matchedOn?: import("./types.ts").MatchedOn[]; // what matched where (term + field)
   description?: string | null;       // full job description (only when scrapeDescriptions is on)
   hc_url?: string | null;            // hiring.cafe detail URL (for description scraping)
 }
@@ -98,14 +99,15 @@ export interface CompanyResult { input: string; matched: number; companyNames: s
   errors?: string[] }
 
 /** Build an AccountHit from a matched RawJob. `input` is the user's row (a normalized domain). */
-function toHit(input: string, j: RawJob, reason: string): AccountHit {
+function toHit(input: string, j: RawJob, reason: string, matchedOn?: import("./types.ts").MatchedOn[]): AccountHit {
   const raw = (j.raw ?? {}) as Record<string, unknown>;
   return {
     input_company: input, matched_company: j.company, title: j.title,
     location: j.location, state: j.state, remote: j.remote, posted_at: j.postedAt,
     status: j.status ?? "open", url: j.url, source: j.source,
     ats: (raw.ats as string) ?? null, industry: raw.industry ?? null, seniority: raw.seniority ?? null,
-    reason, description: (raw.description as string) ?? null, hc_url: (raw.hc_url as string) ?? null,
+    reason, ...(matchedOn?.length ? { matchedOn } : {}),
+    description: (raw.description as string) ?? null, hc_url: (raw.hc_url as string) ?? null,
   };
 }
 
@@ -139,6 +141,11 @@ export async function runAccountCheck(
   const control = opts.control;
   const onProgress = opts.onProgress;
   const scrapeDesc = !!opts.scrapeDescriptions;
+  // When the filters MATCH on description/technology, the JD must be attached BEFORE the matcher runs,
+  // or a body-only keyword can never match (this path only scraped descriptions for already-matched
+  // jobs). needDesc forces the full-JD pass regardless of the display-only scrapeDescriptions option.
+  const needDesc = specNeedsDescription(search);
+  const fetchDesc = scrapeDesc || needDesc;
   const client = searchClient(search);
   // THE CACHE KEY IS WHAT CHANGES THE FETCHED BYTES — nothing else.
   //
@@ -158,7 +165,9 @@ export async function runAccountCheck(
   //
   // Keywords and excludes are absent for the RIGHT reason: cache hits go through record(), which
   // runs the matcher, so changing them re-filters the cached jobs correctly with no refetch.
-  const fetchShape = `p${maxPages}|d${scrapeDesc ? 1 : 0}`;
+  // fetchDesc (not scrapeDesc) keys the cache: a description-matching run fetches bodies a plain run
+  // did not, so it must not replay a body-less cached entry (which would drop its body-only matches).
+  const fetchShape = `p${maxPages}|d${fetchDesc ? 1 : 0}`;
   const facetKey = createHash("sha1").update(fetchShape).digest("hex").slice(0, 16);
 
   // de-dupe input rows → cache keys, normalizing each to its bare registrable domain
@@ -186,7 +195,7 @@ export async function runAccountCheck(
   // Report the rejected lines straight away — already decided, and counted in `total`, so holding them
   // back would leave the progress bar permanently short of its own total.
   if (rejected.length) { done += rejected.length; onProgress?.({ checked: done, total, found, totalHits, newHits: [] }); }
-  let descBudget = scrapeDesc ? DESC_MAX : 0; // per-run ceiling on detail-page fetches
+  let descBudget = fetchDesc ? DESC_MAX : 0; // per-run ceiling on detail-page fetches
 
   // Turn a domain's jobs into its result (matcher applies role/seniority/date/geo/keyword filters).
   const record = async (it: AcItem, jobs: RawJob[], errors: string[] = []): Promise<AccountHit[]> => {
@@ -221,13 +230,17 @@ export async function runAccountCheck(
     const names = new Set<string>();
     const seen = new Set<string>(); // collapse the same posting listed twice (e.g. two ATS boards)
     for (const j of jobs) {
+      // Give the matcher a body to read, same as ingest.ts: a full JD if one was scraped, else the text
+      // composed from the posting's structured facets. Without this, hcorg rows reach the matcher with a
+      // null description and a body-only keyword can never match. (ATS rows already carry a full JD.)
+      if (j.description == null) j.description = rawDescription(JSON.stringify(j.raw ?? null));
       const m = evaluate(j, client, { orgScoped: false }); // jobs are already the queried domain's
       if (!m) continue;
       const dedupKey = (j.url || j.externalId || `${j.company}|${j.title}|${j.location}`).toLowerCase();
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
       if (j.company) names.add(j.company);
-      hits.push(toHit(it.name, j, m.matchReason));
+      hits.push(toHit(it.name, j, m.matchReason, m.matchedOn));
     }
     results.set(it.key, { input: it.name, matched: hits.length, companyNames: [...names], hits, ...(errors.length ? { errors } : {}) });
     if (hits.length) { found++; totalHits += hits.length; }
@@ -238,11 +251,15 @@ export async function runAccountCheck(
   // in place so record()/toHit pick it up and a re-cache persists it. Deduped by detail URL,
   // concurrency-limited, capped per run, and cancellable.
   const enrichDescriptions = async (jobs: RawJob[]): Promise<void> => {
-    if (!scrapeDesc || descBudget <= 0 || control?.stopped) return;
+    if (!fetchDesc || descBudget <= 0 || control?.stopped) return;
     const targets: RawJob[] = [];
     const seenUrl = new Set<string>();
     for (const j of jobs) {
-      if (!evaluate(j, client, { orgScoped: false })) continue; // only matched jobs (domain already scoped)
+      // When the filters match on the body (needDesc), enrich BEFORE the match decision, so every job
+      // is a candidate — gating on evaluate() here is exactly what stopped body-only keywords matching.
+      // When descriptions are only for DISPLAY (scrapeDesc, no body-matching), keep the cheaper
+      // matched-only pass.
+      if (!needDesc && !evaluate(j, client, { orgScoped: false })) continue;
       const raw = (j.raw ?? {}) as Record<string, unknown>;
       const hc = raw.hc_url as string | null;
       if (!hc || raw.description) continue; // no detail URL, or already have it

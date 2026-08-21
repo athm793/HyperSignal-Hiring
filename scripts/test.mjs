@@ -56,6 +56,8 @@ const files = [
   "src/scheduler.test.ts",
   "src/server.test.ts",
   "src/matcher.test.ts",
+  "src/keywordMatch.test.ts",
+  "src/queryEval.test.ts",
   "src/orgFacets.test.ts",
   "src/config.test.ts",
   "src/sources/ats.test.ts",

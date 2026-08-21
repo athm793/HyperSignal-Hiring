@@ -27,7 +27,9 @@ test("the cache key is built from the fetch shape, not the filters", () => {
   assert.ok(m, "could not find the cache key's inputs — this test would otherwise measure nothing");
   const expr = m![1]!;
   assert.match(expr, /maxPages/, "the page limit changes what is fetched and must be in the key");
-  assert.match(expr, /scrapeDesc/, "descriptions change what is stored and must be in the key");
+  // fetchDesc = scrapeDescriptions OR a filter that MATCHES on description/technology. Either way the
+  // run fetches job bodies a plain run does not, so it must not replay a body-less cached entry.
+  assert.match(expr, /fetchDesc/, "description fetching changes what is stored and must be in the key");
 });
 
 test("no hiring.cafe filter reaches the cache key", () => {

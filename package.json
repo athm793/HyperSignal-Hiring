@@ -1,6 +1,6 @@
 {
   "name": "hypersignal-hiring",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "private": true,
   "type": "module",
   "description": "Local hiring-signal radar: watch companies, collect job postings and change signals from free public sources, and deliver them to a dashboard and webhooks.",

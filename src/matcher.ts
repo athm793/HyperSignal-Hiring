@@ -1,64 +1,69 @@
-import type { ClientConfig, HcPlace, Match, RawJob } from "./types.ts";
+import type { ClientConfig, HcPlace, Match, MatchedOn, QueryCond, QueryGroup, RawJob, SearchSpec } from "./types.ts";
 import { getFilters } from "./materialize.ts";
 import { normalizeOrgDomain } from "./normalize.ts";
 import { countryFromLocation } from "./geo.ts";
 import { orgFacetsAllowed } from "./orgFacets.ts";
 import { detectedTechNames } from "./techDetect.ts";
+import { keywordHit } from "./keywordMatch.ts";
+import { evalQueryTreeJob } from "./queryEval.ts";
 
-// Keyword haystack: title + company + location + description text (the stored/composed JD, when the
-// caller provides it). Including the description makes local keyword refinement behave like the
-// server-side search (which matches on full posting text), so multi-tenant re-evaluation doesn't
-// drop legitimate matches whose keyword only appears in the body.
-//
-// Cached per job object, because evaluate() runs once per (job × client) and descriptions average
-// 2.6 KB — building the same string N times per job was measurably the single most expensive thing in
-// a backfill (73ms of the 218ms match loop at 2 clients, and it grows linearly with client count).
-// One entry per job, collected as soon as the job is. The `desc` guard is not paranoia:
-// enrichJobDescriptions() fills job.description in AFTER that job has already been evaluated once
-// (ingest.ts), so a cache keyed on identity alone would hand back a haystack missing the body.
-const hayCache = new WeakMap<object, { desc: string | null | undefined; text: string }>();
-const hay = (job: RawJob): string => {
-  const hit = hayCache.get(job);
-  if (hit && hit.desc === job.description) return hit.text;
-  const text = `${job.title} ${job.company ?? ""} ${job.location ?? ""} ${job.description ?? ""}`.toLowerCase();
-  hayCache.set(job, { desc: job.description, text });
-  return text;
-};
+export { keywordHit }; // re-exported for callers that used matcher.keywordHit historically
 
-// Keyword matching was a raw `text.includes(kw)`, which is substring matching, and substring matching
-// on short keywords is catastrophic in both directions:
-//   include "ai" matched "maintenance", "retail", "email", "chain", "trainer"
-//   exclude "sr" dropped every posting mentioning "Israel"
-// — measured on a real title: "Senior Maintenance Technician - Retail, email chain trainer, Israel"
-// substring-matches BOTH "ai" and "sr". A user who types a two-letter keyword gets a wildly wrong
-// result set with nothing anywhere saying so.
-//
-// The rule below is deliberately NOT plain whole-word matching, because prefix matching is genuinely
-// wanted for longer terms: "react" should find "ReactJS" and "React Native", "kubernet" should find
-// "Kubernetes". So:
-//   • 1-3 characters  -> whole word.  "ai" hits "AI Engineer", never "maintenance".
-//   • 4+ characters   -> word-start.  "react" hits "reactjs"; "ai" can't reach in from a word's middle.
-// A keyword starting with punctuation (".net", "c++") gets no leading boundary, since \b before a
-// non-word character means the opposite of what is intended there.
-//
-// Honest limit: "java" (4) still prefix-matches "javascript". That is the pre-existing behaviour and
-// the boundary between "helpful stemming" and "wrong result" is a judgement call, not a fact — this
-// change fixes the unambiguous half (a keyword matching the MIDDLE of an unrelated word) and leaves
-// the arguable half alone rather than guessing at intent.
-const kwCache = new Map<string, RegExp>();
-function keywordRe(kw: string): RegExp {
-  let re = kwCache.get(kw);
-  if (!re) {
-    const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const lead = /^\w/.test(kw) ? "\\b" : "";
-    const tail = kw.length <= 3 && /\w$/.test(kw) ? "\\b" : "";
-    re = new RegExp(`${lead}${esc}${tail}`, "i");
-    kwCache.set(kw, re);
+/** Would this search's MATCH decision read a job's description body? True when it filters on include
+ *  keywords that aren't Title-only, on technologies (detected from title+description), or on a
+ *  matchFilter that names description/anytext/tech. The /org and account-check paths use this to
+ *  decide whether to pre-attach the full JD BEFORE matching — otherwise a body-only keyword can never
+ *  match, because those paths only scrape descriptions for already-matched jobs. Exclude keywords are
+ *  deliberately not counted: a missed exclude keeps an extra job (mild), and "exclude anywhere" is
+ *  common enough that counting it would force a description fetch on almost every run. */
+export function specNeedsDescription(search: SearchSpec | undefined | null): boolean {
+  if (!search) return false;
+  if ((search.keywords ?? []).some(Boolean) && (search.keywordScope ?? "anywhere") !== "title") return true;
+  if ((search.technologies ?? []).some(Boolean)) return true;
+  const tree = search.matchFilter;
+  if (tree) {
+    const scan = (n: QueryCond | QueryGroup): boolean => Array.isArray((n as QueryGroup).children)
+      ? (n as QueryGroup).children.some(scan)
+      : ["description", "anytext", "tech"].includes((n as QueryCond).field);
+    if (Array.isArray(tree.children) && tree.children.some(scan)) return true;
   }
-  return re;
+  return false;
 }
-/** Does `text` contain `kw` as a real term rather than as a fragment inside another word? */
-export const keywordHit = (text: string, kw: string): boolean => !!kw && keywordRe(kw).test(text);
+
+type KwScope = "anywhere" | "title" | "description";
+
+// Per-job lowercased field bundle. Keyword scope needs the fields SEPARATELY (title-only vs
+// description-only vs everywhere), and "what matched where" needs to know which field a term hit —
+// so the old single-string haystack becomes a small bundle. Cached per job object exactly as before:
+// evaluate() runs once per (job × client) and descriptions average 2.6 KB, so rebuilding these
+// strings per client was the single most expensive thing in a backfill. The `desc` guard is not
+// paranoia: enrichJobDescriptions() (ingest.ts) fills job.description in AFTER the first evaluation,
+// so a cache keyed on identity alone would hand back a bundle missing the body.
+interface Hay { desc: string | null | undefined; title: string; company: string; location: string; description: string; all: string; }
+const hayCache = new WeakMap<object, Hay>();
+function hayOf(job: RawJob): Hay {
+  const hit = hayCache.get(job);
+  if (hit && hit.desc === job.description) return hit;
+  const title = (job.title ?? "").toLowerCase();
+  const company = (job.company ?? "").toLowerCase();
+  const location = (job.location ?? "").toLowerCase();
+  const description = (job.description ?? "").toLowerCase();
+  const all = `${title} ${company} ${location} ${description}`;
+  const h: Hay = { desc: job.description, title, company, location, description, all };
+  hayCache.set(job, h);
+  return h;
+}
+/** The text an include/exclude keyword tests against, given its scope. "anywhere" = the whole
+ *  posting (title + company + location + description); "title"/"description" scope to that one field. */
+const scopedText = (h: Hay, scope: KwScope): string =>
+  scope === "title" ? h.title : scope === "description" ? h.description : h.all;
+/** The (field, text) pairs a scope covers — used to record WHICH field a keyword hit ("what matched
+ *  where"). "anywhere" reports the specific field, not a generic "anywhere". */
+function scopeFields(h: Hay, scope: KwScope): Array<[MatchedOn["field"], string]> {
+  if (scope === "title") return [["title", h.title]];
+  if (scope === "description") return [["description", h.description]];
+  return [["title", h.title], ["description", h.description], ["company", h.company], ["location", h.location]];
+}
 
 // A client's watched org-domains as a normalized Set, computed ONCE per client (cached by object
 // identity). evaluate() runs per (job, client), so without this a watchlist with N domains re-normalized
@@ -150,23 +155,26 @@ export function evaluate(
   opts: { orgScoped?: boolean; serverFiltered?: boolean } = {},
 ): Match | null {
   const f = getFilters(client);
-  const text = hay(job);
+  const h = hayOf(job);
+  const exact = f.exactMatch;
 
-  // exclude words / companies (all sources)
-  if ((f.exclude_keywords ?? []).some((k) => keywordHit(text, k))) return null;
+  // exclude words / companies (all sources). Exclude keywords honour their own scope (title/desc/anywhere).
+  if ((f.exclude_keywords ?? []).some((k) => keywordHit(scopedText(h, f.excludeKeywordScope), k, exact))) return null;
   if (job.company) {
-    const co = job.company.toLowerCase();
-    if ((f.excludeCompanies ?? []).some((c) => keywordHit(co, c))) return null;
+    const co = h.company;
+    if ((f.excludeCompanies ?? []).some((c) => keywordHit(co, c, exact))) return null;
   }
 
   // Technology gate (all sources — detection is our own layer, never done server-side): when a search
   // or watchlist requires technologies, the posting must MENTION at least one of them. This is the
   // monitor-time equivalent of the Technology quick filter — "only alert me when these companies hire
-  // for React", as a standing signal + webhook, not a manual re-filter.
+  // for React", as a standing signal + webhook, not a manual re-filter. `foundTech` is reused for the
+  // "what matched where" provenance below, so detection runs at most once per matched job.
+  let foundTech: Set<string> | null = null;
+  const detectTech = (): Set<string> => (foundTech ??= detectedTechNames(`${job.title} ${job.description ?? ""}`));
   if (f.technologies.length) {
     const want = f.technologies.map((t) => t.toLowerCase());
-    const found = detectedTechNames(`${job.title} ${job.description ?? ""}`); // same text as ingest-time tagging
-    if (!want.some((w) => found.has(w))) return null;
+    if (!want.some((w) => detectTech().has(w))) return null;
   }
 
   const isHiringCafe = job.source === "hiringcafe"; // exact: org pages ("hcorg") are NOT pre-filtered
@@ -208,7 +216,12 @@ export function evaluate(
   // filtering only vouches for the client whose query fetched the row — without this gate, every
   // search client silently matched every hiringcafe row any OTHER search fetched, regardless of its
   // own keywords (cross-client contamination).
-  const trustServer = isHiringCafe && !isWatchlist && opts.serverFiltered === true;
+  // A scoped or exact include-keyword requirement CANNOT be vouched for by hiring.cafe's server-side
+  // search (its searchQuery is full-text and prefix-aware — it never restricts to the title, nor does
+  // it do whole-word). So when the tracker asks for Title-only / Description-only / Exact keywords,
+  // the include refinement must run locally even on a row this client's own search fetched.
+  const scopeLocal = f.keywordScope !== "anywhere" || exact;
+  const trustServer = isHiringCafe && !isWatchlist && opts.serverFiltered === true && !scopeLocal;
   const localRefine = !trustServer;
 
   // "Posted within N days" means the PUBLISH date, on every path — checked here for ALL sources,
@@ -249,18 +262,38 @@ export function evaluate(
   // clears what no longer qualifies, which is what the rest of the prune contract already promises.
   if (!orgFacetsAllowed(job, client.search)) return null;
 
+  const kws = (f.include_keywords ?? []).filter(Boolean);
   if (localRefine) {
-    // not server-side filtered for THIS client: refine by keyword (ANY)
-    const kws = (f.include_keywords ?? []).filter(Boolean);
-    if (kws.length && !kws.some((k) => keywordHit(text, k))) return null;
+    // not server-side filtered for THIS client: refine by keyword (ANY), within its scope.
+    if (kws.length && !kws.some((k) => keywordHit(scopedText(h, f.keywordScope), k, exact))) return null;
     // Local country/state gate: org rows, watchlists, and cross-client hiringcafe rows (whose geo was
     // only vetted server-side for the client that fetched them).
     if ((isOrg || isWatchlist || isHiringCafe) && !geoAllowed(job, client.search?.locations)) return null;
   }
 
+  // Advanced matching rule (§ tracker matchFilter): a job must satisfy the saved filter tree to match.
+  // Runs on EVERY source — it is a local-only gate hiring.cafe knows nothing about. Empty tree passes.
+  if (f.matchFilter && !evalQueryTreeJob(f.matchFilter, job, detectTech)) return null;
+
   const reason = [
     isHiringCafe ? "corporate" : isOrg ? "corporate · org" : "local",
     job.remote ? "remote" : job.state ? `geo:${job.state}` : null,
   ].filter(Boolean).join(" · ");
-  return { jobId: job.id, client: client.name, matchReason: reason };
+
+  // "What matched where" — best-effort provenance, computed only for jobs that actually matched.
+  // Include keywords: record the specific field(s) each keyword hit (title/description/company/location
+  // per scope). Technologies: the wanted techs the posting mentions. matchFilter: a single "rule" chip.
+  const matchedOn: MatchedOn[] = [];
+  for (const k of kws) {
+    for (const [field, txt] of scopeFields(h, f.keywordScope)) {
+      if (keywordHit(txt, k, exact)) { matchedOn.push({ term: k, field }); break; }
+    }
+  }
+  if (f.technologies.length) {
+    const found = detectTech();
+    for (const t of f.technologies) if (found.has(t.toLowerCase())) matchedOn.push({ term: t, field: "tech" });
+  }
+  if (f.matchFilter?.children?.length) matchedOn.push({ term: "advanced rule", field: "rule" });
+
+  return { jobId: job.id, client: client.name, matchReason: reason, ...(matchedOn.length ? { matchedOn } : {}) };
 }

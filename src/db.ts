@@ -8,7 +8,8 @@ import { extractDomain, isPlatformDomain, deriveCountry, fixMojibake } from "./n
 import { currentSourceKey } from "./fetchContext.ts";
 import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
-import type { RawJob, Match } from "./types.ts";
+import type { RawJob, Match, QueryOp, QueryCond, QueryGroup } from "./types.ts";
+import { keywordHit } from "./keywordMatch.ts";
 
 const DEFAULT_DB = "data/signals.db";
 
@@ -117,6 +118,11 @@ const nullProto = <T extends object>(m: T): T => Object.assign(Object.create(nul
 // own row: it never left the "needs a domain" backlog, "Resolve all domains" looped on it forever,
 // and it therefore produced no signals at all. jslower is the same function on both sides.
 db.function("jslower", { deterministic: true }, (s: unknown) => (s == null ? null : String(s).toLowerCase()));
+// Whole-word (exact) containment for the advanced filter's "is exactly (whole word)" text operator.
+// Uses the SAME boundary rules as the matcher's exact keyword mode (src/keywordMatch.ts) so a
+// stored-job filter and a tracker's exact match agree on what "react" matches. Returns 1/0.
+db.function("jsword", { deterministic: true }, (hay: unknown, term: unknown) =>
+  hay == null || term == null ? 0 : (keywordHit(String(hay), String(term), true) ? 1 : 0));
 
 // One-shot markers for work that must happen exactly once (a backfill), so it is not re-attempted —
 // or worse, re-scanned to find nothing — on every subsequent boot. See dbMigrate() at the bottom of
@@ -148,6 +154,7 @@ db.exec(`
     job_id TEXT NOT NULL REFERENCES raw_jobs(id),
     client TEXT NOT NULL,
     match_reason TEXT,
+    matched_on TEXT,
     delivered INTEGER DEFAULT 0,
     created_at TEXT DEFAULT (datetime('now')),
     UNIQUE(job_id, client)
@@ -391,6 +398,8 @@ reconcileOrphanedRuns();
 {
   const cols = db.prepare("PRAGMA table_info(matches)").all() as { name: string }[];
   if (!cols.some((c) => c.name === "dismissed")) db.exec("ALTER TABLE matches ADD COLUMN dismissed INTEGER DEFAULT 0");
+  // "What matched where" provenance (JSON array of {term,field}); nullable, older rows just render nothing.
+  if (!cols.some((c) => c.name === "matched_on")) db.exec("ALTER TABLE matches ADD COLUMN matched_on TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS idx_matches_dismissed ON matches(dismissed)");
 }
 
@@ -2546,12 +2555,12 @@ export function dbTagJobOrigin(jobId: string, origin: string): void {
 }
 
 const insertMatch = db.prepare(`
-  INSERT OR IGNORE INTO matches (job_id, client, match_reason) VALUES (?, ?, ?)
+  INSERT OR IGNORE INTO matches (job_id, client, match_reason, matched_on) VALUES (?, ?, ?, ?)
 `);
 
 /** Record a match. Returns true if newly inserted for this (job, client). */
 export function upsertMatch(m: Match): boolean {
-  const res = insertMatch.run(m.jobId, m.client, m.matchReason);
+  const res = insertMatch.run(m.jobId, m.client, m.matchReason, m.matchedOn?.length ? JSON.stringify(m.matchedOn) : null);
   return res.changes > 0;
 }
 
@@ -2679,10 +2688,9 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
 // The client sends a tree of groups/conditions. We ONLY ever emit SQL from this fixed field registry + op
 // set, and EVERY value is a bound parameter — the client never supplies SQL text. Unknown field/op or an
 // over-sized/over-nested tree throws (callers return 400). Used by the matches view AND the Jobs database.
-export type QueryOp =
-  | "contains" | "ncontains" | "eq" | "neq" | "empty" | "nempty"
-  | "is" | "isnot" | "anyof" | "noneof" | "istrue" | "isfalse" | "withindays" | "olderdays"
-  | "gte" | "lte" | "between" | "has" | "nhas" | "matches" | "nmatches";
+// QueryOp/QueryCond/QueryGroup are the canonical shapes in ./types.ts; re-exported here so existing
+// importers (server.ts) keep resolving them from db.ts unchanged.
+export type { QueryOp, QueryCond, QueryGroup };
 
 // Sanitize a user string into a SAFE FTS5 MATCH query. FTS5 MATCH has its own syntax (AND/OR/NOT,
 // quotes, prefix `*`, column filters) — passing raw user text would let a stray quote or operator
@@ -2706,9 +2714,6 @@ export function sanitizeFts(input: string): string | null {
   while (out.length && ["OR", "AND", "NOT"].includes(out[out.length - 1]!)) out.pop();
   return out.length ? out.join(" ") : null;
 }
-export interface QueryCond { field: string; op: QueryOp; value?: string | number | string[]; }
-export interface QueryGroup { combinator: "AND" | "OR"; children: Array<QueryCond | QueryGroup>; caseSensitive?: boolean; }
-
 type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list" | "fts" | "tech";
 // json_extract expressions read the rich facet set stored on every hiring.cafe/ATS job's raw payload.
 // sortMap() (null prototype) for the same reason as every other lookup gate in this file, and
@@ -2748,7 +2753,7 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = nullProto({
   monitor: { expr: "", type: "monitor" }, // special: compiles to an EXISTS over matches.client
 });
 const OPS_BY_TYPE: Record<FieldType, ReadonlySet<QueryOp>> = nullProto({
-  text: new Set(["contains", "ncontains", "eq", "neq", "empty", "nempty", "matches", "nmatches"]),
+  text: new Set(["contains", "ncontains", "containsany", "ncontainsany", "word", "nword", "eq", "neq", "empty", "nempty", "matches", "nmatches"]),
   enum: new Set(["is", "isnot", "anyof", "noneof", "empty", "nempty"]),
   bool: new Set(["istrue", "isfalse"]),
   date: new Set(["withindays", "olderdays"]),
@@ -2839,6 +2844,17 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
   switch (c.op) {
     case "contains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `instr(${E}, ?) > 0` : `instr(jslower(${E}), ?) > 0`; }
     case "ncontains": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR instr(${E}, ?) = 0)` : `(${E} IS NULL OR instr(jslower(${E}), ?) = 0)`; }
+    // Whole-word (exact) contains via the jsword() function — same boundary rules as the matcher's
+    // exact keyword mode. Case-insensitivity is handled inside keywordHit (regex /i), so no jslower.
+    case "word": { const v = String(c.value ?? ""); out.push(v); return `jsword(${E}, ?) = 1`; }
+    case "nword": { const v = String(c.value ?? ""); out.push(v); return `(${E} IS NULL OR jsword(${E}, ?) = 0)`; }
+    // Contains ANY / NONE of several values (one condition, multiple needles — the Clay "contains any of").
+    case "containsany": case "ncontainsany": {
+      const vs = arr(c.value); if (!vs.length) return "1=1";
+      const parts = vs.map((v) => { out.push(cs ? v : v.toLowerCase()); return cs ? `instr(${E}, ?) > 0` : `instr(jslower(${E}), ?) > 0`; });
+      const any = `(${parts.join(" OR ")})`;
+      return c.op === "containsany" ? any : `(${E} IS NULL OR NOT ${any})`;
+    }
     case "eq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `${E} = ?` : `jslower(${E}) = ?`; }
     case "neq": { const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase()); return cs ? `(${E} IS NULL OR ${E} <> ?)` : `(${E} IS NULL OR jslower(${E}) <> ?)`; }
     case "empty": return `(${E} IS NULL OR TRIM(${E}) = '')`;
@@ -3066,14 +3082,14 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
     const ph = slice.map(() => "?").join(",");
     const rowSql = opts.grouped
       ? `
-      SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.created_at) as matchedAt,
+      SELECT GROUP_CONCAT(DISTINCT m.client) as clients, MAX(m.match_reason) as matchReason, MAX(m.matched_on) as matchedOn, MAX(m.created_at) as matchedAt,
              j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
              j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
       FROM matches m JOIN raw_jobs j ON j.id = m.job_id
       ${clause} AND j.id IN (${ph})
       GROUP BY j.id`
       : `
-      SELECT m.rowid AS _k, m.client, m.match_reason as matchReason, m.created_at as matchedAt,
+      SELECT m.rowid AS _k, m.client, m.match_reason as matchReason, m.matched_on as matchedOn, m.created_at as matchedAt,
              j.id, j.source, j.title, j.company, j.location, j.state, j.remote, j.url, j.posted_at as postedAt,
              j.domain, j.status, j.last_seen_at as lastSeenAt, j.description AS description, ${FACET_COLS}
       FROM matches m JOIN raw_jobs j ON j.id = m.job_id
@@ -3233,7 +3249,10 @@ export function dbAdminJobs(f: AdminJobFilter): Array<Record<string, unknown>> {
     `SELECT j.id, j.source, j.external_id AS externalId, j.title, j.company, j.location, j.state, j.remote,
             j.url, j.posted_at AS postedAt, j.seen_at AS seenAt, j.domain, j.status, j.last_seen_at AS lastSeenAt, j.description AS description, ${FACET_COLS},
             (SELECT COUNT(*) FROM matches m WHERE m.job_id = j.id) AS matchCount,
-            (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients
+            (SELECT GROUP_CONCAT(DISTINCT m.client) FROM matches m WHERE m.job_id = j.id) AS clients,
+            -- "What matched where" across every monitor that matched this job: each match's provenance
+            -- JSON, joined by CHAR(30) (never appears in JSON) for the client to parse + union.
+            (SELECT GROUP_CONCAT(m.matched_on, char(30)) FROM matches m WHERE m.job_id = j.id AND m.matched_on IS NOT NULL) AS matchedOnAll
      FROM raw_jobs j ${clause} ORDER BY ${col} ${dir} NULLS LAST, j.id DESC LIMIT ${limit} OFFSET ${offset}`,
   ).all(...params) as Array<Record<string, unknown>>; // description is a stored column now
   return rows;

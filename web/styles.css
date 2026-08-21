@@ -239,6 +239,16 @@
   td.company { color: var(--ink); font-weight: 500; }
   td.company .none { color: var(--faint); font-weight: 400; }
   .reason { color: var(--muted); font-size: 12px; }
+  /* "What matched": one line per matched term — a small field label + the term shown in context in the
+     job's own text, with the hit highlighted. */
+  .mw-where { display: flex; flex-direction: column; gap: 4px; }
+  .mw-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .mw-f { flex: 0 0 auto; font-size: 9px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; color: var(--accent);
+    background: var(--accent-soft, rgba(15,118,110,.1)); border-radius: 3px; padding: 1px 4px; align-self: center; }
+  .mw-snip { font-size: 11.5px; color: var(--muted); line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  mark.mw-hit { background: #fde68a; color: #111; border-radius: 2px; padding: 0 1px; font-weight: 600; }
+  .mw-cell { max-width: 320px; }
+  .reason-plain { color: var(--muted); font-size: 12px; }
   .hide-client .col-client { display: none; }
 
   .chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
@@ -906,15 +916,32 @@
   .adv-badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px;
     background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 700; }
   /* Advanced-filter visual builder (inside the qb drawer) */
-  .qb-group { border: 1px solid var(--line2); border-radius: 12px; padding: 10px; background: #fcfcfd; }
-  .qb-group .qb-group { background: #fff; margin-top: 8px; }
-  .qb-ghead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-  .qb-comb { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .qb-comb button { border: none; background: var(--card); color: var(--muted); font-size: 11.5px; font-weight: 700; padding: 5px 11px; cursor: pointer; }
-  .qb-comb button.active { background: var(--accent); color: #fff; }
-  .qb-ghint { font-size: 11.5px; color: var(--faint); }
-  .qb-kids { display: flex; flex-direction: column; gap: 8px; }
-  .qb-cond { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  /* Clay-style linear builder */
+  .qb-group { display: flex; flex-direction: column; gap: 8px; }
+  .qb-group.qb-nested { border-left: 2px solid var(--line2); padding-left: 12px; margin-left: 6px; gap: 8px; }
+  .qb-line { display: flex; align-items: flex-start; gap: 10px; }
+  .qb-conn { flex: 0 0 52px; padding-top: 7px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: right; }
+  .qb-conn-sel { font: inherit; font-size: 12px; font-weight: 600; color: var(--accent); border: 1px solid var(--line); border-radius: 7px; background: var(--card); padding: 3px 6px; cursor: pointer; }
+  .qb-fieldwrap { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: var(--card); min-width: 0; }
+  .qb-typebadge { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 0 5px; font-size: 10.5px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); background: var(--bg); border-right: 1px solid var(--line); }
+  .qb-fieldwrap .qb-field { border: none !important; border-radius: 0 !important; min-width: 120px; }
+  .qb-cond { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+  /* On the wider filter drawer, keep each condition on one line (Clay-style). Native <select>s are
+     auto-upgraded to on-design ".od" dropdowns, so the width rules target the .od wrapper, not the
+     hidden native control. */
+  #qbDrawer { width: 680px; }
+  #qbDrawer .qb-cond { flex-wrap: nowrap; }
+  /* Field: the badge + field dropdown, a fixed block that doesn't grow. */
+  #qbDrawer .qb-fieldwrap { flex: 0 0 auto; }
+  #qbDrawer .qb-fieldwrap > .od, #qbDrawer .qb-fieldwrap .qb-field { flex: 0 0 auto; width: 150px; min-width: 150px; }
+  /* Operator (a direct-child .od of the row): sizes to its content, capped so long labels fit without
+     stretching the whole row — this was the "absurdly long middle dropdown". */
+  #qbDrawer .qb-cond > .od { flex: 0 0 auto; width: 168px; min-width: 168px; }
+  /* The VALUE is the one control that fills the remaining width; the remove × sits right after it,
+     never pushed to the far edge by an auto margin (that margin was eating the row into a big void). */
+  #qbDrawer .qb-cond > .qb-val, #qbDrawer .qb-cond > .qb-msval, #qbDrawer .qb-cond > .qb-tech { flex: 1 1 auto; min-width: 90px; }
+  #qbDrawer .qb-cond > .qb-tech .qb-val { width: 100%; }
+  #qbDrawer .qb-cond .qb-rm { margin-left: 0; }
   /* `font: inherit` first — these set font-size but never font-family, so they fell back to the
      browser default (Arial) beside the app's own stack. Radius 9px and min-height match the .od-btn
      siblings sitting in the same row, which were 30px/9px against this control's 28px/8px. */
@@ -923,9 +950,28 @@
   .qb-msval { flex: 1; min-width: 140px; } .qb-msval .ms-btn { width: 100%; justify-content: space-between; }
   .qb-rm { margin-left: auto; background: none; border: none; color: var(--faint); cursor: pointer; font-size: 14px; font-weight: 700; padding: 2px 6px; border-radius: 6px; }
   .qb-rm:hover { color: #b91c1c; background: #fef2f2; }
-  .qb-add { display: flex; gap: 8px; margin-top: 10px; }
-  .qb-add button { background: none; border: 1px dashed var(--line); color: var(--accent); font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
-  .qb-add button:hover { background: var(--bg); border-style: solid; }
+  .qb-add { display: flex; gap: 14px; margin-top: 4px; padding-left: 62px; }
+  .qb-nested .qb-add { padding-left: 0; }
+  .qb-addbtn { background: none; border: none; color: var(--accent); font-size: 12.5px; font-weight: 600; padding: 4px 0; cursor: pointer; }
+  .qb-addbtn:hover { text-decoration: underline; }
+  .qb-rmgroup { color: var(--faint); margin-left: auto; }
+  .qb-rmgroup:hover { color: #b91c1c; }
+  .qb-empty { padding-left: 62px; }
+  .mf-row { display: flex; align-items: center; gap: 12px; }
+  /* Simple (grandma-proof) filter mode */
+  .qb-modes.hc-mode { display: inline-flex; margin-bottom: 12px; }
+  .qb-simple-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  .qb-anyall.hc-mode { gap: 2px; padding: 2px; }
+  .qb-anyall.hc-mode button { padding: 4px 12px; font-size: 12px; border-radius: 6px; }
+  .qb-starters { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
+  .qb-starter { background: var(--bg); border: 1px solid var(--line); color: var(--ink); font-size: 12px; font-weight: 600;
+    padding: 5px 11px; border-radius: 999px; cursor: pointer; }
+  .qb-starter:hover { border-color: var(--accent); color: var(--accent); }
+  .qb-starter:active { transform: translateY(1px); }
+  #qbSimpleRows { display: flex; flex-direction: column; gap: 8px; }
+  .qb-srow { background: #fcfcfd; border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; }
+  .qb-empty { font-size: 12.5px; color: var(--faint); padding: 12px; border: 1px dashed var(--line); border-radius: 10px; text-align: center; }
+  .qb-add-simple { margin-top: 12px; }
 
   /* full-screen startup / shutdown loading overlays */
   .app-overlay { position: fixed; inset: 0; z-index: 500; background: var(--bg); display: grid; place-items: center; transition: opacity .4s ease; }
@@ -1242,6 +1288,11 @@
   .hc-mode button { border: none; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 8px 13px; border-radius: 7px; cursor: pointer; }
   .hc-mode button.active { background: #fff; color: var(--accent); border: 1px solid var(--line2); }
   .hc-note { font-size: 11.5px; color: var(--faint); margin-top: 7px; }
+  /* Keyword scope + exact-match options under a keyword textarea. */
+  .kw-opts { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-top: 8px; }
+  .kw-scope.hc-mode { gap: 2px; padding: 2px; border-radius: 8px; }
+  .kw-scope.hc-mode button { font-size: 11.5px; padding: 5px 10px; border-radius: 6px; }
+  .kw-exact.check { margin: 0; font-size: 12.5px; white-space: nowrap; }
   .hc-ms .ms-btn { width: 100%; justify-content: space-between; }
   .hc-ms .ms-panel { left: 0; right: 0; min-width: 0; }
   /* location autocomplete */
