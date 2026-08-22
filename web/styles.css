@@ -115,7 +115,9 @@
     background-repeat: no-repeat; background-position: right 10px center; cursor: pointer; }
   input[type=search] { min-width: 240px; flex: 1; }
   select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .pill { background: #fff; border: 1px solid var(--line); border-radius: var(--r-md); padding: 6px 11px; font-size: 12.5px; font-family: inherit; cursor: pointer; color: var(--ink); transition: background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast); }
+  /* Pills are toolbar controls too: drive them off --control-h (min-height only ever raises a short
+     one) so .ms-btn/.adv-btn/etc. line up with the select/.od-btn triggers beside them. */
+  .pill { background: #fff; border: 1px solid var(--line); border-radius: var(--r-md); padding: 6px 11px; min-height: var(--control-h); box-sizing: border-box; display: inline-flex; align-items: center; font-size: 12.5px; font-family: inherit; cursor: pointer; color: var(--ink); transition: background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast); }
   .pill:hover { border-color: var(--line-strong); background: var(--bg); }
   .pill:active:not(:disabled), .btn:active:not(:disabled), .pager button:active:not(:disabled), .seg button:active { transform: translateY(1px); }
   /* The stylesheet defined 7 :active selectors against 68 :hover ones, so 142 controls on a single

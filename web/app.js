@@ -1774,7 +1774,7 @@ async function scOpenNew() {
     fetch("/api/settings").then((r) => r.json()).then((s) => !!s.companiesHouseKeySet).catch(() => true),
   ]);
   // items is NULL when the catalogue could not be fetched — the same three-outcome contract
-  // renderWlSignals and bulkRun follow. Reading .length on it threw a TypeError mid-render and left
+  // renderSignalPicker and bulkRun follow. Reading .length on it threw a TypeError mid-render and left
   // the drawer half-built with an unusable Run button. (Introduced when sigProducers gained its null
   // sentinel and this third caller was missed.)
   if (!items) {
@@ -3817,7 +3817,7 @@ function buildTechPicker(containerId, sel) {
   };
   paintChips();
 }
-let edTechSel = [], wlTechSel = []; // selected technologies for the search + watchlist editors (read on save)
+let edTechSel = []; // selected technologies for the tracker editor (read on save)
 let edMatchFilter = null;          // the creator's optional advanced matching-rule tree (search.matchFilter)
 
 // Segmented button group (.hc-mode) as a value picker. Reads/writes the pressed button via data-v,
@@ -3874,6 +3874,8 @@ function fillForm(c) {
   $("fBoardRemoteok").checked = boards.includes("remoteok");
   $("fBoardWwr").checked = boards.includes("wwr");
   $("fWebhook").value = c.delivery?.webhook_url || "";
+  renderSignalPicker("fSignals", c.signals || []);
+  renderSigRoutes("fSigRoutes", c.signal_webhooks);
   fillHcFilters("f", s);
 }
 
@@ -3901,7 +3903,9 @@ function collectForm() {
       ...collectHcFilters("f"),
     },
     schedule: readScheduleBuilder("fSchedule"),
+    signals: selectedSignals("fSignals"),
     delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
+    signal_webhooks: collectSigWebhooks("fSigRoutes"),
   };
 }
 
@@ -4151,20 +4155,18 @@ async function testWebhook() {
 }
 
 $("newBtn").onclick = () => openEditor(null); // one unified creator for every tracker type
-// Route Edit by the SELECTED tracker's own kind (state.kind is now "all" in the merged view). A
-// watchlist keeps its dedicated editor, which manages signal-producer settings the search editor
-// doesn't, so editing one here can't silently drop them. New trackers use the unified creator.
+// Create AND edit both go through the one unified drawer for every tracker kind. The unified drawer
+// now carries the full field set — keyword scope, exact-match, advanced matching rules, the signal
+// producers and per-signal routes — so a watchlist opened here keeps every setting instead of the
+// old split where a search-vs-watchlist editor each had fields the other lacked.
 $("editBtn").onclick = () => {
   if (!state.client) return;
-  const c = CONFIGS.find(x => x.name === state.client);
-  (c?.kind === "watchlist") ? openWatchlist(state.client) : openEditor(state.client);
+  openEditor(state.client);
 };
 $("drawerClose").onclick = closeEditor; $("cancelBtn").onclick = closeEditor; $("drawerBg").onclick = closeEditor;
 $("saveBtn").onclick = saveClient; $("deleteBtn").onclick = deleteClient; $("testWebhook").onclick = testWebhook;
 
 // ---- Account Monitoring: watchlist editor (domains + role filter + cadence + webhook) ----
-let wlEditing = null;
-const wlMsg = (t, err) => { const m = $("wlMsg"); m.textContent = t; m.className = "msg " + (err ? "err" : "ok"); };
 // Mirror of src/normalize.ts normalizeOrgDomain — reduce any URL/host to its bare registrable domain
 // (strip scheme/path/port + common job/careers subdomains), never below 2 labels (ccTLD-safe).
 const DOMAIN_STRIP = new Set(["www","jobs","job","careers","career","apply","applications","work","working","join","boards","board","go","get","hire","hiring","talent","recruiting","recruit","people","app"]);
@@ -4178,51 +4180,7 @@ function normDomain(input) {
   return parts.join(".");
 }
 const wlSplitDomains = (text) => [...new Set((text || "").split(/[\s,;]+/).map(normDomain).filter(Boolean))];
-function wlUpdateCount() {
-  const n = wlSplitDomains($("wlDomains").value).length;
-  const el = $("wlCount");
-  // Over the limit is stated HERE, where the list is, rather than only on save. Finding out that a
-  // 12,000-row paste is refused after filling in the rest of the form is the worst place to learn it.
-  if (n > DOMAIN_CAP) {
-    el.innerHTML = `<b>${fmtNum(n)} domains — ${fmtNum(n - DOMAIN_CAP)} over the ${fmtNum(DOMAIN_CAP)} limit.</b> `
-      + `Remove some, or split this into more than one monitor. Nothing is dropped for you: which companies matter is your call.`;
-    el.style.color = "var(--danger)";
-  } else {
-    el.textContent = n ? `${fmtNum(n)} domain${n === 1 ? "" : "s"} to watch${n > DOMAIN_CAP * 0.6 ? ` · limit ${fmtNum(DOMAIN_CAP)}` : ""}` : "No domains yet";
-    el.style.color = "";
-  }
-}
-$("wlDomains").oninput = wlUpdateCount;
-wireDrop("wlDrop", "wlFile");
-$("wlFile").onchange = async () => {
-  const f = $("wlFile").files[0]; if (!f) return;
-  const rows = acParseCSV(await f.text());
-  if (!rows.length) return;
-  const ncol = Math.max(...rows.map(r => r.length));
-  // Prefer a header named domain/website/url/site; else the column whose cells most look like domains.
-  const head = rows[0].map(c => /domain|website|\burl\b|site/i.test(c || ""));
-  let col = head.findIndex(Boolean);
-  const looksHeader = col >= 0;
-  if (col < 0) {
-    let best = 0, bestScore = -1;
-    for (let i = 0; i < ncol; i++) {
-      const score = rows.reduce((a, r) => a + (/^[^@\s]+\.[a-z]{2,}/i.test((r[i] || "").trim()) ? 1 : 0), 0);
-      if (score > bestScore) { bestScore = score; best = i; }
-    }
-    col = best;
-  }
-  const cells = (looksHeader ? rows.slice(1) : rows).map(r => r[col] || "");
-  const domains = wlSplitDomains(cells.join("\n"));
-  $("wlDomains").value = domains.join("\n");
-  // The uploaded file is loaded WHOLE, over-limit and all, and the count below says so. Trimming it to
-  // the first 10,000 here would be a silent cap on a file the user never sees again — they would have
-  // no way to know which companies were dropped, and no say in it.
-  $("wlDrop").innerHTML = dropChosenHtml(f.name, domains.length > DOMAIN_CAP
-    ? `${fmtNum(domains.length)} domains — over the ${fmtNum(DOMAIN_CAP)} limit`
-    : `${fmtNum(domains.length)} domain${domains.length === 1 ? "" : "s"}`);
-  wlUpdateCount();
-};
-// Signal-producer catalog (for the watchlist editor's checkboxes + the Signals view) — cached.
+// Signal-producer catalog (for the tracker editor's checkboxes + the Signals view) — cached.
 let SIG_PRODUCERS = null;
 // Returns NULL when the catalogue could not be fetched — never [].
 //
@@ -4260,138 +4218,39 @@ const adRegionOptions = (sel) => adRegionItems()
 /** Human label for a stored region code ("DE" → "Germany only"). */
 const adRegionLabel = (code) => adRegionItems().find((r) => r.code === code)?.label || code;
 
-async function renderWlSignals(selected) {
-  const box = $("wlSignals"); if (!box) return;
+async function renderSignalPicker(boxId, selected) {
+  const box = $(boxId); if (!box) return;
   const items = await sigProducers();
   // Three outcomes, not two. null = we could not ask; [] = the engine genuinely offers none.
   if (!items) {
     box.innerHTML = '<span class="hint">Couldn\u2019t load the signal types — the engine may be busy. <button type="button" class="lnk" data-sig-retry>Try again</button></span>';
     const b = box.querySelector("[data-sig-retry]");
-    if (b) b.onclick = () => renderWlSignals(selected);
+    if (b) b.onclick = () => renderSignalPicker(boxId, selected);
     return;
   }
   box.innerHTML = items.length
     ? items.map((p) => `<label data-tip="${esc(p.description)}"><input type="checkbox" data-sig="${esc(p.key)}" ${selected.includes(p.key) ? "checked" : ""}/> ${esc(p.label)}</label>`).join("")
     : '<span class="hint">No signal types available.</span>';
 }
-const wlSelectedSignals = () => [...document.querySelectorAll('#wlSignals input[data-sig]:checked')].map((i) => i.dataset.sig);
+const selectedSignals = (boxId) => [...document.querySelectorAll('#' + boxId + ' input[data-sig]:checked')].map((i) => i.dataset.sig);
 
-async function openWatchlist(name) {
-  wlEditing = name;
-  $("wlTitle").textContent = name ? "Edit watchlist · " + name : "New watchlist";
-  $("wlDelete").style.display = name ? "inline-flex" : "none";
-  $("wlMsg").textContent = "";
-  $("wlDrop").innerHTML = dropDefaultHtml('we auto-pick the domain/website column');
-  let wlSignalsSel = [];
-  if (name) {
-    let c;
-    try { c = await (await fetch("/api/clients/" + encodeURIComponent(name))).json(); }
-    catch { toast("Couldn't load that watchlist — the engine may be restarting.", true); return; }
-    const s = c.search || {};
-    $("wlName").value = c.name || "";
-    $("wlActive").checked = c.active !== false;
-    $("wlDomains").value = (s.orgDomains || []).join("\n");
-    $("wlKeywords").value = (s.keywords || []).join("\n");
-    $("wlExclude").value = (s.exclude || []).join("\n");
-    wlTechSel = (s.technologies || []).slice();
-    wlSignalsSel = (c.signals || []).slice();
-    $("wlSince").value = String(s.datePostedDays || 0);
-    // absent means ON — ingest.ts gates on `useAts !== false`, so an older watchlist saved before
-    // this control existed keeps the behaviour it has always had.
-    $("wlUseAts").checked = s.useAts !== false;
-    renderScheduleBuilder("wlSchedule", c.schedule || cronToSchedule(c.refreshCron || "0 */6 * * *"));
-    $("wlWebhook").value = c.delivery?.webhook_url || "";
-    renderWlSigRoutes(c.signal_webhooks);
-  } else {
-    $("wlName").value = ""; $("wlDomains").value = ""; $("wlKeywords").value = ""; $("wlExclude").value = "";
-    wlTechSel = [];
-    $("wlSince").value = "0"; renderScheduleBuilder("wlSchedule", { mode: "interval", every: 6, unit: "hour" }); $("wlWebhook").value = ""; $("wlActive").checked = true;
-    $("wlUseAts").checked = true;   // a new watchlist reads the company's own board by default
-    renderWlSigRoutes({});
-  }
-  buildTechPicker("wlTechPicker", wlTechSel);
-  renderWlSignals(wlSignalsSel);
-  wlUpdateCount();
-  openDrawer("wlBg", "wlDrawer", closeWatchlist);
-}
-const closeWatchlist = () => { closeDrawer("wlBg", "wlDrawer"); };
-function collectWatchlist() {
-  return {
-    name: $("wlName").value.trim(), active: $("wlActive").checked, kind: "watchlist",
-    search: {
-      keywords: lines("wlKeywords"), exclude: lines("wlExclude"),
-      technologies: wlTechSel.slice(),
-      orgDomains: wlSplitDomains($("wlDomains").value),
-      // ingest.ts reads `useAts !== false`, so ON is the default and only an explicit false
-      // disables it. Honoured since the ATS sources were added; it just never had a control.
-      useAts: $("wlUseAts").checked,
-      datePostedDays: Number($("wlSince").value) || 0, searchDepth: "deep",
-    },
-    schedule: readScheduleBuilder("wlSchedule"),
-    signals: wlSelectedSignals(),
-    delivery: { webhook_url: $("wlWebhook").value.trim(), mode: "realtime" },
-    signal_webhooks: collectSigWebhooks(),
-  };
-}
 // Per-signal-type webhook routing (watchlist): a URL per signal family; non-empty ones override the
 // default webhook for that family. Keys are signal FAMILIES (first segment of the type).
 const SIGNAL_ROUTE_FAMILIES = [
   ["funding", "Funding (SEC)"], ["warn", "Layoffs (WARN)"], ["ads", "Meta ads"], ["velocity", "Hiring velocity"],
   ["news", "News"], ["ph", "Product Hunt"], ["ats", "ATS change"], ["tech", "Tech change"],
 ];
-function renderWlSigRoutes(map) {
-  const box = $("wlSigRoutes"); if (!box) return; map = map || {};
+function renderSigRoutes(boxId, map) {
+  const box = $(boxId); if (!box) return; map = map || {};
   box.innerHTML = SIGNAL_ROUTE_FAMILIES.map(([fam, label]) =>
     `<div class="wl-route"><span class="wl-route-lbl">${esc(label)}</span>
       <input type="url" data-sigwh="${fam}" value="${esc(map[fam] || "")}" placeholder="default webhook" /></div>`).join("");
 }
-function collectSigWebhooks() {
+function collectSigWebhooks(boxId) {
   const out = {};
-  document.querySelectorAll('#wlSigRoutes input[data-sigwh]').forEach((i) => { const v = i.value.trim(); if (v) out[i.dataset.sigwh] = v; });
+  document.querySelectorAll('#' + boxId + ' input[data-sigwh]').forEach((i) => { const v = i.value.trim(); if (v) out[i.dataset.sigwh] = v; });
   return out;
 }
-async function saveWatchlist() {
-  const cfg = collectWatchlist();
-  if (!cfg.name) return wlMsg("Name is required", true);
-  if (!cfg.search.orgDomains.length) return wlMsg("Add at least one domain to watch", true);
-  const editing = !!wlEditing;
-  setBtnLoading("wlSave", true, "Saving…");
-  wlMsg("Saving…", false);
-  try {
-    const res = await fetch(editing ? "/api/clients/" + encodeURIComponent(wlEditing) : "/api/clients", {
-      method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
-    const data = await res.json();
-    if (!res.ok) { wlMsg(data.error || "Save failed", true); return; }
-    wlMsg("Saved ✓", false);
-    await loadConfig();
-    if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
-    toast(editing ? `Updated "${cfg.name}"` : `Created "${cfg.name}" — press Fetch to pull postings`);
-    setTimeout(closeWatchlist, 400);
-  } catch (e) { wlMsg("Save failed: " + e.message, true); }
-  finally { setBtnLoading("wlSave", false); }
-}
-async function deleteWatchlist() {
-  if (!wlEditing) return;
-  if (!await uiConfirm(`Delete watchlist "${wlEditing}"? This removes its matches.`, { title: "Delete watchlist", confirmLabel: "Delete", danger: true })) return;
-  // mutate(), not a bare fetch: a rejected delete used to be reported to the user as a success,
-  // and the UI then acted as though the watchlist were gone.
-  if (!await mutate("/api/clients/" + encodeURIComponent(wlEditing), { method: "DELETE" }, "Could not delete that watchlist")) return;
-  if (state.client === wlEditing) { state.client = ""; localStorage.setItem("se_client", ""); }
-  closeWatchlist(); await loadConfig(); loadStats(); loadMatches({ background: true });
-}
-$("wlCloseX").onclick = closeWatchlist; $("wlCancel").onclick = closeWatchlist; $("wlBg").onclick = closeWatchlist;
-$("wlSave").onclick = saveWatchlist; $("wlDelete").onclick = deleteWatchlist;
-$("wlTest").onclick = async () => {
-  const url = $("wlWebhook").value.trim();
-  if (!url) return wlMsg("Enter a webhook URL first", true);
-  wlMsg("Sending test…", false);
-  try {
-    const res = await fetch("/api/test-webhook", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, client: $("wlName").value || "watchlist" }) });
-    const d = await res.json();
-    (res.ok && d.ok) ? wlMsg(`Test delivered (HTTP ${d.status})`, false) : wlMsg("Test failed: " + (d.error || ("HTTP " + d.status)), true);
-  } catch (e) { wlMsg("Test failed: " + e.message, true); }
-};
-
 // ---- Help banner (first-run guide; dismissible + reopenable) ----
 const HELP_KEY = "se_help_dismissed";
 // The guide is opt-in — summonable any time from the sidebar "How it works" button — so it never eats
@@ -4816,6 +4675,7 @@ function acHitRow(h) {
     <td>${h.matched_company ? esc(h.matched_company) : "—"}</td>
     <td>${role}</td>
     <td>${esc(h.location || "—")}</td>
+    <td class="reason">${matchedWhereHtml(h)}</td>
     <td>${h.status === "closed" ? '<span class="chip closed">closed</span>' : '<span class="chip open">open</span>'}</td>
     <td>${safeUrl(h.url) ? `<a href="${safeUrl(h.url)}" target="_blank" rel="noopener">view ${icon('external')}</a>` : "—"}</td></tr>`;
 }
@@ -4865,7 +4725,7 @@ function acRenderResults() {
   const page = hits.slice(acOffset, acOffset + AC_PAGE);
   body.innerHTML = page.length
     ? page.map(acHitRow).join("")
-    : `<tr class="none"><td colspan="6">${acDetail.status === "running" ? "No matching openings yet…" : advHasConds(tree) ? "No openings match the advanced filter." : "No matching openings for these companies + filters."}</td></tr>`;
+    : `<tr class="none"><td colspan="7">${acDetail.status === "running" ? "No matching openings yet…" : advHasConds(tree) ? "No openings match the advanced filter." : "No matching openings for these companies + filters."}</td></tr>`;
   wireSortHeaders("#acResHead", "data-acsort", () => acSort.key, () => acSort.dir,
     (k, d) => { acSort = { key: k, dir: d }; acOffset = 0; acRenderResults(); });
   const pager = $("acPager");
@@ -4927,13 +4787,13 @@ async function acOpenDetail(id) {
   acShow("detail");
   acDetail = { id, es: null, hits: [], status: null, counters: {} };
   $("acDName").textContent = ""; $("acDStatus").innerHTML = ""; $("acParams").innerHTML = "";
-  showTableSkeleton("acResultsBody", 6, 8);
+  showTableSkeleton("acResultsBody", 7, 8);
   let s;
   try {
     const r = await fetch("/api/account/searches/" + id);
     if (!r.ok) throw 0;
     s = await r.json();
-  } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="6">Couldn't load this check.</td></tr>`; return; }
+  } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="7">Couldn't load this check.</td></tr>`; return; }
   acDetail.status = s.status;
   acDetail.mode = (s.params && s.params.mode) || "name";
   acDetail.hits = s.hits || []; acOffset = 0;

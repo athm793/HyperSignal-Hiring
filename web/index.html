@@ -138,7 +138,7 @@
   </div>
 </section>
 <section class="view" id="viewMonitor">
-  <div class="view-head"><h2 id="monitorTitle">Client Monitoring</h2><p class="view-sub" id="monitorSub">Keyword-first: find everyone hiring for your roles, anywhere.</p></div>
+  <div class="view-head"><h2 id="monitorTitle">Monitors</h2><p class="view-sub" id="monitorSub">Every tracker you're running — keyword searches and watched account lists — in one place.</p></div>
   <div class="wrap">
   <!-- One control bar: the search/watchlist picker, every quick filter, and the actions (Fetch · Edit · New),
        all on a single wrapping line. Replaces the old horizontal tab strip (which grew unbounded with clients). -->
@@ -374,9 +374,13 @@
         <button type="button" class="linklike danger" id="fMatchFilterClear" style="display:none">Clear</button>
       </div>
     </div>
+    <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <button type="button" class="tip" aria-label="More information" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</button></div>
+    <div class="field"><div class="chkrow" id="fSignals"><span class="hint">Loading signal types…</span></div></div>
     <div class="field" id="fWebhookField">
       <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <button type="button" class="tip" aria-label="More information" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</button></label>
       <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
+      <details class="wl-routes"><summary>Route specific signals elsewhere <span class="hint">optional — send some signal types to a different webhook</span></summary>
+        <div id="fSigRoutes"></div></details>
     </div>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="fActive" checked /> Active — keep this search running</label>
   </div>
@@ -488,7 +492,7 @@
         <button class="pill adv-btn" id="acAdvBtn" data-scope="checking" data-tip="Build a deep AND/OR filter across any field">Advanced filter<span class="adv-badge" id="acAdvBadge" hidden>0</span></button>
       </div>
       <div class="ac-results" id="acResults">
-        <table class="ac fixed-cols"><colgroup><col style="width:170px"><col style="width:190px"><col><col style="width:180px"><col style="width:76px"><col style="width:60px"></colgroup><thead id="acResHead"><tr><th scope="col" data-acsort="input_company">Your account</th><th scope="col" data-acsort="matched_company">Matched company</th><th scope="col" data-acsort="title">Role</th><th scope="col" data-acsort="location">Location</th><th scope="col" data-acsort="status">Status</th><th scope="col" data-acsort="url">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
+        <table class="ac fixed-cols"><colgroup><col style="width:150px"><col style="width:160px"><col><col style="width:150px"><col><col style="width:72px"><col style="width:56px"></colgroup><thead id="acResHead"><tr><th scope="col" data-acsort="input_company">Your account</th><th scope="col" data-acsort="matched_company">Matched company</th><th scope="col" data-acsort="title">Role</th><th scope="col" data-acsort="location">Location</th><th scope="col" data-tip="Which of your keywords, technologies, or rules matched this opening, and in which field (title, description, company, location) — shown in context.">What matched</th><th scope="col" data-acsort="status">Status</th><th scope="col" data-acsort="url">Link</th></tr></thead><tbody id="acResultsBody"></tbody></table>
         <div class="pager" id="acPager" hidden>
           <span class="info" id="acPageInfo"></span>
           <div class="ctrls"><button id="acPagePrev" type="button">‹ Prev</button><span class="page" id="acPageNum"></span><button id="acPageNext" type="button">Next ›</button></div>
@@ -1027,75 +1031,6 @@
 </aside>
 
 <!-- Account Monitoring: watchlist editor (domains + role filter + cadence + webhook) -->
-<div class="drawer-bg" id="wlBg"></div>
-<aside class="drawer" id="wlDrawer" aria-hidden="true" inert>
-  <header>
-    <h2 id="wlTitle">New watchlist</h2>
-    <button class="x" id="wlCloseX" data-tip="Close" aria-label="Close">&times;</button>
-  </header>
-  <div class="body">
-    <div class="guide">Watch a fixed list of <b>company domains</b> for specific roles. Each company is looked up directly by its domain — no name guessing. New matching roles fire your webhook (and show on the dashboard). Strictly scoped to the companies you list: it never crawls the whole market.</div>
-
-    <input type="text" id="wlName" class="inline-title" placeholder="Name this watchlist…" aria-label="Watchlist name" />
-
-    <div class="sec">Domains to watch <button type="button" class="tip" aria-label="More information" data-tip="Upload normalized bare domains (e.g. stripe.com — not https://www.stripe.com/jobs) for the most accurate results: that's the exact key hiring.cafe uses per company. We auto-clean scheme, www, paths and common job/careers subdomains, but one clean bare domain per row is safest.">i</button></div>
-    <div class="field">
-      <div class="ac-drop" id="wlDrop"><svg aria-hidden="true" class="ac-drop-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><div class="ac-drop-txt"><b>Drop a CSV here</b> or click to browse<span class="rnote">we auto-pick the domain/website column</span></div></div>
-      <input type="file" id="wlFile" aria-label="Upload a CSV of domains to watch" accept=".csv,text/csv,text/plain" style="display:none" />
-      <textarea id="wlDomains" rows="5" aria-label="Domains to watch, one per line" placeholder="stripe.com&#10;notion.so&#10;fpc-global.com" style="margin-top:8px"></textarea>
-      <div class="hint" id="wlCount" style="margin-top:6px">No domains yet</div>
-      <label class="check" style="margin-top:10px"><input type="checkbox" id="wlUseAts" checked /> Also read each company's own job board <span class="hint">Greenhouse, Lever and Ashby — free, and carries full descriptions. <b>Slow to start:</b> every company is checked for a board before any job is fetched, at roughly 4 a second, so a few thousand companies means a long wait on the first run. Later runs reuse the result.</span> <button type="button" class="tip" aria-label="More information" data-tip="A company's own board is the best source there is — free, complete, and with the full job description. The cost is all up front: each company has to be probed once against every board vendor before the first job is fetched, at about 4 companies a second. 1,000 companies is about 4 minutes; 7,000 is closer to half an hour, and the counters read zero for all of it. The result is cached, so later runs skip it. Turn this off if you want results sooner and are happy with hiring.cafe's copy of the listings.">i</button></label>
-    </div>
-
-    <div class="sec">Role filter <span class="hint">applied locally to each account's openings</span></div>
-    <div class="field">
-      <label>Role keywords <span class="hint">one per line — blank = any role at the account</span></label>
-      <textarea id="wlKeywords" rows="2" placeholder="customer support&#10;sales development"></textarea>
-    </div>
-    <div class="grid2">
-      <div class="field" style="margin-bottom:0">
-        <label>Posted within</label>
-        <select id="wlSince">
-          <option value="0">Any time</option>
-          <option value="7">7 days</option>
-          <option value="14">14 days</option>
-          <option value="30">30 days</option>
-          <option value="60">60 days</option>
-        </select>
-      </div>
-    </div>
-    <div class="field">
-      <label>Check schedule <span class="hint">when this watchlist auto-fetches</span></label>
-      <div class="sched" id="wlSchedule"></div>
-    </div>
-    <div class="field">
-      <label>Exclude words <span class="hint">drop postings containing these</span></label>
-      <textarea id="wlExclude" rows="2" placeholder="senior&#10;intern"></textarea>
-    </div>
-    <div class="field">
-      <label>Required technologies <span class="hint">only alert when a watched company hires for any of these (detected in the job text)</span></label>
-      <div class="tech-pick" id="wlTechPicker"></div>
-    </div>
-
-    <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <button type="button" class="tip" aria-label="More information" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</button></div>
-    <div class="field"><div class="chkrow" id="wlSignals"><span class="hint">Loading signal types…</span></div></div>
-
-    <div class="sec">Notify</div>
-    <div class="field">
-      <label>Webhook <span class="hint">Slack/Zapier/CRM — blank = dashboard only</span></label>
-      <div class="inline"><input type="url" id="wlWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="wlTest" type="button">Test</button></div>
-    </div>
-    <details class="wl-routes"><summary>Route specific signals elsewhere <span class="hint">optional — send some signal types to a different webhook</span></summary>
-      <div id="wlSigRoutes"></div></details>
-    <label class="check" style="margin-top:8px"><input type="checkbox" id="wlActive" checked /> Active — keep this watchlist running</label>
-  </div>
-  <footer>
-    <button class="btn danger" id="wlDelete" type="button">Delete</button>
-    <button class="btn ghost" id="wlCancel" type="button">Cancel</button>
-    <button class="btn primary" id="wlSave" type="button">Save watchlist</button>
-    <span class="msg" id="wlMsg"></span>
-  </footer>
-</aside>
 
 <!-- Admin: edit a single job record -->
 <div class="drawer-bg" id="admBg"></div>
