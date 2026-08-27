@@ -10,7 +10,7 @@ import { scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { gateDescConcurrency } from "./sources/hcGate.ts";
 import { atsSourcesForDomains } from "./sources/ats.ts";
 import { Semaphore } from "./sources/browser.ts";
-import { fetchStarted, fetchSetTotal, fetchNote, fetchProgress, fetchDone, isFetching, clientKey } from "./fetchBus.ts";
+import { fetchStarted, fetchSetTotal, fetchNote, fetchProgress, fetchDone, isFetching, isStopRequested, clientKey } from "./fetchBus.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 
 // JD scrapes per source-run. DEFAULT UNLIMITED — scrape a full description for EVERY newly-matched
@@ -291,7 +291,7 @@ export interface FetchProgress {
 export async function runClientSources(
   client: ClientConfig, allClients: ClientConfig[], onProgress?: (p: FetchProgress) => void,
   opts: { scheduled?: boolean } = {},
-): Promise<{ fetched: number; fresh: number; matched: number; sources: SourceStats[]; skipped?: boolean }> {
+): Promise<{ fetched: number; fresh: number; matched: number; sources: SourceStats[]; skipped?: boolean; stopped?: boolean }> {
   // Never overlap two runs of the SAME client (e.g. a manual fetch while its scheduled one is mid-flight).
   const key = clientKey(client.name);
   if (isFetching(key)) return { fetched: 0, fresh: 0, matched: 0, sources: [], skipped: true };
@@ -317,7 +317,8 @@ export async function runClientSources(
         const fmt = (n: number) => n.toLocaleString("en-US");
         fetchNote(key, `Looking for job boards at ${fmt(orgDomains.length)} companies — no jobs are fetched until this finishes`);
         const ats = await atsSourcesForDomains(orgDomains, maxPages, "0 * * * *",
-          (done, total) => fetchNote(key, `Looking for job boards: ${fmt(done)} of ${fmt(total)} companies checked — no jobs are fetched until this finishes`));
+          (done, total) => fetchNote(key, `Looking for job boards: ${fmt(done)} of ${fmt(total)} companies checked — no jobs are fetched until this finishes`),
+          () => isStopRequested(key)); // graceful stop can interrupt discovery — the longest phase
         if (ats.length) { enabled.push(...ats); console.log(`[ats] +${ats.length} board(s) for ${client.name}`); }
       } catch (e) { console.warn(`[ats] discovery failed for ${client.name}: ${(e as Error).message}`); }
     }
@@ -348,6 +349,9 @@ export async function runClientSources(
     let next = 0;
     const worker = async () => {
       for (let i = next++; i < total; i = next++) {
+        // Graceful stop: a worker that has finished its current source stops claiming new ones, so
+        // in-flight scrapes complete and their matches persist while the queued sources are skipped.
+        if (isStopRequested(key)) break;
         const source = enabled[i]!;
         onProgress?.({ index: i, total, source: source.type, phase: "start" });
         const st = await runSource(client.name, source, allClients, opts.scheduled === true);
@@ -369,9 +373,11 @@ export async function runClientSources(
     // Every source's degradation notes roll up onto the run, so 'this fetch was incomplete' is
     // visible in the Fetch history rather than only in a console line nobody reads.
     const warnings = sources.flatMap((s) => s?.warnings ?? []);
-    fetchDone(key, { fetched, fresh, matched });
+    const stopped = isStopRequested(key);
+    if (stopped) warnings.push("Stopped by request — queued sources were skipped; partial results kept");
+    fetchDone(key, { fetched, fresh, matched }, undefined, stopped);
     dbFinishRun(runId, { fetched, fresh, matched, warnings });
-    return { fetched, fresh, matched, sources };
+    return { fetched, fresh, matched, sources, stopped };
   } catch (e) {
     fetchDone(key, { fetched, fresh, matched }, (e as Error).message);
     dbFinishRun(runId, { fetched, fresh, matched, error: (e as Error).message });

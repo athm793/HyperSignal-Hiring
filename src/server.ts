@@ -27,7 +27,7 @@ import { backfillTech } from "./techDetect.ts";
 import { getClientRaw, saveClient, deleteClient, renameClient, DOMAIN_CAP } from "./config.ts";
 import { getClients, reload, reloadAsync } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
-import { subscribeFetch, activeFetches, isFetching, isAnyFetching, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
+import { subscribeFetch, activeFetches, isFetching, isAnyFetching, requestFetchStop, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
 import { stopSchedules, getConfigWarnings } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
 import { closeTypeahead } from "./signals/metaPage.ts";
@@ -1271,6 +1271,14 @@ export function startServer(port: number): import("node:http").Server {
       })
       .catch((e) => console.warn(`[fetch:${name}] ${(e as Error).message}`));
     res.json({ started: true });
+  });
+
+  // Stop an in-progress manual/scheduled fetch gracefully — the source (or discovery domain) in flight
+  // finishes and everything already scraped is kept; queued sources are skipped. Mirrors the account /
+  // signal-check stop endpoints. `stopping:false` means nothing was running, so the UI just re-syncs.
+  app.post("/api/clients/:name/stop-fetch", (req, res) => {
+    const stopping = requestFetchStop(clientKey(req.params.name));
+    res.json({ ok: true, stopping });
   });
 
   // Live feed of ALL fetch activity (manual AND scheduled) → the dashboard's progress UI + the running

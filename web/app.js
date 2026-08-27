@@ -3470,7 +3470,11 @@ function paintNextFetch(at) {
 }
 function paintFetchBtn(running, cooldownMs) {
   const btn = $("fetchBtn");
+  const stopBtn = $("stopFetchBtn");
   clearInterval(cooldownTimer);
+  // The Stop button only exists while a fetch is in flight — it shares the fetch button's slot in
+  // the toolbar rather than sitting there greyed-out when there is nothing to stop.
+  if (stopBtn) { stopBtn.hidden = !running; if (running) { stopBtn.disabled = false; stopBtn.textContent = "Stop"; } }
   if (running) { btn.disabled = true; btn.textContent = "Fetching…"; return; }
   btn.disabled = !state.client;
   if (cooldownMs > 0) {
@@ -3500,6 +3504,19 @@ async function startFetch(override) {
   } catch (e) { toast("Couldn't start fetch: " + e.message, true); refreshFetchStatus(); }
 }
 $("fetchBtn").onclick = () => startFetch(false);
+
+// Stop the in-flight fetch gracefully. The run keeps going server-side until its current step ends,
+// so the button reads "Stopping…" until the activity feed reports the run done and re-syncs the toolbar.
+async function stopFetch() {
+  if (!state.client) return;
+  const stopBtn = $("stopFetchBtn");
+  stopBtn.disabled = true; stopBtn.textContent = "Stopping…";
+  const ok = await mutate(`/api/clients/${encodeURIComponent(state.client)}/stop-fetch`, { method: "POST" }, "Could not stop the fetch");
+  if (!ok) { stopBtn.disabled = false; stopBtn.textContent = "Stop"; return; }
+  // If nothing was actually running the feed won't send a "done", so re-sync the toolbar ourselves.
+  refreshFetchStatus();
+}
+$("stopFetchBtn").onclick = stopFetch;
 
 // ---- Toast notifications ----
 // The live region is created ONCE, at load, not lazily inside the call that inserts the first
@@ -3747,9 +3764,10 @@ function connectActivity() {
     // Flash the completion in the prominent monitor bar only if you're on its view, then clear after a beat.
     if (inFetchwrapScope(a)) { clearTimeout(fetchHideTimer); paintProminent(a, true); fetchHideTimer = setTimeout(() => { fetchHideTimer = null; renderProminentFetch(); }, 6000); }
     renderFetchDock();
+    const stoppedNote = a.stopped ? " (stopped early — partial results kept)" : "";
     if (a.phase === "error") toast(`Fetch failed for "${a.client}": ${a.error || "error"}`, true);
-    else if (a.kind === "account-check") toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} matching role${(a.fresh || 0) === 1 ? "" : "s"} found`);
-    else toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} new job${(a.fresh || 0) === 1 ? "" : "s"} found, ${fmtNum(a.matched || 0)} matched`);
+    else if (a.kind === "account-check") toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} matching role${(a.fresh || 0) === 1 ? "" : "s"} found${stoppedNote}`);
+    else toast(`"${a.client}" — ${fmtNum(a.fresh || 0)} new job${(a.fresh || 0) === 1 ? "" : "s"} found, ${fmtNum(a.matched || 0)} matched${stoppedNote}`);
     if (a.kind !== "account-check") { // account checks update their own detail view via its SSE
       loadConfig(); loadStats();
       // loadMatches() ends with markSeen(), which advances the "last looked at" watermark and zeroes

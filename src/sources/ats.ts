@@ -591,7 +591,8 @@ export async function discoverAndCacheAts(domain: string): Promise<Array<{ vendo
 /** Build `ats` source configs for a set of domains (cache-first discovery). Used by watchlists +
  *  account checks to pull each company's ATS board directly alongside the hiring.cafe /org/ scan. */
 export async function atsSourcesForDomains(domains: string[], maxPages: number, interval: string,
-  onProgress?: (done: number, total: number) => void): Promise<SourceConfig[]> {
+  onProgress?: (done: number, total: number) => void,
+  shouldStop?: () => boolean): Promise<SourceConfig[]> {
   const uniq = [...new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
   // Discovery runs BEFORE the ingest source-pool, so a plain Promise.all here would fan out every domain
   // at once — each doing up to 6 probe fetches on a cold cache. A large watchlist would fire thousands of
@@ -607,6 +608,9 @@ export async function atsSourcesForDomains(domains: string[], maxPages: number, 
   let done = 0;
   const worker = async () => {
     for (let i = next++; i < uniq.length; i = next++) {
+      // Graceful stop: quit claiming domains once a stop is requested. Discovery is the longest
+      // phase of a big watchlist run, so honoring the request here is what makes "Stop" feel instant.
+      if (shouldStop?.()) break;
       const dom = uniq[i]!;
       try {
         const boards = await discoverAndCacheAts(dom);

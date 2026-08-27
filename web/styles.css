@@ -435,6 +435,9 @@
   .pill.fetch { background: #0f9d6b; border-color: #0f9d6b; color: #fff; font-weight: 600; }
   .pill.fetch:hover:not(:disabled) { background: #0c8a5d; border-color: #0c8a5d; }
   .pill.fetch:disabled { opacity: .55; cursor: default; }
+  .pill.stop-fetch { color: var(--danger); border-color: var(--danger-line); font-weight: 600; }
+  .pill.stop-fetch:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); }
+  .pill.stop-fetch:disabled { opacity: .6; cursor: default; }
   .fetchwrap { margin-bottom: 18px; display: none; }
   .fetchwrap.show { display: block; }
   .progress { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 14px 16px; }
