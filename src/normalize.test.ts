@@ -83,7 +83,7 @@ test("a multi-label public suffix is not the registrable domain", () => {
 
 test("ATS and platform hosts never become an employer domain", () => {
   // Each of these was the stored `domain` for a crowd of unrelated companies before it was listed.
-  for (const host of ["comeet.com", "hibob.com", "dover.com", "recruitingbypaycor.com", "ukg.net",
+  for (const host of ["talent.com", "alltruckjobs.com", "comeet.com", "hibob.com", "dover.com", "recruitingbypaycor.com", "ukg.net",
                       "hirebridge.com", "careerspage.io", "saashr.com", "silkroad.com",
                       "successfactors.eu", "paychex.com", "careerpuck.com", "personio.de"]) {
     assert.equal(extractDomain(`https://${host}/jobs/acme/123`), null, `${host} is a platform, not an employer`);
@@ -135,7 +135,7 @@ test("isPlatformDomain still trusts real employers that share a domain with subs
                    "evansdelivery.com", "landstar.com", "ups.com", "expeditors.com"])
     assert.equal(isPlatformDomain(d), false, `${d} is a real employer`);
   // …while the vendors and the bare public suffixes are still caught.
-  for (const d of ["comeet.com", "silkroad.com", "entertimeonline.com", "cloud.sap", "us.com", "co.uk", "com.sg"])
+  for (const d of ["talent.com", "alltruckjobs.com", "comeet.com", "silkroad.com", "entertimeonline.com", "cloud.sap", "us.com", "co.uk", "com.sg"])
     assert.equal(isPlatformDomain(d), true, `${d} cannot belong to one company`);
 });
 

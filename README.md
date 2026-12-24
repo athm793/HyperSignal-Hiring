@@ -126,6 +126,12 @@ Issues and pull requests welcome. Two things worth knowing:
 - Tests here pin behaviour that was **measured**, not assumed. If you fix a bug, its test should
   fail when the fix is reverted.
 
+To look for shared hosts that still pass employer detection, run
+`npx tsx scripts/preview-domains.mts`. It reads one page of the free US sample
+from The [Jobs API](https://thejobsapi.com/) and prints domains associated with
+more than one employer name. Review those by hand, since brand names can vary.
+The check needs no key and never opens the signals database.
+
 ## Licence
 
 [Apache 2.0](LICENSE). Commercial use, modification and distribution permitted, with an explicit
