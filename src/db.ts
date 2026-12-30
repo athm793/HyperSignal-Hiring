@@ -10,6 +10,7 @@ import { countryFromLocation, countryFromDomain } from "./geo.ts";
 import { SIGNAL_TYPE_META, categoryOf, rankOf, RANK_UNKNOWN, collapseGroupCaseSql, collapseWindowCaseSql } from "./signals/taxonomy.ts";
 import type { RawJob, Match, QueryOp, QueryCond, QueryGroup } from "./types.ts";
 import { keywordHit } from "./keywordMatch.ts";
+import { searchSql } from "./searchText.ts";
 
 const DEFAULT_DB = "data/signals.db";
 
@@ -1502,7 +1503,7 @@ export function dbStatusCounts(client?: string, clients?: string[]): { open: num
   if (client) { w = "AND m.client = ?"; p = [client]; }
   else if (clients) { w = "AND m.client IN (" + (clients.length ? clients.map(() => "?").join(",") : "?") + ")"; p = clients.length ? clients : [""]; }
   const row = db.prepare(
-    `SELECT SUM(CASE WHEN j.status='open' THEN 1 ELSE 0 END) o, SUM(CASE WHEN j.status='closed' THEN 1 ELSE 0 END) c
+    `SELECT COUNT(DISTINCT CASE WHEN j.status='open' THEN j.id END) o, COUNT(DISTINCT CASE WHEN j.status='closed' THEN j.id END) c
      FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}`).get(...p) as { o: number; c: number };
   return { open: row.o ?? 0, closed: row.c ?? 0 };
 }
@@ -2743,28 +2744,6 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
 // importers (server.ts) keep resolving them from db.ts unchanged.
 export type { QueryOp, QueryCond, QueryGroup };
 
-// Sanitize a user string into a SAFE FTS5 MATCH query. FTS5 MATCH has its own syntax (AND/OR/NOT,
-// quotes, prefix `*`, column filters) — passing raw user text would let a stray quote or operator
-// break the query or change its meaning. We tokenize, keep OR/AND/NOT keywords, double-quote every
-// other word (neutralizing FTS operators inside it), and allow a trailing `*` for prefix matching.
-// Returns null when nothing searchable remains (→ the caller emits a never-match / always-match).
-export function sanitizeFts(input: string): string | null {
-  const toks = String(input ?? "").trim().split(/\s+/).filter(Boolean);
-  if (!toks.length) return null;
-  const out: string[] = [];
-  for (const t of toks) {
-    const up = t.toUpperCase();
-    if (up === "OR" || up === "AND" || up === "NOT") { out.push(up); continue; }
-    const prefix = t.endsWith("*");
-    const bare = t.replace(/[*"]/g, "").replace(/[^\p{L}\p{N}\-_]/gu, ""); // letters/numbers/-/_ only
-    if (!bare) continue;
-    out.push(`"${bare}"${prefix ? "*" : ""}`);
-  }
-  // Drop a dangling leading/trailing operator so the MATCH is always well-formed.
-  while (out.length && ["OR", "AND", "NOT"].includes(out[0]!)) out.shift();
-  while (out.length && ["OR", "AND", "NOT"].includes(out[out.length - 1]!)) out.pop();
-  return out.length ? out.join(" ") : null;
-}
 type FieldType = "text" | "enum" | "bool" | "date" | "monitor" | "number" | "list" | "fts" | "tech";
 // json_extract expressions read the rich facet set stored on every hiring.cafe/ATS job's raw payload.
 // sortMap() (null prototype) for the same reason as every other lookup gate in this file, and
@@ -2779,7 +2758,8 @@ const FIELD_SQL: Record<string, { expr: string; type: FieldType }> = nullProto({
   status: { expr: "j.status", type: "enum" }, state: { expr: "j.state", type: "enum" },
   country: { expr: "j.country", type: "enum" }, // ISO alpha-2; NULL = we couldn't tell (not "US")
   source: { expr: "j.source", type: "enum" }, seniority: { expr: "json_extract(j.raw,'$.seniority')", type: "enum" },
-  industry: { expr: "json_extract(j.raw,'$.industry')", type: "text" },
+  // Stored as a list. Read as one line of text it can be searched; "is" compares each entry (compileCond).
+  industry: { expr: "(SELECT group_concat(value, ', ') FROM json_each(j.raw,'$.industry'))", type: "text" },
   remote: { expr: "j.remote", type: "bool" }, posted: { expr: "j.posted_at", type: "date" },
   starred: { expr: "j.starred", type: "bool" }, // triage: starred jobs
   // numeric facets (comp band, years of experience, company headcount)
@@ -2862,14 +2842,16 @@ function compileCond(c: QueryCond, cs: boolean, out: P): string {
   // scopes to that column. Input is sanitized (never raw) before it reaches MATCH.
   if (c.op === "matches" || c.op === "nmatches") {
     if (!ftsReady) return c.op === "matches" ? "1=0" : "1=1"; // no index → matches nothing / excludes nothing
-    const q = sanitizeFts(String(c.value ?? ""));
-    if (!q) return c.op === "matches" ? "1=0" : "1=1";
-    const col = FTS_COLUMN[c.field]; // undefined for anytext → search all columns
-    out.push(col ? `${col} : (${q})` : q);
-    const ex = `j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)`;
-    return c.op === "matches" ? ex : `j.id NOT IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)`;
+    const ex = searchSql(c.value, FTS_COLUMN[c.field], out); // no column for anytext → search them all
+    if (!ex) return c.op === "matches" ? "1=0" : "1=1";
+    return c.op === "matches" ? ex : `NOT ${ex}`;
   }
   const E = def.expr;
+  if (c.field === "industry" && (c.op === "eq" || c.op === "neq")) {
+    const v = String(c.value ?? ""); out.push(cs ? v : v.toLowerCase());
+    const any = `EXISTS (SELECT 1 FROM json_each(j.raw,'$.industry') WHERE ${cs ? "value" : "jslower(value)"} = ?)`;
+    return c.op === "eq" ? any : `NOT ${any}`;
+  }
   if (def.type === "number") {
     switch (c.op) {
       case "gte": { out.push(Number(c.value) || 0); return `(CAST(${E} AS REAL) >= ?)`; }
@@ -2998,7 +2980,7 @@ function buildWhere(opts: MatchFilter): { clause: string; params: (string | numb
   if (opts.hideOlderThanDays) { where.push("julianday(COALESCE(j.posted_at, j.seen_at)) >= julianday(datetime('now', ?))"); params.push(`-${opts.hideOlderThanDays} days`); }
   if (opts.status) { where.push("j.status = ?"); params.push(opts.status); }
   if (opts.q) {
-    if (opts.fuzzy && ftsReady) { const fq = sanitizeFts(opts.q); if (fq) { where.push("j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)"); params.push(fq); } }
+    if (opts.fuzzy && ftsReady) where.push(searchSql(opts.q, undefined, params) ?? "1=0"); // nothing but symbols finds nothing
     else { where.push("(j.title LIKE ? OR j.company LIKE ?)"); params.push(`%${opts.q}%`, `%${opts.q}%`); }
   }
   if (opts.seniority?.length) { where.push("json_extract(j.raw,'$.seniority') IN (" + opts.seniority.map(() => "?").join(",") + ")"); for (const s of opts.seniority) params.push(s); }
@@ -3213,16 +3195,17 @@ function companyRows(f: CompanyFilter, limit: number, offset: number): Array<Rec
            CASE WHEN NULLIF(GROUP_CONCAT(DISTINCT NULLIF(j.domain, '')), '') IS NULL AND cd.domain IS NOT NULL THEN cd.source END AS domainSource,
            GROUP_CONCAT(DISTINCT m.client) AS monitors,
            COUNT(DISTINCT j.id) AS roles,
-           SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) AS openRoles,
-           SUM(CASE WHEN julianday(j.posted_at) >= julianday(datetime('now','-14 days')) THEN 1 ELSE 0 END) AS recentRoles,
+           -- DISTINCT throughout: a role found by three monitors has three rows here and is one role.
+           COUNT(DISTINCT CASE WHEN j.status != 'closed' THEN j.id END) AS openRoles,
+           COUNT(DISTINCT CASE WHEN julianday(j.posted_at) >= julianday(datetime('now','-14 days')) THEN j.id END) AS recentRoles,
            MAX(j.comp_max) AS maxSalary,
            -- The group total, from the SAME pass. /api/companies used to call dbCompaniesCount as a
            -- second, independent full aggregation over the identical join (52-88ms on production) to
            -- learn a number this pass already knows. collapsedSignals uses exactly this trick.
            COUNT(*) OVER () AS _total,
            MAX(j.posted_at) AS lastSeen, MIN(j.seen_at) AS firstSeen,
-           (SUM(CASE WHEN j.status != 'closed' THEN 1 ELSE 0 END) * 3
-            + SUM(CASE WHEN julianday(j.posted_at) >= julianday(datetime('now','-14 days')) THEN 1 ELSE 0 END) * 2
+           (COUNT(DISTINCT CASE WHEN j.status != 'closed' THEN j.id END) * 3
+            + COUNT(DISTINCT CASE WHEN julianday(j.posted_at) >= julianday(datetime('now','-14 days')) THEN j.id END) * 2
             + (COUNT(DISTINCT j.id) - COUNT(DISTINCT j.title)) * 2) AS score
     FROM matches m JOIN raw_jobs j ON j.id = m.job_id
     LEFT JOIN company_domains cd ON cd.company_key = jslower(j.company)
@@ -3257,7 +3240,7 @@ export interface AdminJobFilter {
 function adminWhere(f: AdminJobFilter): { clause: string; params: (string | number | bigint | null)[] } {
   const w: string[] = []; const p: (string | number | bigint | null)[] = [];
   if (f.q) {
-    if (f.fuzzy && ftsReady) { const fq = sanitizeFts(f.q); if (fq) { w.push("j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)"); p.push(fq); } }
+    if (f.fuzzy && ftsReady) w.push(searchSql(f.q, undefined, p) ?? "1=0");
     else { w.push("(j.title LIKE ? OR j.company LIKE ? OR j.domain LIKE ? OR j.url LIKE ?)"); const t = `%${f.q}%`; p.push(t, t, t, t); }
   }
   if (f.source) { w.push("j.source LIKE ?"); p.push(f.source + "%"); }

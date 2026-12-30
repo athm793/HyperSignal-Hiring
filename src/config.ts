@@ -28,6 +28,11 @@ export const SOURCE_TYPES = ["hiringcafe", "craigslist", "simplyhired"] as const
 export const DOMAIN_CAP = envNum("ACCOUNT_MAX", 10000, 1);
 
 const num = z.number().nullish();
+// A web address, or one kept out of the database as ${NAME} and filled in from the environment.
+const webhookUrl = z.string().refine(
+  (v) => v === "" || z.string().url().safeParse(v.replace(/^\$\{\w+\}/, "https://example.com").replace(/\$\{\w+\}/g, "x")).success,
+  "must be a web address starting with https://, or a ${NAME} set in .env",
+);
 const strArr = z.array(z.string()).optional();
 const clientSchema = z.object({
   name: z.string().trim().min(1).regex(/^[a-z0-9][a-z0-9 _-]*$/i, "name must start with a letter or number; letters, numbers, spaces, dash, underscore allowed"),
@@ -79,13 +84,13 @@ const clientSchema = z.object({
   signals: z.array(z.string()).optional(),  // enabled signal-producer keys (watchlist monitoring)
   company_signals: z.object({ min_open_roles: z.number().optional(), flag_repeat_postings: z.boolean().optional() }).nullish(),
   delivery: z.object({
-    webhook_url: z.union([z.string().url(), z.literal("")]).optional(),
+    webhook_url: webhookUrl.optional(),
     mode: z.enum(["realtime", "scheduled"]).optional(),
     schedule: z.string().optional(),
   }).nullish(),
   // Per-signal-type webhook routing: signal FAMILY ("funding"/"warn"/"velocity"/…) → URL. A signal
   // whose family is here POSTs to that URL instead of delivery.webhook_url; unlisted families fall back.
-  signal_webhooks: z.record(z.string(), z.union([z.string().url(), z.literal("")])).optional(),
+  signal_webhooks: z.record(z.string(), webhookUrl).optional(),
 }).refine(
   (c) => c.kind !== "watchlist" || ((c.search?.orgDomains ?? []).filter(Boolean).length > 0),
   { message: "A watchlist needs at least one domain to monitor", path: ["search", "orgDomains"] },
@@ -249,6 +254,32 @@ function clientFile(name: string): string {
   return f;
 }
 
+/** Every settings file that describes this monitor, whatever the file is called. One left behind would
+ *  bring a deleted or renamed monitor back at the next start. */
+function filesNamed(name: string): string[] {
+  if (!existsSync(CLIENTS_DIR)) return [];
+  return readdirSync(CLIENTS_DIR).filter((f) => /\.ya?ml$/.test(f) && !f.startsWith("_")).map((f) => join(CLIENTS_DIR, f)).filter((f) => {
+    try { return (yaml.load(readFileSync(f, "utf8")) as { name?: string } | null)?.name?.trim() === name; } catch { return false; }
+  });
+}
+
+/** The stored name that differs from this one only in capitals, if there is one. */
+export function sameName(name: string): string | null {
+  const n = name.trim().toLowerCase();
+  return dbGetAllClientConfigs().find((c) => c.name.toLowerCase() === n)?.name ?? null;
+}
+
+/** Create a monitor. A name already in use is refused: saving over it would replace that monitor. */
+export function createClient(raw: unknown): ClientConfig {
+  const valid = validateClient(raw);
+  const taken = sameName(valid.name);
+  if (taken) throw new NameTakenError(taken);
+  return saveClient(raw);
+}
+export class NameTakenError extends Error {
+  constructor(name: string) { super(`There is already a monitor called "${name}". Pick another name.`); }
+}
+
 /** Validate + persist a client to the DB and write a YAML backup. Returns the stored config. */
 export function saveClient(raw: unknown): ClientConfig {
   const valid = validateClient(raw);
@@ -259,20 +290,22 @@ export function saveClient(raw: unknown): ClientConfig {
 
 /** Rename a client, validating the new config and keeping its match history. */
 export function renameClient(oldName: string, raw: unknown): ClientConfig {
-  const oldFile = clientFile(oldName);   // reject a traversing oldName before touching the DB
+  clientFile(oldName);                   // reject a traversing oldName before touching the DB
   const valid = validateClient(raw);
-  if (valid.name !== oldName && dbClientExists(valid.name)) throw new Error(`A client named "${valid.name}" already exists`);
+  if (valid.name === oldName) return saveClient(raw);
+  const taken = sameName(valid.name);
+  if (taken && taken !== oldName) throw new NameTakenError(taken);
   dbRenameClient(oldName, valid.name, JSON.stringify(valid));
   try {
+    for (const f of filesNamed(oldName)) rmSync(f);   // first: "Acme" and "acme" are one file on Windows
     writeFileSync(clientFile(valid.name), yaml.dump(valid, { lineWidth: 100 }));
-    if (oldName !== valid.name && existsSync(oldFile)) rmSync(oldFile);
   } catch { /* best-effort */ }
   return valid;
 }
 
 /** Delete a client (DB rows + YAML file). */
 export function deleteClient(name: string): void {
-  const f = clientFile(name);            // reject a traversing name before deleting anything
+  clientFile(name);                      // reject a traversing name before deleting anything
   dbDeleteClient(name);
-  try { if (existsSync(f)) rmSync(f); } catch { /* best-effort */ }
+  try { for (const f of filesNamed(name)) rmSync(f); } catch { /* best-effort */ }
 }

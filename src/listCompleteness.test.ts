@@ -34,6 +34,7 @@ globalThis.fetch = (async (input: string | URL) => {
   const n = Number(u.searchParams.get("page") ?? 0);
   const gh = /greenhouse\.io\/v1\/boards\/([^/]+)\//.exec(u.href);
   if (gh && boards[gh[1]!] === 200) return new Response(JSON.stringify({ jobs: [1, 2, 3].map((i) => ({ id: i, title: "Clerk", absolute_url: `https://boards.example/${gh[1]}/${i}`, company_name: gh[1] })) }));
+  if (gh && boards[gh[1]!]) return new Response("{}", { status: boards[gh[1]!] });
   if (u.hostname !== "hiring.cafe") return new Response("{}", { status: 404 });
   const m = /^\/org\/(.+)$/.exec(u.pathname);
   if (m) {
@@ -245,6 +246,18 @@ test("a job board that is taken down closes its postings for every monitor that 
   boards = {};
   for (let d = 0; d < 20; d++) { age(1); db.exec("UPDATE ats_boards SET checked_at = datetime(checked_at, '-1 day')"); await run(a); await run(b); dbSweepClosed(); }
   assert.equal(count("closed", "boards.example"), 3);
+});
+
+test("a board that did not answer is not taken for gone because another spelling of its name is", async () => {
+  clean();
+  const m = watch("A", ["acme-corp.com"]); (m.search as { useAts: boolean }).useAts = true;
+  boards = { "acme-corp": 200 };
+  await run(m, false);
+  const live = count("open", "boards.example");
+  assert.ok(live > 0);
+  boards = { "acme-corp": 503 };          // acmecorp answers 404
+  for (let d = 0; d < 20; d++) { age(1); db.exec("UPDATE ats_boards SET checked_at = datetime(checked_at, '-1 day')"); await run(m); dbSweepClosed(); }
+  assert.equal(count("open", "boards.example"), live);
 });
 
 test("postings stored before lists had their own keys can still close, and live ones do not", async () => {

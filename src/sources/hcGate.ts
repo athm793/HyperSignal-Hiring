@@ -15,7 +15,7 @@
 // HC_TRANSPORT=browser to force browser-only, or =http to disable the fallback.
 import { fetchViaHttp, fetchViaBrowser } from "./transports.ts";
 import { Semaphore, sleep } from "./browser.ts";
-import { allExits, proxiesOn, proxyConfig, onPoolChange, scaleWithPool, maxPoolConcurrency, poolInflight, SHORT_OUTAGE_MS, NoProxyError, type Exit } from "../proxy.ts";
+import { allExits, proxiesOn, proxyConfig, onPoolChange, scaleWithPool, maxPoolConcurrency, poolInflight, perExit, setPoolSpeed, hold, release, nextTicket, poolQueued, onGateTurn, serveWaiting, SHORT_OUTAGE_MS, NoProxyError, type Exit } from "../proxy.ts";
 import { envNum } from "../envNum.ts";
 import { stopCheck } from "../fetchContext.ts";
 
@@ -41,15 +41,16 @@ const PROFILE_CFG: Record<GateProfile, ProfileCfg> = {
 let profile: GateProfile = "normal";
 const cfg = () => PROFILE_CFG[profile];
 /** One lane's ceiling: HC_HTTP_CONCURRENCY for your own connection, the "at once per proxy" setting for a proxy. */
-const capMax = (exit: Exit | null) => Math.max(HTTP_MIN, Math.round((exit ? proxyConfig().perProxy : HTTP_MAX) * cfg().maxMul));
+const capMax = (exit: Exit | null) => exit ? perExit() : Math.max(HTTP_MIN, Math.round(HTTP_MAX * cfg().maxMul));
 const rampAfter = () => Math.max(1, Math.round(RAMP_AFTER * cfg().rampMul));
 const cooldownMs = () => Math.round(COOLDOWN_MS * cfg().coolMul);
 export function setGateProfile(p: GateProfile): void {
   if (!PROFILE_CFG[p] || p === profile) return;
   profile = p;
+  setPoolSpeed(cfg().maxMul);
   for (const l of lanes) l.limit = Math.min(Math.max(l.limit, HTTP_MIN), capMax(l.exit)); // clamp into the new ceiling
   console.log(`[hcgate] speed profile → ${p} (HTTP ceiling ${totals().ceiling}, wave ${cfg().wave}, JD concurrency ${cfg().desc})`);
-  admit(); // a raised ceiling may free queued waiters immediately
+  serveWaiting(); // a raised ceiling may free queued waiters immediately
 }
 export const gateProfile = (): GateProfile => profile;
 /** Pages fetched concurrently per wave by the scrapers (search pagination without a known total).
@@ -90,11 +91,11 @@ function syncLanes(): void {
     for (const l of lanes) l.limit = Math.min(l.limit, capMax(l.exit));
     if (proxyConfig().fallback) lanes.push(ownLane);
   }
-  admit();
+  serveWaiting();
   armWake();
 }
 
-interface Waiter { skip?: ReadonlySet<Lane>; stop?: () => boolean; resolve: (l: Lane) => void; reject: (e: Error) => void }
+interface Waiter { ticket: number; skip?: ReadonlySet<Lane>; stop?: () => boolean; resolve: (l: Lane) => void; reject: (e: Error) => void }
 let waiters: Waiter[] = [];
 const totals = () => lanes.reduce((t, l) => ({
   limit: t.limit + (laneDown(l) ? 0 : l.limit), ceiling: t.ceiling + (!l.exit && laneDown(l) ? 0 : capMax(l.exit)), inflight: t.inflight + l.inflight,
@@ -116,22 +117,26 @@ function freeLane(skip?: ReadonlySet<Lane>): Lane | null {
 /** Skipping a refused lane is a preference. When every other lane is gone it must not strand the request. */
 const canEver = (skip?: ReadonlySet<Lane>) => lanes.some((l) => !skip?.has(l) && !laneDown(l));
 
-function admit(): void {
-  if (!waiters.length) return;
+const take = (l: Lane): Lane => { l.inflight++; if (l.exit) hold(l.exit); return l; };
+
+function admit(upTo = Infinity): void {
+  if (!waiters.length || waiters[0]!.ticket > upTo) return;
   const still: Waiter[] = [];
   let full = false;   // once an unrestricted waiter finds no room, neither will the next one
   for (const w of waiters) {
+    if (w.ticket > upTo) { still.push(w); continue; }
     if (w.stop?.()) { w.reject(new Error("stopped")); continue; }
     if (hasGivenUp()) { w.reject(new Error(REFUSED_MSG)); continue; }
     if (plainRefused()) { w.reject(new UseBrowser()); continue; }
     if (full && !w.skip) { still.push(w); continue; }
     const lane = freeLane(w.skip);
-    if (lane) { lane.inflight++; w.resolve(lane); }
+    if (lane) w.resolve(take(lane));
     else if (!canEver(w.skip) && !shortOutage()) w.reject(new NoProxyError());
     else { if (!canEver(w.skip)) w.skip = undefined; if (!w.skip) full = true; still.push(w); }
   }
   waiters = still;
 }
+onGateTurn(admit);
 /** Every proxy is resting, but one is due back shortly: worth waiting for, unlike a pool that has
  *  failed its retries too. Exit.missed() makes each rest longer, so this cannot wait for ever. */
 const shortOutage = () => lanes.some((l) => l.exit && l.exit.downUntil - Date.now() <= SHORT_OUTAGE_MS);
@@ -145,7 +150,7 @@ function armWake(): void {
   const now = Date.now();
   const next = Math.min(...lanes.map((l) => Math.max(now + coolLeft(l, now), l.exit?.downUntil ?? 0)).filter((t) => t > now));
   // At least once a second, so that Stop reaches a run that is queueing here.
-  wake = setTimeout(() => { wake = null; admit(); armWake(); }, Math.max(1, Math.min(1000, next - now + 10)));
+  wake = setTimeout(() => { wake = null; serveWaiting(); armWake(); }, Math.max(1, Math.min(1000, next - now + 10)));
 }
 
 // Three outcomes, three AIMD effects: "ok" ramps, "block" halves + cools down, "fail" (timeout /
@@ -161,7 +166,7 @@ function onResult(l: Lane, r: LaneResult, startedAt: number): void {
     // One refusal arrives as a BURST: every request already in flight comes back blocked. Halving for
     // each of them took 24 to 1 on a single event, and the climb back is +1 per 12 clean pages. Only a
     // request sent after the last cut says anything about the reduced rate.
-    if (startedAt < l.cutAt) return;
+    if (l.cutAt <= Date.now() && startedAt < l.cutAt) return;   // a cut "in the future" is a clock put back
     const cd = cooldownMs();
     l.cuts++;
     l.limit = Math.max(HTTP_MIN, Math.floor(l.limit / 2));
@@ -193,13 +198,19 @@ const gotRefused = () => { const now = Date.now(); if (!refusedSince || Math.abs
 
 function acquireHttp(skip?: ReadonlySet<Lane>): Promise<Lane> {
   if (skip && !canEver(skip)) skip = undefined;
-  if (!waiters.length) {
+  // Nobody ahead in the queue. Or the one request that finds out whether hiring.cafe answers again,
+  // which must not be turned away for the very reason it is being sent.
+  if ((!waiters.length && !poolQueued()) || hasGivenUp()) {
     const lane = freeLane(skip);
-    if (lane) { lane.inflight++; return Promise.resolve(lane); }
+    if (lane) return Promise.resolve(take(lane));
   }
-  return new Promise<Lane>((resolve, reject) => { waiters.push({ skip, stop: stopCheck(), resolve, reject }); admit(); armWake(); });
+  return new Promise<Lane>((resolve, reject) => { waiters.push({ ticket: nextTicket(), skip, stop: stopCheck(), resolve, reject }); serveWaiting(); armWake(); });
 }
-function releaseHttp(l: Lane, r: LaneResult, startedAt: number): void { l.inflight--; onResult(l, r, startedAt); admit(); armWake(); }
+function releaseHttp(l: Lane, r: LaneResult, startedAt: number): void {
+  l.inflight--; onResult(l, r, startedAt);
+  if (l.exit) release(l.exit); else serveWaiting();
+  armWake();
+}
 onPoolChange(syncLanes);
 
 // ── browser lane: small fixed pool (the fallback) ──
@@ -290,7 +301,7 @@ async function fetchHtml(url: string): Promise<string> {
       const startedAt = Date.now();
       try {
         if (COOLDOWN_MS) await sleep(Math.random() * 120); // micro-jitter so co-admitted requests don't fire in lockstep
-        const html = await fetchViaHttp(url, lane.exit);
+        const html = await fetchViaHttp(url, lane.exit, true);
         lane.exit?.succeeded();
         releaseHttp(lane, "ok", startedAt); // clean → AIMD ramps
         return html;

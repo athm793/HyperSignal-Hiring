@@ -92,6 +92,16 @@ test("a one-off check says when it saw only part of a company, and does not keep
   assert.equal((db.prepare("SELECT COUNT(*) c FROM account_cache").get() as { c: number }).c, 0);
 });
 
+test("a one-off check says when a job board did not answer, and does not keep that answer", async () => {
+  const { runAccountCheck } = await import("./accountCheck.ts");
+  db.exec("DELETE FROM ats_boards; DELETE FROM account_cache");
+  answer = (u) => u.hostname === "hiring.cafe" ? new Response('<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"notInDatabase":true}}}</script>')
+    : new Response("{}", { status: u.hostname.endsWith("lever.co") ? 503 : 404 });
+  const [r] = await runAccountCheck(["quietcompany.com"], { keywords: [] } as Parameters<typeof runAccountCheck>[1]);
+  assert.match(r!.errors?.join() ?? "", /lever.* did not answer/);
+  assert.equal((db.prepare("SELECT COUNT(*) c FROM account_cache").get() as { c: number }).c, 0);
+});
+
 test("a mistyped number setting falls back to its default instead of freezing", () => {
   for (const [raw, want] of [["abc", 8], ["", 8], ["-3", 1], ["0", 1], ["12", 12], [" 5 ", 5]] as const) {
     process.env.T_NUM = raw; assert.equal(envNum("T_NUM", 8, 1), want, JSON.stringify(raw));

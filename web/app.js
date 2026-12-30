@@ -701,10 +701,16 @@ async function fjson(url) {
       // user's data caused by a server error. That is the exact defect class this file's honesty
       // guards exist for, sitting one level below all of them. Throwing here is what makes every
       // caller's existing catch/retrySoon branch actually run.
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status}`);
+        // A 4xx is an answer about the request ("filter nested too deeply"), so asking again cannot help
+        // and the reason is worth showing.
+        if (res.status >= 400 && res.status < 500) err.told = (await res.json().catch(() => null))?.error || err.message;
+        throw err;
+      }
       return await res.json();
     }
-    catch (e) { if (attempt >= 1) throw e; await new Promise((r) => setTimeout(r, 800)); }
+    catch (e) { if (attempt >= 1 || e.told) throw e; await new Promise((r) => setTimeout(r, 800)); }
   }
 }
 // One string served every load failure on every surface, and it asserted a specific cause the app
@@ -732,8 +738,9 @@ function renderMatchEmpty(rowCount, boxId = "empty", filteredMsg = "No matches f
   box.style.display = "block";
 
   const kindOf = (c) => c.kind ?? "search";
-  const here = CONFIGS.filter((c) => kindOf(c) === state.kind);
-  const elsewhere = CONFIGS.filter((c) => kindOf(c) !== state.kind);
+  const all = state.kind === "all";
+  const here = CONFIGS.filter((c) => all || kindOf(c) === state.kind);
+  const elsewhere = CONFIGS.filter((c) => !here.includes(c));
 
   if (here.length) { box.textContent = filteredMsg; return; }
 
@@ -828,9 +835,11 @@ async function loadMatches(opts) {
   p.set("limit", state.limit); p.set("offset", state.offset);
   let data;
   try { data = await fjson("/api/matches?" + p); }
-  catch {
+  catch (e) {
     if (loadStale("matches", tok)) return;
-    $("rows").innerHTML = `<tr><td colspan="12" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("matches", loadMatches); return;
+    $("rows").innerHTML = `<tr><td colspan="12" class="skel">${e.told ? esc(e.told) : BUSY_MSG}</td></tr>`;
+    if (!e.told) retrySoon("matches", loadMatches);
+    return;
   }
   if (loadStale("matches", tok)) return; // a newer load started while this one was in flight
   state.total = data.total;
@@ -2156,6 +2165,10 @@ function postTabHtml(tab) {
   const showCo = tab === "companies";
   $("tblScroll").style.display = showCo ? "none" : "";
   $("coScroll").style.display = showCo ? "" : "none";
+  // The other filters describe one posting (its state, its status, its technologies), so on a list of
+  // companies they are taken away rather than left there doing nothing.
+  document.querySelector("#viewMonitor .ctrlbar")?.classList.toggle("co-mode", showCo);
+  $("q").placeholder = showCo ? "Search company or website…" : "Search role or company…";
   $("coBulk").style.display = showCo ? "" : "none";
   $("coResolve").style.display = showCo ? "" : "none";
   $("coExport").style.display = showCo ? "" : "none";
@@ -2208,6 +2221,7 @@ applyCoSidebar();
 function coScopeParams() {
   const p = new URLSearchParams();
   if (state.client) p.set("client", state.client); else p.set("kind", state.kind);
+  if ($("q").value.trim()) p.set("q", $("q").value.trim());
   if (state.signalSel.length) p.set("signals", state.signalSel.join(",")); // shared "Company signal" filter
   p.set("sort", coState.sort); p.set("dir", coState.dir);
   return p;
@@ -2223,7 +2237,7 @@ async function loadCompanies(opts) {
   }
   if (loadStale("companies", tok)) return;
   coState.total = d.total;
-  renderMatchEmpty(d.items.length, "coEmpty", "No companies in this view yet.");
+  renderMatchEmpty(d.items.length, "coEmpty", $("q").value.trim() || state.signalSel.length ? "No companies match this search." : "No companies in this view yet.");
   $("coRows").innerHTML = d.items.map((c, i) => {
     const domain = String(c.domains || "").split(",").filter(Boolean)[0] || "";
     const isAuto = c.domainSource === "auto";
@@ -2270,6 +2284,7 @@ async function loadCompanies(opts) {
 }
 function coPager() {
   const start = coState.total ? coState.offset + 1 : 0, end = Math.min(coState.offset + coState.limit, coState.total);
+  $("resultMeta").textContent = `${fmtNum(coState.total)} compan${coState.total === 1 ? "y" : "ies"}`;
   $("pageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(coState.total)} companies`;
   $("pageNum").textContent = `Page ${Math.floor(coState.offset / coState.limit) + 1} of ${Math.max(1, Math.ceil(coState.total / coState.limit))}`;
   $("prev").disabled = coState.offset === 0; $("next").disabled = end >= coState.total;
@@ -2279,7 +2294,7 @@ $("coCopy").onclick = async () => {
   try {
     const rows = await (await fetch("/api/companies/export?" + coScopeParams())).text();
     // keep just company,domain columns for a paste-into-Clay/LGM list
-    const lines = rows.split("\n"); const out = lines.map((l, i) => { const c = l.split(","); return i === 0 ? "company,domain" : `${c[0]},${c[1] || ""}`; }).join("\n");
+    const lines = rows.split("\n"); const out = lines.map((l, i) => { const c = splitCsvLine(l); return i === 0 ? "company,domain" : [c[0] ?? "", c[1] ?? ""].map(csvCell).join(","); }).join("\n");
     await navigator.clipboard.writeText(out);
     toast(`Copied ${Math.max(0, lines.length - 1)} companies to clipboard`);
   } catch (e) { toast("Copy failed: " + e.message, true); }
@@ -2706,6 +2721,13 @@ const lastSeenTs = () => localStorage.getItem(seenKey()) || "";
 function markSeen() { localStorage.setItem(seenKey(), new Date().toISOString().replace("T", " ").slice(0, 19)); refreshUnseenBadges(); }
 const isNew = (matchedAt, since) => !!matchedAt && !!since && String(matchedAt) > String(since);
 
+// After a match is hidden or brought back: the list, the totals above it and the count beside each
+// monitor all include it, so all three are read again.
+function matchesChanged() {
+  // Hiding the only row on the last page would leave an empty page behind.
+  if (state.offset && state.total - 1 <= state.offset) state.offset = Math.max(0, state.offset - state.limit);
+  loadMatches({ background: true }); loadStats(); loadConfig();
+}
 function wireTriage(root) {
   if (!root) return;
   root.querySelectorAll("[data-star]").forEach(btn => btn.onclick = async (e) => {
@@ -2724,10 +2746,11 @@ function wireTriage(root) {
     const qs = new URLSearchParams(); if (sc.get("client")) qs.set("client", sc.get("client")); else qs.set("kind", state.kind);
     if (!await mutate(`/api/jobs/${encodeURIComponent(id)}/hide?` + qs, { method: "POST" }, "Could not hide that job")) return;
     if (tr) tr.style.display = "none";
+    matchesChanged();
     toastUndo("Hidden.", async () => {
       // The undo needs the same treatment: a failed unhide left the job hidden with the user
       // believing it was restored.
-      if (await mutate(`/api/jobs/${encodeURIComponent(id)}/unhide?` + qs, { method: "POST" }, "Could not restore that job")) loadMatches({ background: true });
+      if (await mutate(`/api/jobs/${encodeURIComponent(id)}/unhide?` + qs, { method: "POST" }, "Could not restore that job")) matchesChanged();
     });
   });
 }
@@ -2753,8 +2776,10 @@ function toastUndo(msg, onUndo) {
 // re-runs afterwards if the watermarks actually MOVED while the request was out — which is the one
 // case where the in-flight answer is genuinely stale, and is what markSeen() does.
 let unseenInFlight = null, unseenWatermarks = "";
+// Looking at every tracker at once is looking at both kinds, so whichever visit was later counts.
+const seenKind = (kind) => ["k:" + kind, "k:all"].map((k) => localStorage.getItem("se_seen:" + k) || "").sort().pop();
 async function refreshUnseenBadges() {
-  const marks = (localStorage.getItem("se_seen:k:search") || "") + "|" + (localStorage.getItem("se_seen:k:watchlist") || "");
+  const marks = seenKind("search") + "|" + seenKind("watchlist");
   if (unseenInFlight) {
     if (marks === unseenWatermarks) return unseenInFlight;   // same question, already being asked
     await unseenInFlight;                                    // moved mid-flight → ask again, once
@@ -2772,8 +2797,7 @@ async function unseenBadgesNow() {
     b.textContent = n > 99 ? "99+" : n;
   };
   try {
-    const sSince = localStorage.getItem("se_seen:k:search") || "";
-    const wSince = localStorage.getItem("se_seen:k:watchlist") || "";
+    const sSince = seenKind("search"), wSince = seenKind("watchlist");
     // The awaits were INSIDE the array literal, so both were resolved before Promise.all ever saw
     // them — the two requests ran strictly one after the other. Hand it promises, not values.
     const unseen = (since) => fetch("/api/matches/unseen?since=" + encodeURIComponent(since)).then((r) => r.json());
@@ -2873,9 +2897,9 @@ function openJobDrawer(r) {
   $("jdHide").onclick = async () => {
     const qs = new URLSearchParams(); if (state.client) qs.set("client", state.client); else qs.set("kind", state.kind);
     if (!await mutate(`/api/jobs/${encodeURIComponent(r.id)}/hide?` + qs, { method: "POST" }, "Could not hide that job")) return;
-    closeJobDrawer(); loadMatches({ background: true });
+    closeJobDrawer(); matchesChanged();
     toastUndo("Hidden.", async () => {
-      if (await mutate(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }, "Could not restore that job")) loadMatches({ background: true });
+      if (await mutate(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }, "Could not restore that job")) matchesChanged();
     });
   };
 }
@@ -2953,7 +2977,7 @@ async function refreshOldSummary() {
 }
 const scopeLabel = () => {
   if (state.client) return `"${state.client}"`;
-  const n = CONFIGS.filter(c => (c.kind || "search") === state.kind).length;
+  const n = CONFIGS.filter(c => state.kind === "all" || (c.kind || "search") === state.kind).length;
   return `all ${n} ${kindNoun(n)}`;
 };
 $("hideOldBtn").onclick = async () => {
@@ -3523,11 +3547,18 @@ function fillHcFilters(p, s) {
   buildMultiselect(`${p}_companySizeRanges_panel`, `${p}_companySizeRanges_btn`, hcMsOpts("companySizeRanges"), st.companySizeRanges, "Company size", () => refreshMsBtn(p, "companySizeRanges")); refreshMsBtn(p, "companySizeRanges");
   const setv = (id, v) => { $(p + "_" + id).value = v == null ? "" : v; };
   setv("yoeMin", s.yoeMin); setv("yoeMax", s.yoeMax); setv("salMin", s.salaryMin); setv("salMax", s.salaryMax);
-  $(p + "_cur").value = s.salaryCurrency || "USD"; $(p + "_freq").value = s.salaryFrequency || "Yearly";
+  // A value set in the file may not be on the menu. Add it rather than let the menu go blank and save
+  // something else.
+  const pick = (id, v, label = v) => {
+    const el = $(p + "_" + id); el.querySelectorAll("[data-kept]").forEach((o) => o.remove());
+    if (![...el.options].some((o) => o.value === String(v))) { const o = new Option(label, v); o.dataset.kept = "1"; el.add(o); }
+    el.value = String(v);
+  };
+  pick("cur", s.salaryCurrency || "USD"); pick("freq", s.salaryFrequency || "Yearly");
   $(p + "_transparent").checked = !!s.onlyTransparentSalary;
   $(p + "_yoeStated").checked = !!s.excludeIfNoYoe;
   setv("yrMin", s.minYearFounded); setv("yrMax", s.maxYearFounded);
-  $(p + "_date").value = String(s.datePostedDays || 0);
+  pick("date", s.datePostedDays || 0, `${s.datePostedDays} days`);
   const sortEl = $(p + "_sort"); if (sortEl) sortEl.value = s.sortBy || "default";
 }
 renderHcFilters("f");
@@ -3999,14 +4030,25 @@ function fillForm(c) {
 }
 
 function collectForm() {
-  const kws = lines("fKeywords"), domains = lines("fOrgDomains");
+  // Start from what is stored and lay the form over it. Rebuilding the settings from the form alone
+  // dropped everything the form has no field for: how matches are delivered, company alerts, a
+  // schedule written in the file.
+  const was = (editingName && editingConfig) || {}, wasSearch = was.search || {};
+  const typed = $("fOrgDomains").value.split(/[\s,;]+/).filter(Boolean);
+  const bad = typed.filter((d) => !isDomain(normDomain(d)));
+  if (bad.length) throw new Error(`${bad.slice(0, 3).map((d) => `"${d}"`).join(", ")}${bad.length > 3 ? ` and ${bad.length - 3} more` : ""} ${bad.length === 1 ? "is not a website address" : "are not website addresses"}. Write each company like stripe.com.`);
+  const kws = lines("fKeywords"), domains = wlSplitDomains($("fOrgDomains").value);
   // Target is implicit: domains-only (no keywords) is an Account Monitoring watchlist; anything with
   // keywords is a keyword search (which may ALSO scan named domains). This is what lets one creator
   // produce every tracker type without a separate "type" control.
-  const kind = (domains.length && !kws.length) ? "watchlist" : "search";
+  // A saved watchlist stays one while it has companies: keywords there pick which of their roles
+  // count, and turning it into a search would send it to the whole job market instead.
+  const kind = domains.length && (!kws.length || was.kind === "watchlist") ? "watchlist" : "search";
   return {
+    ...was,
     name: $("fName").value.trim(), active: $("fActive").checked, kind,
     search: {
+      ...wasSearch,
       keywords: lines("fKeywords"), exclude: lines("fExclude"),
       keywordScope: scopeCtl("fKwScope").get(),
       excludeKeywordScope: scopeCtl("fExcludeScope").get(),
@@ -4014,7 +4056,7 @@ function collectForm() {
       excludeCompanies: lines("fExcludeCompanies"),
       technologies: edTechSel.slice(),
       matchFilter: edMatchFilter || undefined,
-      orgDomains: lines("fOrgDomains"),
+      orgDomains: domains,
       useAts: $("fUseAts").checked,
       includeOrgJobs: $("fIncludeOrg").checked,
       extraBoards: [...($("fBoardRemoteok").checked ? ["remoteok"] : []), ...($("fBoardWwr").checked ? ["wwr"] : [])],
@@ -4023,7 +4065,7 @@ function collectForm() {
     },
     schedule: readScheduleBuilder("fSchedule"),
     signals: selectedSignals("fSignals"),
-    delivery: { webhook_url: $("fWebhook").value.trim(), mode: "realtime" },
+    delivery: { mode: "realtime", ...was.delivery, webhook_url: $("fWebhook").value.trim() },
     signal_webhooks: collectSigWebhooks("fSigRoutes"),
   };
 }
@@ -4044,7 +4086,7 @@ function cronToSchedule(cronStr) {
       if (/^\d+$/.test(hr) && /^\d+$/.test(mi)) return { mode: "recurring", times: [`${hr.padStart(2, "0")}:${mi.padStart(2, "0")}`], days: "everyday" };
     }
   }
-  return { mode: "interval", every: 6, unit: "hour" };
+  return { mode: "cron", expr: String(cronStr).trim() };   // keep what the menu cannot express
 }
 function scheduleNextRun(s) {
   const now = new Date();
@@ -4069,6 +4111,7 @@ function scheduleNextRun(s) {
   return null;
 }
 function fmtNextRun(s) {
+  if (s?.mode === "cron") return "Pick another option to replace it.";
   if (s?.mode === "once") { const d = new Date(s.at); if (!s.at || isNaN(d)) return "Pick a date and time."; if (d <= new Date()) return "⚠ That time has already passed — it won't run."; }
   const d = scheduleNextRun(s);
   if (!d) return "—";
@@ -4083,13 +4126,16 @@ function localDatetimeValue(d) { return `${d.getFullYear()}-${pad2(d.getMonth() 
 function renderScheduleBuilder(hostId, sched) {
   const host = $(hostId);
   const s = sched && sched.mode ? sched : cronToSchedule(sched);
-  const mode = ["interval", "recurring", "once"].includes(s.mode) ? s.mode : "interval";
+  const mode = ["interval", "recurring", "once", "cron"].includes(s.mode) ? s.mode : "interval";
+  host._cron = mode === "cron" ? s : null;
   host.innerHTML = `
     <div class="sched-modes">
       <button type="button" data-m="interval">Every…</button>
       <button type="button" data-m="recurring">At set times</button>
       <button type="button" data-m="once">Once</button>
+      ${mode === "cron" ? '<button type="button" data-m="cron">Custom</button>' : ""}
     </div>
+    <div class="sched-panel" data-panel="cron"><span class="sched-lab">Runs on the cron schedule <code>${esc(s.expr || "")}</code></span></div>
     <div class="sched-panel" data-panel="interval">
       <span class="sched-lab">Run every</span>
       <input type="number" class="sched-num" min="1" max="999" value="${mode === "interval" ? s.every : 6}">
@@ -4163,6 +4209,7 @@ function readScheduleBuilder(hostId) {
   const host = $(hostId); if (!host) return { mode: "interval", every: 6, unit: "hour" };
   const mode = host.querySelector(".sched-modes button.active")?.dataset.m || "interval";
   if (mode === "interval") return { mode: "interval", every: Math.max(1, Math.min(999, +host.querySelector(".sched-num").value || 1)), unit: host.querySelector(".sched-unit").value };
+  if (mode === "cron") return host._cron;
   if (mode === "once") { const at = host.querySelector(".sched-at").value; return at ? { mode: "once", at } : { mode: "interval", every: 6, unit: "hour" }; }
   const times = [...host.querySelectorAll(".sched-time")].map((i) => i.value).filter(Boolean);
   const out = { mode: "recurring", times: times.length ? times : ["09:00"] };
@@ -4197,7 +4244,7 @@ async function openEditor(name, opts = {}) {
   // click firing another request at the server that was already struggling. admOpenEdit next door
   // already guards this with the comment "don't open a blank/stale drawer".
   let cfg;
-  try { cfg = name ? await (await fetch("/api/clients/" + encodeURIComponent(name))).json() : structuredClone(NEW_DEFAULT); }
+  try { cfg = name ? await fjson("/api/clients/" + encodeURIComponent(name)) : structuredClone(NEW_DEFAULT); }
   catch { toast("Couldn't load that search — the engine may be restarting.", true); return; }
   editingConfig = cfg; fillForm(cfg); showMsg("", false);
   // Presets for a NEW tracker opened from a specific entry point (e.g. "One-off check" → once cadence,
@@ -4240,8 +4287,12 @@ async function saveClient() {
     const data = await res.json();
     if (!res.ok) { showMsg(data.error || "Save failed", true); return; }
     showMsg("Saved ✓", false);
+    if (editing && data.name !== editingName && state.client === editingName) {
+      state.client = data.name; localStorage.setItem("se_client", data.name);   // follow it to its new name
+    }
+    if (editing) editingName = data.name;
     await loadConfig();
-    if (!editing) selectClient(cfg.name); else { loadStats(); loadMatches(); }
+    if (!editing) selectClient(data.name); else { loadStats(); loadMatches(); }
     // "matching jobs…" was true only in the narrow sense that it re-matches jobs ALREADY stored.
     // Creating a monitor triggers no source fetch at all, so on a fresh install the user watched a
     // reassuring toast, got an empty table blaming filters, and had no idea Fetch was still needed.
@@ -4298,6 +4349,7 @@ function normDomain(input) {
   while (parts.length > 2 && DOMAIN_STRIP.has(parts[0])) parts.shift();
   return parts.join(".");
 }
+const isDomain = (d) => /^(?=.{4,253}$)([\p{L}\p{N}]([\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}\p{N}-]{2,}$/u.test(d);
 const wlSplitDomains = (text) => [...new Set((text || "").split(/[\s,;]+/).map(normDomain).filter(Boolean))];
 // Signal-producer catalog (for the tracker editor's checkboxes + the Signals view) — cached.
 let SIG_PRODUCERS = null;
@@ -5586,6 +5638,35 @@ void loadFilterableSignals();   // swap the five-item default for whatever the e
 $("admMonitor").onchange = admReset; $("admHasDesc").onchange = admReset;
 
 // Client-side evaluator for Account Check results (mirrors the SQL compiler semantics).
+/* A copy of src/searchText.ts, for results that exist only in the browser. searchText.test.ts runs both
+ * over the same cases, so change them together. */
+function searchHit(text, input) {
+  const wordsOf = (s) => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const groups = [{ must: [], not: [] }];
+  let negate = false;
+  for (const tok of String(input ?? "").match(/"[^"]*"\*?|\S+/g) ?? []) {
+    const op = tok.toUpperCase();
+    if (op === "OR") { groups.push({ must: [], not: [] }); negate = false; continue; }
+    if (op === "AND") continue;
+    if (op === "NOT") { negate = true; continue; }
+    const words = wordsOf(tok);
+    if (!words.length) continue;
+    groups[groups.length - 1][negate ? "not" : "must"].push({ words, prefix: tok.endsWith("*") });
+    negate = false;
+  }
+  const stem = (w) => {
+    const s = w.replace(/(?:ings?|ers?|ed|es|s)$/, "");
+    return s.length >= 4 ? s : w.length > 3 ? w.replace(/s$/, "") : w;
+  };
+  const hay = wordsOf(String(text ?? ""));
+  const has = (t) => {
+    const last = t.words.length - 1;
+    const same = (a, b, i) => (t.prefix && i === last ? a.startsWith(b) : a === b || stem(a) === stem(b));
+    for (let i = 0; i + last < hay.length; i++) if (t.words.every((w, k) => same(hay[i + k], w, k))) return true;
+    return false;
+  };
+  return groups.some((g) => (g.must.length || g.not.length) && g.must.every(has) && !g.not.some(has));
+}
 function evalQueryTree(node, hit, cs) {
   if (!node) return true;
   if (Array.isArray(node.children)) {
@@ -5632,8 +5713,8 @@ function evalCond(c, hit, cs) {
     case "ncontains": return !norm(v).includes(norm(c.value));
     case "containsany": { const hay = norm(v); return arr.length ? arr.some((x) => hay.includes(norm(x))) : true; }
     case "ncontainsany": { const hay = norm(v); return arr.length ? !arr.some((x) => hay.includes(norm(x))) : true; }
-    case "eq": return norm(v) === norm(c.value);
-    case "neq": return norm(v) !== norm(c.value);
+    case "eq": return [v].flat().some((x) => norm(x) === norm(c.value));   // a list matches on any entry
+    case "neq": return ![v].flat().some((x) => norm(x) === norm(c.value));
     case "empty": return ft === "number" ? (v == null) : ft === "list" ? !(Array.isArray(v) && v.length) : S(v).trim() === "";
     case "nempty": return ft === "number" ? (v != null) : ft === "list" ? (Array.isArray(v) && v.length > 0) : S(v).trim() !== "";
     case "anyof": return !arr.length || arr.includes(S(v));
@@ -5645,14 +5726,8 @@ function evalCond(c, hit, cs) {
     case "between": { const [lo, hi] = Array.isArray(c.value) ? c.value : [c.value, c.value]; return v != null && Number(v) >= Number(lo) && Number(v) <= Number(hi); }
     case "has": return Array.isArray(v) && v.some((t) => norm(t) === norm(c.value));
     case "nhas": return !(Array.isArray(v) && v.some((t) => norm(t) === norm(c.value)));
-    // Client-side FTS approximation (account-check hits have no index): every non-operator word must
-    // appear (prefix-aware). Small parity gap vs the server's stemming — noted in the builder tooltip.
-    case "matches": case "nmatches": {
-      const hay = norm(v);
-      const words = String(c.value || "").trim().split(/\s+/).filter(w => !/^(and|or|not)$/i.test(w)).map(w => norm(w.replace(/\*$/, "")));
-      const hit = words.length > 0 && words.every(w => hay.includes(w));
-      return c.op === "matches" ? hit : !hit;
-    }
+    case "matches": return searchHit(v, c.value);
+    case "nmatches": return !searchHit(v, c.value);
     case "withindays": case "olderdays": { const t = Date.parse(S(v)); if (isNaN(t)) return c.op === "withindays"; const days = (Date.now() - t) / 864e5; return c.op === "withindays" ? days <= Number(c.value) : days > Number(c.value); }
   }
   return true;

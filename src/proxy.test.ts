@@ -240,3 +240,64 @@ test("a proxy is not blamed when hiring.cafe is down, nor deleted for being refu
   assert.deepEqual(P.proxyRows().map((r) => r.state), ["working", "refused"]);
   assert.equal(P.poolSummary().failing, 0);
 });
+
+test("a mistyped address is refused when pasted, and one already saved cannot use up the slots", async () => {
+  for (const bad of ["1.2.3.999:8080", "10.0.0.256:80", "1.2.3:80", "http://999.1.1.1:80"]) assert.ok("error" in P.parseProxyLine(bad), bad);
+  for (const good of ["1.2.3.4:80", "gate_1.example.com:80", "[::1]:80", "proxy2:80"]) assert.ok(!("error" in P.parseProxyLine(good)), good);
+  use([DEAD], { perProxy: 2 });
+  P.allExits()[0]!.dispatcher = () => { throw new TypeError("Invalid URL"); };   // as a bad line saved earlier did
+  for (let i = 0; i < 4; i++) await assert.rejects(P.netFetch(site, {}, { timeoutMs: 1000 }));
+  assert.equal(P.poolInflight(), 0);
+});
+
+test("hiring.cafe and everything else share a busy proxy, whoever waited longest first", async () => {
+  const a = await httpProxy("shared"); hold = 20;
+  for (const profile of ["gentle", "normal", "aggressive"] as const) {
+    gate.setGateProfile(profile);
+    use([a.url], { perProxy: 4 });
+    let run = true, others = 0;
+    const loops = Array.from({ length: 12 }, async () => { while (run) { await (await P.netFetch(site)).text(); others++; } });
+    const t = Date.now();
+    for (let i = 0; i < 3; i++) await gate.hcFetchHtml(site);
+    assert.ok(Date.now() - t < 2000, `${profile}: hiring.cafe waited ${Date.now() - t}ms`);
+    run = false; await Promise.all(loops);
+    run = true; const cafe = Array.from({ length: 12 }, async () => { while (run) await gate.hcFetchHtml(site); });
+    const t2 = Date.now(), had = others;
+    for (let i = 0; i < 3; i++) { await (await P.netFetch(site)).text(); others++; }
+    assert.ok(Date.now() - t2 < 2000 && others > had, `${profile}: the others waited ${Date.now() - t2}ms`);
+    run = false; await Promise.all(cafe);
+    assert.equal(P.poolInflight(), 0);
+  }
+  gate.setGateProfile("normal");
+});
+
+test("emptying the list hands queued requests back to your own connection", async () => {
+  const a = await httpProxy("leaving"); use([a.url], { perProxy: 1 }); hold = 60;
+  const all = Array.from({ length: 5 }, () => P.netFetch(site).then((r) => r.text()));
+  await new Promise((r) => setTimeout(r, 20));
+  P.configureProxies({ enabled: true, perProxy: 1, fallback: false, urls: [] });
+  const got = await Promise.all(all);
+  assert.ok(got.filter((g) => g === "via direct").length >= 4, got.join());
+});
+
+test("a clock put back does not switch off the slowing down, or rest a proxy for hours", async () => {
+  const a = await httpProxy("clock"); use([a.url]);
+  const real = Date.now;
+  refuse.add("clock");
+  await assert.rejects(gate.hcFetchHtml(site));
+  P.allExits()[0]!.downUntil = real() + 20_000;
+  Date.now = () => real() - 3_600_000;
+  try {
+    assert.ok(!P.allExits()[0]!.isDown());
+    await assert.rejects(gate.hcFetchHtml(site));
+    assert.ok(gate.hcGateStats().cooldownMs > 0, "a new refusal still sets a pause");
+  } finally { Date.now = real; }
+});
+
+test("one allowance covers several requests", async () => {
+  hang = true;
+  P.configureProxies({ enabled: false, perProxy: 6, fallback: false, urls: [] });
+  const allowance = { left: 150 }, t = Date.now();
+  for (let i = 0; i < 3; i++) await assert.rejects(P.netFetch(site, {}, { allowance }));
+  assert.ok(Date.now() - t < 400, `${Date.now() - t}ms`);
+});

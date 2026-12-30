@@ -9,7 +9,7 @@
 // resolved IP would need a custom undici dispatcher. Documented, not silently ignored.
 import dns from "node:dns/promises";
 import net from "node:net";
-import { netFetch } from "./proxy.ts";
+import { netFetch, type Allowance } from "./proxy.ts";
 
 /** True if an IP literal falls in a loopback / link-local / private / CGNAT range (v4 or v6). */
 export function ipIsPrivate(ip: string): boolean {
@@ -84,12 +84,13 @@ export async function ownerFetch(raw: string, opts: RequestInit & { maxRedirects
 
 /** fetch() that (a) validates the target host is public and (b) follows redirects manually, re-running
  *  the same check on every hop. Rejects (throws) for a blocked host/protocol/redirect. */
-export async function safeFetch(raw: string, opts: RequestInit & { maxRedirects?: number; timeoutMs?: number } = {}): Promise<Response> {
-  const { maxRedirects = 5, timeoutMs, ...init } = opts;
+export async function safeFetch(raw: string, opts: RequestInit & { maxRedirects?: number; timeoutMs?: number; allowance?: Allowance } = {}): Promise<Response> {
+  // One allowance for the whole chain. Restarting it at every redirect made "8 seconds" up to 48.
+  const { maxRedirects = 5, timeoutMs, allowance = timeoutMs ? { left: timeoutMs } : undefined, ...init } = opts;
   let url = raw;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     await assertPublicUrl(url);
-    const resp = await netFetch(url, { ...init, redirect: "manual" }, { anySite: true, timeoutMs });
+    const resp = await netFetch(url, { ...init, redirect: "manual" }, { anySite: true, allowance });
     const loc = resp.status >= 300 && resp.status < 400 ? resp.headers.get("location") : null;
     if (!loc) return resp;
     url = new URL(loc, url).toString(); // resolve relative redirects against the current hop

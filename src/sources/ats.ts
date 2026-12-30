@@ -43,7 +43,7 @@ const paused = new Map<string, { until: number; streak: number }>();
 async function atsFetch(url: string, accept: string): Promise<Response> {
   const vendor = new URL(url).hostname.split(".").slice(-2).join(".");
   const p = paused.get(vendor);
-  if (p && Date.now() < p.until) {
+  if (p && Date.now() < p.until && p.until - Date.now() <= 60_000) {   // longer: the clock was put back
     if (p.streak >= 5) throw new Error("ats-http-429");
     await sleep(p.until - Date.now());
   }
@@ -51,7 +51,7 @@ async function atsFetch(url: string, accept: string): Promise<Response> {
   if (r.status === 429) {
     const was = paused.get(vendor);
     // One burst is one refusal: requests already in flight when the pause began do not lengthen it.
-    if (!was || Date.now() >= was.until) { const streak = (was?.streak ?? 0) + 1; paused.set(vendor, { streak, until: Date.now() + Math.min(60_000, PAUSE_MS * 2 ** (streak - 1)) }); }
+    if (!was || Date.now() >= was.until || was.until - Date.now() > 60_000) { const streak = (was?.streak ?? 0) + 1; paused.set(vendor, { streak, until: Date.now() + Math.min(60_000, PAUSE_MS * 2 ** (streak - 1)) }); }
   } else if (r.ok) paused.delete(vendor);
   if (!r.ok) throw new Error(`ats-http-${r.status}`);
   return r;
@@ -179,10 +179,10 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
     try {
       data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
     } catch (e) {
+      if (page === 0) throw e;   // nothing collected yet: the caller decides what that means
       const m = `smartrecruiters:${slug} stopped at page ${page} (${(e as Error).message}) — kept the ${out.length} postings already read`;
       console.warn(`[ats] ${m}`); reportDegraded(m);
       reportScan({ unit: `smartrecruiters:${slug}`, complete: false });
-      if (page === 0) throw e;   // nothing collected yet: let the adapter report the failure
       break;
     }
     const items = Array.isArray(data?.content) ? data.content : [];
@@ -578,15 +578,15 @@ export async function discoverAtsBoards(domain: string, only?: AtsVendor[]): Pro
     const answeredBy = new Set<AtsVendor>(vendors);
     const pairs = vendors.flatMap((v) => slugs.map((s) => [v, s] as const));
     const results = await Promise.all(pairs.map(([v, s]) => probe(v, s, domain)));
-    const undetermined = new Map<AtsVendor, number>();
+    const undetermined = new Set<AtsVendor>();
     results.forEach((r, i) => {
       const v = pairs[i]![0];
       if (r.hit) { if (!byVendor.has(r.hit.vendor)) byVendor.set(r.hit.vendor, r.hit); return; }
-      if (r.undetermined) undetermined.set(v, (undetermined.get(v) ?? 0) + 1);
+      if (r.undetermined) undetermined.add(v);
     });
-    // Only a vendor where EVERY slug came back undetermined is dropped: one slug timing out while
-    // another cleanly 404s still tells us the board is not there under either name.
-    for (const [v, n] of undetermined) if (n === slugs.length && !byVendor.has(v)) answeredBy.delete(v);
+    // One name left unanswered is enough to not know. "acme-corp" timing out while "acmecorp" cleanly
+    // answers 404 says nothing about acme-corp, which may be the live board.
+    for (const v of undetermined) if (!byVendor.has(v)) answeredBy.delete(v);
     if (answeredBy.size < vendors.length) {
       console.warn(`[ats] ${domain}: no answer from ${vendors.filter((v) => !answeredBy.has(v)).join(", ")} — not caching a miss for them`);
     }
@@ -625,7 +625,8 @@ export async function discoverAndCacheAts(domain: string, onNoAnswer?: (vendors:
   const silent = asked.filter((v) => !probed.includes(v));
   if (silent.length) onNoAnswer?.(silent);
   const missing = before.filter((b) => !boards.some((n) => n.vendor === b.vendor));
-  return [...boards, ...missing.map((b) => probed.includes(b.vendor) || gone.some((g) => g.vendor === b.vendor) ? { ...b, gone: true } : b)];
+  const slugs = candidateSlugs(dom);
+  return [...boards, ...missing.map((b) => (probed.includes(b.vendor) && slugs.includes(b.slug)) || gone.some((g) => g.vendor === b.vendor) ? { ...b, gone: true } : b)];
 }
 
 /** Build `ats` source configs for a set of domains (cache-first discovery). Used by watchlists +

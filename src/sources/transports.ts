@@ -34,9 +34,9 @@ const HTTP_TIMEOUT_MS = envNum("HC_HTTP_TIMEOUT_MS", 20000, 3000);
  *  the browser; throws on network/timeout too (also a fallback trigger). Returns the HTML for any other
  *  status (incl. 404) — the parsers handle a missing __NEXT_DATA__ as an empty result, matching the
  *  browser path's behavior. */
-export async function fetchViaHttp(url: string, exit?: Exit | null): Promise<string> {
+export async function fetchViaHttp(url: string, exit?: Exit | null, held = false): Promise<string> {
   const init: RequestInit = { headers: HTTP_HEADERS, redirect: "follow", signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) };
-  const res = exit ? await fetchVia(exit, url, init) : await fetch(url, init);
+  const res = exit ? await fetchVia(exit, url, init, false, held) : await fetch(url, init);
   const html = await readText(res);
   if (res.status === 403 || res.status === 429 || looksBlocked(html, res.status)) throw new Error("hiringcafe-blocked");
   if (res.status >= 500) throw new Error(`hiring.cafe answered HTTP ${res.status}`);   // an outage is not an empty result

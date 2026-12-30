@@ -28,7 +28,7 @@ import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress 
 import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
-import { getClientRaw, saveClient, deleteClient, renameClient, DOMAIN_CAP } from "./config.ts";
+import { getClientRaw, saveClient, createClient, NameTakenError, deleteClient, renameClient, DOMAIN_CAP } from "./config.ts";
 import { getClients, reload, reloadAsync } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, isAnyFetching, requestFetchStop, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
@@ -734,7 +734,7 @@ export function startServer(port: number): import("node:http").Server {
     if (!since) return res.json({ search: 0, watchlist: 0 });
     const count = (kind: "search" | "watchlist") => {
       const names = namesOfKind(kind);
-      return countMatches({ clients: names, newSince: since });
+      return countMatches({ clients: names, newSince: since, grouped: true }); // roles, as the list shows them
     };
     res.json({ search: count("search"), watchlist: count("watchlist") });
   });
@@ -1089,8 +1089,11 @@ export function startServer(port: number): import("node:http").Server {
         try {
           // safeFetch: SSRF-guarded (public host only, redirects re-validated per hop). A blocked or
           // unreachable URL throws → caught below → job left open (unknown), never closed on a guard error.
-          let resp = await safeFetch(r.url, { method: "HEAD", timeoutMs: 8000 }).catch(() => null);
-          if (!resp || resp.status === 405) resp = await safeFetch(r.url, { method: "GET", timeoutMs: 8000 }).catch(() => null);
+          const allowance = { left: 8000 };   // for both questions together
+          let resp = await safeFetch(r.url, { method: "HEAD", allowance }).catch(() => null);
+          // Some sites answer 404 to a HEAD for a page they serve perfectly well, so a "gone" has to be
+          // confirmed by asking for the page itself before the posting is closed.
+          if (!resp || resp.status === 405 || resp.status === 404 || resp.status === 410) resp = await safeFetch(r.url, { method: "GET", allowance }).catch(() => null);
           if (resp && (resp.status === 404 || resp.status === 410)) { close.run(r.id); closed++; } // only hard-gone; 403/bot-walls left open
         } catch { /* network error → leave open (unknown) */ }
         if (checked % 10 === 0) send("progress", { checked, closed, total: rows.length });
@@ -1264,7 +1267,11 @@ export function startServer(port: number): import("node:http").Server {
     try {
       const oldName = req.params.name;
       const body = req.body ?? {};
-      const saved = body.name && body.name !== oldName
+      if (!getClientRaw(oldName)) return res.status(404).json({ error: `There is no monitor called "${oldName}" any more. It may have been renamed or deleted in another tab.` });
+      const newName = String(body.name ?? "").trim();
+      if (newName && newName !== oldName && isFetching(clientKey(oldName)))
+        return res.status(409).json({ error: "This monitor is fetching jobs right now. Stop the fetch or wait for it to finish, then rename it." });
+      const saved = newName && newName !== oldName
         ? renameClient(oldName, body)            // rename (keeps match history)
         : saveClient({ ...body, name: oldName });
       res.json({ ok: true, name: saved.name });
@@ -1276,17 +1283,18 @@ export function startServer(port: number): import("node:http").Server {
 
   app.post("/api/clients", (req, res) => {
     try {
-      const saved = saveClient(req.body);
+      const saved = createClient(req.body);
       res.json({ ok: true, name: saved.name });
       reloadSoon();
     } catch (e) {
-      res.status(400).json({ error: (e as Error).message });
+      res.status(e instanceof NameTakenError ? 409 : 400).json({ error: (e as Error).message });
     }
   });
 
   app.delete("/api/clients/:name", (req, res) => {
+    requestFetchStop(clientKey(req.params.name));
     deleteClient(req.params.name);
-    reload({ backfill: false });
+    reloadSoon();
     res.json({ ok: true });
   });
 

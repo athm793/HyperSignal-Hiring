@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { loadClients, seedFromYaml } from "./config.ts";
 import { startSchedules, stopSchedules } from "./scheduler.ts";
-import { backfillMatchesSteps } from "./ingest.ts";
+import { backfillMatchesSteps, setLiveClients } from "./ingest.ts";
 import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed, dbGetSettings, dbGetSetting, dbSetSetting } from "./db.ts";
 import { setGateProfile } from "./sources/hcGate.ts";
 import { loadProxies } from "./proxyStore.ts";
@@ -22,11 +22,13 @@ export function getClients(): ClientConfig[] {
 // restart, or a webhook/schedule-only edit, skips the reconcile entirely, while adding or editing a
 // search/watchlist (which genuinely needs a backfill against historical jobs) still triggers it.
 const FP_KEY = "matchBackfillFingerprint";
+// Raise this when the way a stored job is judged changes, so every installation re-checks once.
+const RULES_VERSION = 2;
 function matchFingerprint(cs: ClientConfig[]): string {
   const rel = cs
     .map((c) => ({ name: c.name, active: c.active !== false, kind: c.kind ?? "search", search: c.search ?? null }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return createHash("sha1").update(JSON.stringify(rel)).digest("hex");
+  return createHash("sha1").update(`${RULES_VERSION}|${JSON.stringify(rel)}`).digest("hex");
 }
 
 /** Reload configs and reconcile the DB to them: restart all schedules, and (when the match config
@@ -57,8 +59,16 @@ export function reload(opts: { backfill?: boolean; force?: boolean } = {}): Clie
  *  chunking the match backfill, which took it to 129ms, and then indexing dbSweepClosed's two
  *  full-table scans, which had quietly become the longest remaining block. Anything over 250ms is
  *  still logged BY NAME, so a regression shows up in the log rather than only being felt. */
-export async function reloadAsync(opts: { backfill?: boolean; force?: boolean } = {}): Promise<ClientConfig[]> {
+export function reloadAsync(opts: { backfill?: boolean; force?: boolean } = {}): Promise<ClientConfig[]> {
   clients = loadClients();
+  // One at a time. Two saves close together ran two reconciles interleaved, and the older one could
+  // put back matches the newer had just removed and record itself as the last word.
+  const run = queue.then(() => reconcileSlowly(opts));
+  queue = run.then(() => {}, () => {});
+  return run;
+}
+let queue: Promise<void> = Promise.resolve();
+async function reconcileSlowly(opts: { backfill?: boolean; force?: boolean }): Promise<ClientConfig[]> {
   // Anything blocking longer than this gets named in the log, so a regression is visible rather than
   // just felt. Lower it via RECONCILE_LOG_MS when hunting a stall.
   const limit = envNum("RECONCILE_LOG_MS", 250);
@@ -125,6 +135,7 @@ function* reconcileMatches(opts: { backfill?: boolean; force?: boolean }): Gener
 
 /** First boot: seed YAML → DB (for new clients), then reload. */
 export function init(): ClientConfig[] {
+  setLiveClients(getClients);
   seedFromYaml();
   loadProxies();
   setGateProfile(dbGetSettings().fetchSpeed); // apply the saved speed dial before schedules start

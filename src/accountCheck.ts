@@ -76,7 +76,7 @@ async function fetchOrgJobs(
   const ats = async () => {
     if (shouldStop?.()) return [] as RawJob[];
     try {
-      const boards = await discoverAndCacheAts(domain);
+      const boards = await discoverAndCacheAts(domain, (v) => errors.push(`Job boards: ${v.join(", ")} did not answer, so openings there may be missing`));
       const lists = await Promise.all(boards.filter((b) => !b.gone).map((b) => atsAdapter({ type: "ats", interval: "", vendor: b.vendor, slug: b.slug, domain, maxPages })));
       return lists.flat();
     } catch (e) {

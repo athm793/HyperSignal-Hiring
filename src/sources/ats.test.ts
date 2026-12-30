@@ -164,14 +164,13 @@ test("a 5xx is a non-answer; a 404 is a real negative", async () => {
     ["ashby", "greenhouse", "lever", "personio", "recruitee", "smartrecruiters", "workable"]);
 });
 
-test("one slug timing out does not excuse a vendor that cleanly 404d the other", async () => {
-  // acme-corp.example yields two candidate slugs ("acme-corp" and "acmecorp"). Only a vendor where
-  // EVERY slug went unanswered is dropped — otherwise a single flaky request would suppress a
-  // negative we genuinely established under the other name.
+test("a miss under one spelling says nothing about the spelling that never answered", async () => {
+  // acme-corp.example yields two candidate slugs ("acme-corp" and "acmecorp"). Caching "no board" here
+  // hid a live acme-corp board for a week, and closed its postings.
   const { probed } = await withAtsResponses({}, { "boards-api.greenhouse.io/v1/boards/acme-corp/": "throw" },
     () => discoverAtsBoards("acme-corp.example"));
-  assert.ok(probed.includes("greenhouse" as never),
-    "the second slug answered 404, so greenhouse's miss is still real");
+  assert.ok(!probed.includes("greenhouse" as never));
+  assert.ok(probed.includes("lever" as never), "both spellings got a clean 404 here");
 });
 
 // ---------------------------------------------------------------------------------------------

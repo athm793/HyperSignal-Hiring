@@ -70,6 +70,8 @@ export function parseProxyLine(line: string): ProxyParts | { error: string } {
   }
   const host = m[1]!.replace(/^\[|\]$/g, "").toLowerCase(), port = Number(m[2]);
   if (port < 1 || port > 65535) return { error: `port ${m[2]} is out of range` };
+  // Numbers and dots that are not an address ("1.2.3.999") can never connect, whatever else they look like.
+  if (!net.isIP(host) && (/(^|\.)\d+$/.test(host) || !URL.canParse(`http://${host}`))) return { error: "that is not a valid address" };
   if (!net.isIP(host) && !/^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$/.test(host)) return { error: "that is not a valid host name" };
   if (encoded) {
     try { username = decodeURIComponent(username); password = decodeURIComponent(password); } catch { /* a raw "%" in a password: keep it as typed */ }
@@ -102,6 +104,7 @@ const proxyId = (url: string): string => createHash("sha1").update(url).digest("
 
 export type ProxyTestResult = { ok: boolean; refused?: boolean; message: string; ms: number; at: number };
 
+const MAX_REST_MS = 600_000;
 export class Exit {
   readonly id: string;
   readonly parts: ProxyParts;
@@ -144,8 +147,9 @@ export class Exit {
     return username ? { server, username, password } : { server };
   }
 
-  isDown(now = Date.now()): boolean { return now < this.downUntil; }
-  restsFor(site: string, now = Date.now()): boolean { return now < (this.restingFor.get(site) ?? 0); }
+  // A rest longer than any we set means the computer's clock was put back since; ignore it.
+  isDown(now = Date.now()): boolean { return now < this.downUntil && this.downUntil - now <= MAX_REST_MS; }
+  restsFor(site: string, now = Date.now()): boolean { const left = (this.restingFor.get(site) ?? 0) - now; return left > 0 && left <= MAX_REST_MS; }
 
   succeeded(): void { this.ok++; this.strikes = 0; this.rests = 0; this.downUntil = 0; this.lastError = null; if (this.test && !this.test.ok) this.test = null; }
   refusedBy(site: string, ms = 60_000): void {
@@ -167,7 +171,7 @@ export class Exit {
     const proxysFault = badLogin || /ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(errorChain(e));
     if (++this.strikes < (anySite && !proxysFault ? 10 : 3) && !badLogin) return;
     this.strikes = 0;
-    const ms = badLogin ? 600_000 : Math.min(600_000, 20_000 * 3 ** this.rests++);
+    const ms = badLogin ? MAX_REST_MS : Math.min(MAX_REST_MS, 20_000 * 3 ** this.rests++);
     this.downUntil = Date.now() + ms;
     console.warn(`[proxy] ${this.label()} is not working (${this.lastError}); resting it for ${Math.round(ms / 1000)}s`);
     notify();
@@ -207,7 +211,13 @@ let cursor = 0;
 const listeners = new Set<() => void>();
 /** Called when the list, the settings or an exit's health changes, so the rate gate can re-plan. */
 export function onPoolChange(fn: () => void): void { listeners.add(fn); }
-function notify(): void { for (const fn of listeners) fn(); }
+function notify(): void { for (const fn of listeners) fn(); serveWaiting(); }
+
+/** Requests at once through one proxy: the setting, scaled by the fetch-speed dial. One number for every
+ *  kind of request, or whichever kind had the higher one would keep the other out. */
+let speed = 1;
+export function setPoolSpeed(mul: number): void { speed = mul; }
+export const perExit = (): number => Math.max(1, Math.round(config.perProxy * speed));
 
 export function configureProxies(next: ProxyConfig): void {
   const before = new Map(exits.map((e) => [e.url, e]));
@@ -226,7 +236,7 @@ export const maxPoolConcurrency = (): number => MAX_TOTAL;
 export function poolCapacity(): number {
   if (!proxiesOn()) return 0;
   const now = Date.now();
-  return Math.min(MAX_TOTAL, exits.reduce((n, e) => n + (e.isDown(now) ? 0 : config.perProxy), 0));
+  return Math.min(MAX_TOTAL, exits.reduce((n, e) => n + (e.isDown(now) ? 0 : perExit()), 0));
 }
 /** A worker count that grows with the pool. Without this the callers' own limits, sized for one IP
  *  address, would leave most of the pool idle however many proxies were added. */
@@ -258,44 +268,72 @@ export function pickExit(site: string, skip?: ReadonlySet<Exit>, usable: (e: Exi
 // overall ceiling hold for job boards and websites as well as for hiring.cafe.
 let inflightTotal = 0;
 export const poolInflight = (): number => inflightTotal;
-let wakers: Array<() => void> = [];
-const slotOrTick = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wakers.push(() => { clearTimeout(t); r(); }); });
-function hold(exit: Exit): void { exit.inflight++; inflightTotal++; }
-function release(exit: Exit): void { exit.inflight--; inflightTotal--; const w = wakers; wakers = []; for (const f of w) f(); }
+export function hold(exit: Exit): void { exit.inflight++; inflightTotal++; }
+export function release(exit: Exit): void { exit.inflight--; inflightTotal--; serveWaiting(); }
+
+// ONE QUEUE FOR BOTH KINDS OF REQUEST. hiring.cafe requests wait in the rate gate (sources/hcGate.ts),
+// everything else waits here, and a freed slot goes to whichever has waited longest. Two separate queues
+// let either side starve the other for as long as it stayed busy.
+interface PoolWaiter {
+  ticket: number; site: string; tried: ReadonlySet<Exit>; stop?: () => boolean; signal?: AbortSignal | null;
+  resolve: (e: Exit | null) => void; reject: (e: unknown) => void;
+}
+let queue: PoolWaiter[] = [];
+let tickets = 0;
+export const poolQueued = (): number => queue.length;
+export const nextTicket = (): number => ++tickets;
+let gateTurn: ((upTo: number) => void) | null = null;
+/** The rate gate's half of the queue: admit whoever took a ticket no later than `upTo`. */
+export function onGateTurn(fn: (upTo: number) => void): void { gateTurn = fn; }
+
+let tick: NodeJS.Timeout | null = null;
+export function serveWaiting(): void {
+  const waiting = queue; queue = [];
+  const still: PoolWaiter[] = [];
+  for (const w of waiting) {
+    gateTurn?.(w.ticket);
+    if (w.stop?.()) { w.reject(new Error("stopped")); continue; }
+    if (w.signal?.aborted) { w.reject(w.signal.reason); continue; }
+    const exit = roomFor(w);
+    if (exit === "wait") still.push(w); else w.resolve(exit);
+  }
+  queue = still.concat(queue);
+  gateTurn?.(Infinity);
+  // Nothing announces the end of a rest or a Stop, so look again twice a second while anyone waits.
+  if (queue.length) tick ??= setTimeout(() => { tick = null; serveWaiting(); }, 500);
+}
 
 /** Every exit is resting, but one is due back this soon: worth waiting for. Exit.missed() makes each
  *  rest longer, so a pool that is really dead stops qualifying. */
 export const SHORT_OUTAGE_MS = 30_000;
 
-/** Wait for room on a suitable exit and take it. Null when there is none to wait for. */
-async function takeExit(site: string, tried: ReadonlySet<Exit>, stop?: () => boolean, signal?: AbortSignal | null): Promise<Exit | null> {
-  for (;;) {
-    if (stop?.()) throw new Error("stopped");
-    signal?.throwIfAborted();
-    const now = Date.now();
-    const up = exits.filter((e) => !e.isDown(now) && !tried.has(e));
-    if (!up.length) {
-      if (tried.size || !exits.length || Math.min(...exits.map((e) => e.downUntil)) - now > SHORT_OUTAGE_MS) return null;
-    } else if (inflightTotal < MAX_TOTAL) {
-      const room = (e: Exit) => e.inflight < config.perProxy;
-      const willing = up.some((e) => !e.restsFor(site, now));   // someone this site accepts: wait for those
-      const exit = pickExit(site, tried, (e) => room(e) && (!willing || !e.restsFor(site, now)));
-      if (exit) { hold(exit); return exit; }
-    }
-    await slotOrTick(500);
-  }
+/** Take a slot on a suitable exit. Null when there is none to wait for. */
+function roomFor({ site, tried }: PoolWaiter): Exit | null | "wait" {
+  const now = Date.now();
+  const up = exits.filter((e) => !e.isDown(now) && !tried.has(e));
+  if (!up.length) return tried.size || !exits.length || Math.min(...exits.map((e) => e.downUntil)) - now > SHORT_OUTAGE_MS ? null : "wait";
+  if (inflightTotal >= MAX_TOTAL) return "wait";
+  const willing = up.some((e) => !e.restsFor(site, now));   // someone this site accepts: wait for those
+  const exit = pickExit(site, tried, (e) => e.inflight < perExit() && (!willing || !e.restsFor(site, now)));
+  if (!exit) return "wait";
+  hold(exit);
+  return exit;
 }
+const takeExit = (site: string, tried: ReadonlySet<Exit>, stop?: () => boolean, signal?: AbortSignal | null): Promise<Exit | null> =>
+  new Promise((resolve, reject) => { queue.push({ ticket: nextTicket(), site, tried, stop, signal, resolve, reject }); serveWaiting(); });
 
-/** One request through one exit. Keeps that exit's health; decides nothing about retries. */
+/** One request through one exit. Keeps that exit's health; decides nothing about retries. With `held`
+ *  the caller already took the slot, and gives it back itself. */
 export async function fetchVia(exit: Exit, url: string, init: RequestInit = {}, anySite = false, held = false): Promise<Response> {
   if (!held) hold(exit);
-  const dispatcher = exit.dispatcher();
+  let dispatcher: Dispatcher | null = null;
   try {
+    dispatcher = exit.dispatcher();
     return await undiciFetch(url, { ...init, dispatcher } as Parameters<typeof undiciFetch>[1]) as unknown as Response;
   } catch (e) { exit.missed(e, anySite); throw e; }
   finally {
-    release(exit);
-    if (exit.parts.scheme === "socks5") void dispatcher.close().catch(() => {});   // waits for the body being read
+    if (!held) release(exit);
+    if (exit.parts.scheme === "socks5") void dispatcher?.close().catch(() => {});   // waits for the body being read
   }
 }
 
@@ -308,9 +346,29 @@ const ATTEMPTS = 3;
  * Pass `timeoutMs`, not a ready-made AbortSignal.timeout: that clock would already be running while the
  * request waits its turn for a proxy.
  */
-export async function netFetch(url: string, init: RequestInit = {}, opts: { anySite?: boolean; timeoutMs?: number } = {}): Promise<Response> {
-  const direct = () => fetch(url, opts.timeoutMs ? { ...init, signal: AbortSignal.timeout(opts.timeoutMs) } : init);
+export async function netFetch(url: string, init: RequestInit = {}, opts: { anySite?: boolean; timeoutMs?: number; allowance?: Allowance } = {}): Promise<Response> {
+  const direct = () => {
+    const signal = clock();
+    return done(fetch(url, signal ? { ...init, signal } : init));
+  };
+  let startedAt = 0;
+  const clock = (): AbortSignal | null => {
+    const ms = opts.allowance?.left ?? opts.timeoutMs;
+    if (!ms && !opts.allowance) return null;
+    startedAt = performance.now();
+    return ms! > 0 ? AbortSignal.timeout(Math.ceil(ms!)) : AbortSignal.abort(new DOMException("The allowed time is used up", "TimeoutError"));
+  };
+  const done = async (r: Promise<Response>): Promise<Response> => {
+    try { return await r; }
+    finally { if (opts.allowance && startedAt) opts.allowance.left -= performance.now() - startedAt; }
+  };
   if (!proxiesOn()) return direct();
+  return done(throughPool(url, init, opts, clock, direct));
+}
+/** Time several requests share, such as the hops of a redirect. Waiting for a proxy does not use it up. */
+export interface Allowance { left: number }
+
+async function throughPool(url: string, init: RequestInit, opts: { anySite?: boolean }, clock: () => AbortSignal | null, direct: () => Promise<Response>): Promise<Response> {
   const stop = stopCheck();
   const site = new URL(url).hostname;
   const method = (init.method ?? "GET").toUpperCase();
@@ -322,7 +380,7 @@ export async function netFetch(url: string, init: RequestInit = {}, opts: { anyS
     const exit = await takeExit(site, tried, stop, signal);
     if (!exit) break;
     tried.add(exit);
-    if (i === 0 && opts.timeoutMs) signal = AbortSignal.timeout(opts.timeoutMs);   // one allowance for all the tries
+    if (i === 0) signal = clock() ?? signal;   // one allowance for all the tries
     try {
       const res = await fetchVia(exit, url, { ...init, signal }, opts.anySite, true);
       if (res.status !== 403 && res.status !== 429) { exit.succeeded(); void last?.body?.cancel().catch(() => {}); return res; }
@@ -332,9 +390,10 @@ export async function netFetch(url: string, init: RequestInit = {}, opts: { anyS
     } catch (e) {
       lastErr = e;
       if (signal?.aborted) throw e;   // the caller's time is up: another try could not finish
-    }
+    } finally { release(exit); }
   }
   if (last) return last;
+  if (!proxiesOn()) return direct();   // the list was emptied or switched off while this waited
   if (!tried.size || exits.every((e) => e.isDown())) {
     if (config.fallback) return direct();
     throw new NoProxyError();

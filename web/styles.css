@@ -309,8 +309,8 @@
   table.adm-tbl :where(th, td):nth-child(1),
   table.post-tbl :where(th, td):nth-child(1) { position: sticky; left: 0; z-index: 2; }
   table.adm-tbl :where(th, td):nth-child(2) { position: sticky; left: 34px; z-index: 2; }
-  table.post-tbl :where(th, td):nth-child(2) { position: sticky; left: 62px; z-index: 2; }
-  table.post-tbl :where(th, td):nth-child(3) { position: sticky; left: 182px; z-index: 2; }
+  table.post-tbl :where(th, td):nth-child(2) { position: sticky; left: var(--triage-w); z-index: 2; }
+  table.post-tbl :where(th, td):nth-child(3) { position: sticky; left: calc(var(--triage-w) + 120px); z-index: 2; }
   table.adm-tbl tbody :where(td:nth-child(1), td:nth-child(2)),
   table.post-tbl tbody :where(td:nth-child(1), td:nth-child(2), td:nth-child(3)) { background: var(--canvas, #fff); }
   table.adm-tbl tbody tr:hover :where(td:nth-child(1), td:nth-child(2)),
@@ -322,11 +322,11 @@
   table.adm-tbl :where(th, td):nth-child(2),
   table.post-tbl :where(th, td):nth-child(3) { border-right: 1px solid var(--line2); }
   /* When a single watchlist is open, #tablePanel gets .hide-client and the 120px Client column
-     (nth-child 2) is display:none. Company (nth-child 3) then flows right after triage at 62px, but
-     its pinned offset above still reads 182px — the running total that assumed Client was present —
+     (nth-child 2) is display:none. Company (nth-child 3) then flows right after triage, but
+     its pinned offset above still includes Client's width — the running total that assumed Client was present —
      so it freezes 120px to the right of its own column and lands on top of Role. Re-point the pin to
-     62px (and slide the hidden Client stub to 0) whenever the Client column is out. */
-  .hide-client table.post-tbl :where(th, td):nth-child(3) { left: 62px; }
+     triage's edge (and slide the hidden Client stub to 0) whenever the Client column is out. */
+  .hide-client table.post-tbl :where(th, td):nth-child(3) { left: var(--triage-w); }
   .hide-client table.post-tbl :where(th, td):nth-child(2) { left: 0; }
   .src { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; text-transform: capitalize; }
 
@@ -572,13 +572,23 @@
   :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort])[aria-sort="ascending"]::after { content: " ▴"; }
 
   /* Triage: star / hide / NEW */
-  .col-triage { width: 52px; white-space: nowrap; }
+  /* Two buttons and the cell's own padding. Wide enough that neither is cut off: at 62px the second
+     one, Hide, showed only as "…". Touch gets bigger buttons, so the column grows with them. */
+  table.post-tbl { --triage-w: 78px; }
+  @media (pointer: coarse) { table.post-tbl { --triage-w: 98px; } }
+  .c-triage { width: var(--triage-w); }
+  table.fixed-cols tbody td.col-triage { white-space: nowrap; text-overflow: clip; }
+  /* A list of companies keeps only the filters that apply to a company. */
+  .ctrlbar.co-mode :is(#msRemote, .od:has(> :is(#status, #state, #since)), #msSeniority, #msTech, .ftschk, #starFilter, #advBtn) { display: none; }
+  .ctrlbar.co-mode #q { flex: 0 1 auto; width: 260px; }
+  /* The chips cut themselves short; an ellipsis from the cell as well left stray dots beside them. */
+  table.post-tbl tbody td:is(.col-client, :has(> .chip.state, > .chip.remote)) { text-overflow: clip; }
   .tri-btn { border: none; background: none; cursor: pointer; padding: 3px; border-radius: 6px; color: var(--faint);
-    display: inline-flex; opacity: 0; transition: opacity .12s ease, color .12s ease, background .12s ease; }
+    display: inline-flex; opacity: .45; transition: opacity .12s ease, color .12s ease, background .12s ease; }
   .tri-btn .ic { width: 15px; height: 15px; }
   .job-row:hover .tri-btn, .job-row:focus-within .tri-btn, .tri-btn:focus-visible { opacity: 1; }
   .tri-btn:hover { background: var(--line2); color: var(--ink); }
-  @media (pointer: coarse) { .tri-btn { opacity: .55; padding: 8px; } } /* touch users can't hover to reveal — keep it visible */
+  @media (pointer: coarse) { .tri-btn { opacity: .7; padding: 8px; } } /* touch users can't hover to reveal — keep it visible */
   .tri-star.on { opacity: 1; color: #f5a623; }
   .tri-hide:hover { color: var(--danger); }
   .chip.new { background: var(--accent); color: #fff; font-weight: 700; font-size: 9.5px; letter-spacing: .03em; padding: 1px 6px; }

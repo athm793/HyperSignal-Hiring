@@ -47,15 +47,25 @@ async function enrichJobDescriptions(jobs: RawJob[]): Promise<number> {
   return done;
 }
 
-const JOB_COLS = "id, source, external_id, title, company, location, state, remote, url, posted_at, domain, description";
+const JOB_COLS = "id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, description, status, raw";
 
 function rowToJob(r: Record<string, unknown>): RawJob {
   return {
     id: String(r.id), source: String(r.source), externalId: String(r.external_id),
     title: String(r.title), company: (r.company as string) ?? null, location: (r.location as string) ?? null,
-    state: (r.state as string) ?? null, remote: !!r.remote, url: String(r.url),
-    postedAt: (r.posted_at as string) ?? null, domain: (r.domain as string) ?? null, raw: null,
+    state: (r.state as string) ?? null, country: (r.country as string) ?? null, remote: !!r.remote, url: String(r.url),
+    postedAt: (r.posted_at as string) ?? null, domain: (r.domain as string) ?? null,
+    status: r.status === "closed" ? "closed" : "open",
     description: (r.description as string) ?? null, // stored column → keyword refinement sees the JD
+    // Everything a rule can ask about lives in here: seniority, salary, industry, years. A monitor
+    // judged without it loses every match its rule should have kept. Parsed on first use, because most
+    // monitors ask nothing of it and this runs over the whole table.
+    get raw(): unknown {
+      let v: unknown = null;
+      try { v = r.raw ? JSON.parse(String(r.raw)) : null; } catch { /* unreadable → nothing stated */ }
+      Object.defineProperty(this, "raw", { value: v });
+      return v;
+    },
   };
 }
 
@@ -158,11 +168,14 @@ export function* backfillMatchesSteps(clients: ClientConfig[], chunkSize = 250):
   // local keyword check here would wrongly prune legitimate server-semantic matches. Excludes,
   // domain scoping, and watchlist rules still apply in full.
   // Each chunk pulls only the jobs that chunk actually references, instead of the whole table.
-  const selMatches = db.prepare("SELECT id, job_id, client FROM matches WHERE id > ? AND id <= ? ORDER BY id LIMIT ?");
+  // A match someone hid is kept even when it no longer qualifies: it shows nowhere, and deleting it
+  // would bring the posting back as new the next time the filter widened.
+  const selMatches = db.prepare("SELECT id, job_id, client, dismissed FROM matches WHERE id > ? AND id <= ? ORDER BY id LIMIT ?");
+  const keepHidden = db.prepare("UPDATE matches SET delivered = 1 WHERE id = ? AND delivered = 0");
   const delMatch = db.prepare("DELETE FROM matches WHERE id = ?");
   let matchCursor = 0;
   for (;;) {
-    const batch = selMatches.all(matchCursor, highWater, chunkSize) as { id: number; job_id: string; client: string }[];
+    const batch = selMatches.all(matchCursor, highWater, chunkSize) as { id: number; job_id: string; client: string; dismissed: number }[];
     if (!batch.length) break;
     matchCursor = batch[batch.length - 1]!.id;
 
@@ -180,7 +193,7 @@ export function* backfillMatchesSteps(clients: ClientConfig[], chunkSize = 250):
         const client = byName.get(e.client);
         if (!client) continue;
         const job = jobs.get(e.job_id);
-        if (!job || !evaluate(job, client, { serverFiltered: true })) { delMatch.run(e.id); removed++; touched.add(e.client); }
+        if (!job || !evaluate(job, client, { serverFiltered: true })) { if (e.dismissed) { keepHidden.run(e.id); continue; } delMatch.run(e.id); removed++; touched.add(e.client); }
       }
       db.exec("COMMIT");
     } catch (e) { db.exec("ROLLBACK"); throw e; }
@@ -209,6 +222,11 @@ export interface SourceStats {
   complete?: boolean;
 }
 
+// The monitors as they are NOW. A fetch can run for an hour; judged by the list it started with, a
+// monitor edited or deleted meanwhile would go on collecting matches under its old settings.
+let liveClients: (() => ClientConfig[]) | null = null;
+export function setLiveClients(get: (() => ClientConfig[]) | null): void { liveClients = get; }
+
 /**
  * Run one source once. New jobs are matched against EVERY active client
  * (multi-tenant: a single posting can match several clients).
@@ -222,6 +240,8 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
   let fetched = 0, fresh = 0, matched = 0;
   const startedAt = Date.now();
   let degraded: string[] = [];
+  // hiring.cafe's own filtering vouches only for the search as it was when this was asked.
+  const askedFor = JSON.stringify(clients.find((c) => c.name === owner)?.search ?? null);
   try {
     // Everything stored below is attributed to the list it came from, and a list read to its end is
     // recorded as such. Together those let dbSweepClosed tell "the posting is gone" from "nobody
@@ -246,6 +266,8 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
       const CHUNK = 50;
       for (let c = 0; c < jobs.length; c += CHUNK) {
         const slice = jobs.slice(c, c + CHUNK);
+        const now = liveClients?.() ?? clients;
+        const vouched = JSON.stringify(now.find((x) => x.name === owner)?.search ?? null) === askedFor;
         db.exec("BEGIN");
         try {
           for (const job of slice) {
@@ -255,11 +277,11 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
             // refinement can see the posting body (title-only phrase matching is too brittle).
             if (job.description == null) job.description = rawDescription(JSON.stringify(job.raw ?? null));
             let matchedAny = false;
-            for (const client of clients) {
+            for (const client of now) {
               if (!client.active) continue;
               // Only the client whose search fetched this source may trust hiring.cafe's server-side
               // filtering; every other client applies its own keyword/geo refinement (no cross-client leaks).
-              const m = evaluate(job, client, { serverFiltered: client.name === owner });
+              const m = evaluate(job, client, { serverFiltered: vouched && client.name === owner });
               if (m && upsertMatch(m)) { matched++; matchedAny = true; }
             }
             if (matchedAny) matchedNew.push(job);
@@ -384,8 +406,9 @@ export async function runClientSources(
     // already persisted — a webhook hiccup just leaves them queued (delivered = 0) for the next run.
     // Letting it throw here marked the whole fetch "error" in the feed AND escaped as an unhandled
     // rejection on the scheduled (cron) path, which has no catch of its own.
-    if (isRealtime(client)) {
-      try { await deliver(client); }
+    const current = liveClients ? liveClients().find((c) => c.name === client.name) : client;
+    if (current && isRealtime(current)) {
+      try { await deliver(current); }
       catch (e) { console.error(`[deliver] ${client.name}: ${(e as Error).message} (matches saved; webhook will retry next run)`); }
     }
     // Every source's degradation notes roll up onto the run, so 'this fetch was incomplete' is

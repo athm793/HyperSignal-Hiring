@@ -10,7 +10,7 @@ import { remoteBoardsAdapter } from "./remoteBoards.ts";
 
 type Adapter = (cfg: SourceConfig) => Promise<RawJob[]>;
 
-const registry: Record<string, Adapter> = {
+export const registry: Record<string, Adapter> = {
   hiringcafe: hiringCafeAdapter,
   hcorg: hiringCafeOrgAdapter,
   craigslist: craigslistAdapter,
