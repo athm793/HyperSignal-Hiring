@@ -15,6 +15,8 @@ import { join } from "node:path";
 
 const dir = mkdtempSync(join(tmpdir(), "signal-engine-test-"));
 process.env.SIGNAL_DB = join(dir, "test.db");
+process.env.TEST_DIR = dir;                            // test-db.mjs gives each file its own in here
+process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} --import ${new URL("./test-db.mjs", import.meta.url).href}`.trim();
 process.env.CLIENTS_DIR = join(dir, "clients-none");   // never the real watchlists either
 process.env.GDELT_GAP_MS = "0";   // the producer's real 5.2s politeness gap, against a stubbed fetch,
                                   // is 21s of the suite spent asleep. No network is touched here.
@@ -93,7 +95,7 @@ const files = [
   "src/signals/flagParity.test.ts",
 ];
 
-// The list above is EXPLICIT (order matters for the DB-touching files), which means a newly written
+// The list above is EXPLICIT which means a newly written
 // test file silently never runs — it passes review, it passes `npm test`, and it protects nothing.
 // That already happened once: src/dbExportCap.test.ts was added and the suite total did not move.
 // So the list is checked against what is actually on disk, and a missing file fails the run.
@@ -107,11 +109,8 @@ if (missing.length) {
 const gone = files.filter((f) => !onDisk.includes(f));
 if (gone.length) { console.error(`\nListed test files that no longer exist:\n  ${gone.join("\n  ")}\n`); process.exit(1); }
 
-// --test-concurrency=1: node --test runs each file in its own process, in parallel by default, and
-// they all inherit the single SIGNAL_DB path above. Two of these files transitively import src/db.ts,
-// which opens the database and immediately sets `PRAGMA journal_mode = WAL` — do that from two
-// processes against the same fresh file and one of them loses the race with "database is locked".
-// The whole suite runs in well under a second, so serialising costs nothing.
+// One file at a time. Several measure how requests overlap, and side by side they disturb each other's
+// timing without finishing any sooner.
 const r = spawnSync("npx", ["tsx", "--test", "--test-concurrency=1", ...files],
   { stdio: "inherit", shell: process.platform === "win32" });
 try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
