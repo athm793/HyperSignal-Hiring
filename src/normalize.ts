@@ -97,7 +97,7 @@ const PLATFORM_HOSTS = new Set([
   "hiring.cafe", "simplyhired.com", "themuse.com", "craigslist.org", "weworkremotely.com",
   "remoteok.com", "remoteok.io", "jobicy.com", "arbeitnow.com", "remotive.com", "himalayas.app",
   "ycombinator.com", "indeed.com", "ziprecruiter.com", "glassdoor.com", "linkedin.com", "refereeai.us",
-  "monster.com", "dice.com", "builtin.com", "wellfound.com", "angel.co", "google.com",
+  "talent.com", "alltruckjobs.com", "monster.com", "dice.com", "builtin.com", "wellfound.com", "angel.co", "google.com",
   // ATS / recruiting platforms (URL host is the ATS, not the employer)
   "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "recruitee.com", "personio.com",
   "myworkdayjobs.com", "workday.com", "icims.com", "smartrecruiters.com", "jobvite.com",
