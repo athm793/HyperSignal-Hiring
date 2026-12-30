@@ -1295,9 +1295,15 @@ function undismissToast(s) {
 }
 /** Dismiss or restore a row with every report grouped under it. Dismissing only the one on top brought
  *  the same event straight back under the next. */
-const setDismissed = (s, dismissed) => mutate(`/api/signals/${s.id}/dismiss`, {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dismissed, ids: (s.sources || []).map((o) => o.id) }),
-}, dismissed ? "Could not dismiss that signal" : "Could not restore that signal");
+async function setDismissed(s, dismissed) {
+  const r = await mutate(`/api/signals/${s.id}/dismiss`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    // With no monitor chosen the row stands for every monitor's copy. Undo restores exactly what went.
+    body: JSON.stringify(dismissed ? { dismissed, ids: (s.sources || []).map((o) => o.id), everywhere: !sigState.client } : { dismissed, ids: s.wentAway || [] }),
+  }, dismissed ? "Could not dismiss that signal" : "Could not restore that signal");
+  if (r && dismissed) s.wentAway = (await r.json()).ids;
+  return !!r;
+}
 // How this signal got attached to this company. Unknown types default to "name" — the cautious
 // answer, matching src/signals/taxonomy.ts, so a type the UI hasn't heard of is never printed as a
 // first-hand observation.
@@ -1694,10 +1700,12 @@ async function openDomainCheck(domain) {
   if (sigTab === "feed" && state.view === "signals") loadSignals({ background: true }); // surface new signals without blanking the feed
 }
 
+const sigScanning = new Set();   // monitors being scanned from here
 function sigRenderScanBtn() {
   // "Scan now" only makes sense for ONE monitor that actually has signal types enabled.
   const c = CONFIGS.find((x) => x.name === sigState.client);
   $("sigScanBtn").style.display = (c && c.signalsEnabled) ? "" : "none";
+  setBtnLoading("sigScanBtn", sigScanning.has(sigState.client), "Scanning…");
 }
 /** Keep the feed up to date until the scan is over, then say so. Reading it once after a couple of
  *  seconds missed almost everything: a scan takes seconds for each company. */
@@ -1705,7 +1713,7 @@ async function sigWatchScan(client) {
   for (let quiet = 0; quiet < 3;) {
     await new Promise((r) => setTimeout(r, 3000));
     const running = await fetch("/api/signals/run/" + encodeURIComponent(client)).then((r) => r.json()).then((d) => d.running, () => null);
-    if (state.view === "signals" && sigTab === "feed") loadSignals({ background: true });
+    if (state.view === "signals" && sigTab === "feed" && !document.querySelector("#sigRows .sig-srcrow")) loadSignals({ background: true });
     if (running === false) { toast(`Scan of "${client}" finished`); return; }
     quiet = running === null ? quiet + 1 : 0;   // the app went away
   }
@@ -1763,14 +1771,15 @@ async function loadSignalsView() {
     $("sigPrev").onclick = () => { sigState.offset = Math.max(0, sigState.offset - sigState.limit); loadSignals(); };
     $("sigNext").onclick = () => { sigState.offset += sigState.limit; loadSignals(); };
     $("sigScanBtn").onclick = async () => {
-      setBtnLoading("sigScanBtn", true, "Scanning…");
+      const client = sigState.client;
+      sigScanning.add(client); sigRenderScanBtn();
       try {
-        const r = await fetch("/api/signals/run/" + encodeURIComponent(sigState.client), { method: "POST" });
+        const r = await fetch("/api/signals/run/" + encodeURIComponent(client), { method: "POST" });
         const d = await r.json();
         if (!r.ok) toast(d.error || "Couldn't start the scan", true);
-        else { toast("Scanning. New signals appear here as they are found."); await sigWatchScan(sigState.client); }
+        else { toast("Scanning. New signals appear here as they are found."); await sigWatchScan(client); }
       } catch { toast("Couldn't start the scan", true); }
-      finally { setBtnLoading("sigScanBtn", false); }
+      finally { sigScanning.delete(client); sigRenderScanBtn(); }
     };
   }
   loadSignals();
@@ -4907,6 +4916,7 @@ function acRenderResults() {
   const body = $("acResultsBody");
   const tree = state.adv.checking;
   const hits = acVisibleHits();
+  $("acDownloadLbl").textContent = advHasConds(tree) ? "Export shown" : "Export CSV";
   if (acOffset >= hits.length) acOffset = Math.max(0, (Math.ceil(hits.length / AC_PAGE) - 1) * AC_PAGE); // filter shrank the set
   const page = hits.slice(acOffset, acOffset + AC_PAGE);
   body.innerHTML = page.length
@@ -4923,9 +4933,14 @@ function acRenderResults() {
     $("acPageNext").disabled = acOffset + AC_PAGE >= hits.length;
   }
 }
+const acSeen = new WeakMap();   // list of openings → the ones in it
 function acAppendHits(newHits) {
   if (!newHits || !newHits.length) return;
-  acDetail.hits.push(...newHits);
+  // A check that is continued reads some companies again and finds the same openings.
+  const key = (h) => h.input_company + "\n" + h.url;
+  if (!acSeen.has(acDetail.hits)) acSeen.set(acDetail.hits, new Set(acDetail.hits.map(key)));
+  const seen = acSeen.get(acDetail.hits);
+  for (const h of newHits) if (!seen.has(key(h))) { seen.add(key(h)); acDetail.hits.push(h); }
   // A live run streams hits in. Re-render rather than appending blindly: with a pager, new rows only
   // belong on screen if they fall inside the current page, and the counts always need refreshing.
   acRenderResults();
@@ -4990,7 +5005,6 @@ function acSetButtons() {
   $("acAgain").style.display = over ? "inline-flex" : "none";
   if (over) $("acAgain").textContent = acDetail.status === "done" ? "Run again" : "Continue";
   $("acAgain").dataset.tip = acDetail.status === "done" ? "Check the same companies with the same filters as a new check. These results stay." : "Look up the companies that are left. What was found so far stays.";
-  $("acDownloadLbl").textContent = advHasConds(state.adv.checking) ? "Export shown" : "Export CSV";
   $("acStop").style.display = acDetail.status === "running" ? "inline-flex" : "none";
   $("acStop").disabled = false;
   $("acDownload").style.display = acDetail.hits.length ? "inline-flex" : "none";
@@ -5333,29 +5347,28 @@ $("admBulkDelSel").onclick = async () => {
   if (!await mutate("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...adm.sel] }) }, "Could not delete the selected records")) return;
   adm.sel.clear(); loadAdmin({ background: true });
 };
-/** The filter for a whole-result action, and whether it covers the entire database: that is what the
- *  server asks to have confirmed, and the dialog has just shown the number. */
-async function admBulkTarget() {
+/** Ask about everything that matches, then do exactly that: the filter is read once, and the number in the
+ *  question is counted for it, so nothing that changes on the page in between can widen it. */
+async function admBulkAll(path, extra, ask) {
   const { sort, dir, ...filter } = admFilterObj();
-  const every = await fjson("/api/admin/jobs?limit=1").then((d) => d.total, () => null);
-  return { filter, all: every === adm.total || undefined };
+  const p = new URLSearchParams(); for (const k in filter) if (filter[k] != null) p.set(k, filter[k]);
+  let c; try { c = await fjson("/api/admin/jobs/bulk-count?" + p); } catch { return toast("Could not count the matching jobs. Try again.", true); }
+  if (!c.expect) return toast("No jobs match.", true);
+  if (!await uiConfirm(...ask(c.expect.toLocaleString() + (c.expect === 1 ? " job" : " jobs")))) return;
+  const r = await mutate(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...extra, filter, ...c }) }, "Nothing was changed");
+  if (!r) { loadAdmin({ background: true }); return; }
+  return r.json();
 }
 $("admBulkDelAll").onclick = async () => {
-  if (!adm.total) return;
-  if (!await uiConfirm(`Delete ALL ${adm.total.toLocaleString()} record(s) matching the current filters? Matches removed too — can't be undone.`, { title: "Delete all matching", confirmLabel: "Delete all", danger: true })) return;
-  const res = await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(await admBulkTarget()) });
-  const r = await res.json().catch(() => ({}));
-  if (!res.ok) return toast(r.error || "Delete failed", true);
-  toast(`Deleted ${fmtNum(r.removed || 0)} record(s).`); admReset();
+  const r = await admBulkAll("/api/admin/jobs/bulk-delete", {}, (n) =>
+    [`Delete ${n} matching the current filters, and their matches? This can't be undone.`, { title: "Delete all matching", confirmLabel: "Delete all", danger: true }]);
+  if (r) { toast(`Deleted ${fmtNum(r.removed || 0)} ${r.removed === 1 ? "job" : "jobs"}.`); admReset(); }
 };
 async function admBulkStatus(status) {
-  const useSel = adm.sel.size > 0, n = useSel ? adm.sel.size : adm.total;
-  if (!n) return;
-  if (!useSel && !await uiConfirm(`Mark ALL ${n.toLocaleString()} matching record(s) as ${status}?`, { title: "Bulk status change", confirmLabel: `Mark ${status}` })) return;
-  const body = useSel ? { status, ids: [...adm.sel] } : { status, ...(await admBulkTarget()) };
-  const res = await fetch("/api/admin/jobs/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!res.ok) { const e = await res.json().catch(() => ({})); return toast(e.error || "Bulk update failed", true); }
-  loadAdmin({ background: true });
+  const ok = adm.sel.size
+    ? await mutate("/api/admin/jobs/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, ids: [...adm.sel] }) }, "Could not update those jobs")
+    : await admBulkAll("/api/admin/jobs/bulk-status", { status }, (n) => [`Mark ${n} matching the current filters as ${status}?`, { title: "Mark all matching", confirmLabel: `Mark ${status}` }]);
+  if (ok) loadAdmin({ background: true });
 }
 $("admBulkOpen").onclick = () => admBulkStatus("open");
 $("admBulkClosed").onclick = () => admBulkStatus("closed");

@@ -1,8 +1,9 @@
 import { runClientSignals } from "./signals/index.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { currentMonitor } from "./signals/record.ts";
 import { missingEnv } from "./config.ts";
 import { trackBg } from "./bgWork.ts";
-import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, markSignalsDelivered, countUndeliveredSignals, SIGNAL_BACKLOG_CAP, dbGetSettings, dbRecordDelivery, dbKeepDelivery, dbChecksToDeliver } from "./db.ts";
+import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, markSignalsDelivered, countUndeliveredSignals, SIGNAL_BACKLOG_CAP, dbGetSettings, dbRecordDelivery, dbKeepDelivery, dbDeliveryFailing, dbChecksToDeliver } from "./db.ts";
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
 import type { ClientConfig } from "./types.ts";
 import { ownerFetch } from "./safeFetch.ts";
@@ -111,7 +112,9 @@ export function deliver(client: ClientConfig): Promise<number> {
  *  two things that can break, and a working one must not hide the other. */
 const healthName = (source: string, hook: string): string => {
   let host = "its webhook"; try { host = new URL(hook).hostname; } catch { /* an address that was never filled in */ }
-  return `${source} to ${host}`;
+  // The rest of the address counts too: two Zapier webhooks share a host. It is not shown, since the
+  // address is all anyone needs to post there.
+  return `${source} to ${host}#${createHash("sha256").update(hook).digest("hex").slice(0, 8)}`;
 };
 const hooksOf = (c: ClientConfig): string[] =>
   [c.delivery?.webhook_url, ...Object.values(c.signal_webhooks ?? {})].map((h) => String(h ?? "").trim()).filter(Boolean);
@@ -305,7 +308,8 @@ export function resolveSignalRoute(type: string, routes: Record<string, string>,
  *  there. */
 export async function scanAndDeliver(client: ClientConfig): Promise<void> {
   await runClientSignals(client);
-  if (isRealtime(client)) await deliverSignals(client);
+  const now = currentMonitor(client);
+  if (now && now.active !== false && isRealtime(now)) await deliverSignals(now);
 }
 
 export function deliverSignals(client: ClientConfig): Promise<number> {
@@ -388,7 +392,8 @@ async function flush(clients: ClientConfig[]): Promise<void> {
     catch (e) { console.error(`[deliver] check ${c.id.slice(0, 8)}: ${(e as Error).message} (still queued)`); }
   }
   for (const client of clients) {
-    if (client.active === false || !isRealtime(client)) continue;
+    // One on a digest keeps to its times, unless the last one failed: then the rest of it is still owed.
+    if (client.active === false || (!isRealtime(client) && !dbDeliveryFailing(client.name))) continue;
     const matches = countUndelivered(client.name);
     const signals = countUndeliveredSignals(client.name);
     if (!matches && !signals) continue;

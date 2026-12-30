@@ -249,8 +249,9 @@ db.exec(`
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   );
-  -- Postings deleted for their age (Settings, "Delete it"), so that they are not taken for new ones.
-  CREATE TABLE IF NOT EXISTS purged_jobs (dedup_key TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')));
+  -- Postings deleted for their age (Settings, "Delete it") and the date they had, so that they are not taken for new ones.
+  CREATE TABLE IF NOT EXISTS purged_jobs (dedup_key TEXT PRIMARY KEY, id TEXT, at TEXT NOT NULL DEFAULT (datetime('now')));
+  CREATE INDEX IF NOT EXISTS idx_purged_jobs_id ON purged_jobs(id);
   CREATE INDEX IF NOT EXISTS idx_account_searches_created ON account_searches(created_at DESC);
   -- One row per matching opening, replacing the ever-growing JSON blob on the parent row. The PK is
   -- what makes a resumed run idempotent: re-found hits collide and are ignored, and hits the rebuild
@@ -857,6 +858,9 @@ export function dbDeleteClient(name: string): void {
   try {
     db.prepare("DELETE FROM clients WHERE name = ?").run(name);
     db.prepare("DELETE FROM matches WHERE client = ?").run(name);
+    // Its signals stay in the feed, but nobody is waiting for them: a later monitor of the same name was
+    // sent this one's.
+    db.prepare("UPDATE signals SET delivered = 1 WHERE client = ?").run(name);
     dbKeepDelivery(name);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
@@ -1088,10 +1092,14 @@ export function dbKeepDelivery(client: string, targets: string[] = []): void {
   for (const { k } of db.prepare("SELECT k FROM meta WHERE k = ? OR substr(k, 1, ?) = ?").all(`deliver:${client}`, `deliver:${client} to `.length, `deliver:${client} to `) as { k: string }[])
     if (!keep.has(k)) db.prepare("DELETE FROM meta WHERE k = ?").run(k);
 }
+/** Did the last try of any of this monitor's webhooks fail? */
+export function dbDeliveryFailing(client: string): boolean {
+  return dbDeliveryHealth().some((h) => !h.ok && h.target.startsWith(`${client} to `));
+}
 export function dbDeliveryHealth(): DeliveryHealth[] {
   const rows = db.prepare("SELECT k, v FROM meta WHERE k LIKE 'deliver:%'").all() as { k: string; v: string }[];
   const out: DeliveryHealth[] = [];
-  for (const r of rows) { try { out.push(JSON.parse(r.v)); } catch { /* skip a corrupt entry */ } }
+  for (const r of rows) { try { const d = JSON.parse(r.v) as DeliveryHealth; out.push({ ...d, target: d.target.replace(/#[0-9a-f]{8}$/, "") }); } catch { /* skip a corrupt entry */ } }
   return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 
@@ -1295,7 +1303,7 @@ export function dbPurgeOldJobs(days: number): number {
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
       const ph = chunk.map(() => "?").join(",");
-      db.prepare(`INSERT OR REPLACE INTO purged_jobs (dedup_key) SELECT dedup_key FROM raw_jobs WHERE dedup_key IS NOT NULL AND id IN (${ph})`).run(...chunk);
+      db.prepare(`INSERT OR REPLACE INTO purged_jobs (dedup_key, id, at) SELECT dedup_key, id, COALESCE(posted_at, seen_at) FROM raw_jobs WHERE dedup_key IS NOT NULL AND id IN (${ph})`).run(...chunk);
       db.prepare(`DELETE FROM matches WHERE job_id IN (${ph})`).run(...chunk);
       db.prepare(`DELETE FROM job_origins WHERE job_id IN (${ph})`).run(...chunk);
       // parity with the single/bulk delete paths — else purged jobs leak orphan tech rows
@@ -1898,6 +1906,12 @@ const SIGNAL_SORTS: Record<string, string> = sortMap({
 const SIGNAL_COMPANY_SQL = `COALESCE(company,
       (SELECT cd.company FROM company_domains cd WHERE cd.domain = signals.domain LIMIT 1),
       (SELECT j.company FROM raw_jobs j WHERE j.domain = signals.domain AND j.company IS NOT NULL AND j.company <> '' LIMIT 1))`;
+/** One event is stored once for each monitor watching the company, the later copies with "|monitor" after
+ *  their key. This is the key they share. */
+const EVENT_KEY = "CASE WHEN client IS NOT NULL AND substr(dedup_key, -length(client) - 1) = '|' || client THEN substr(dedup_key, 1, length(dedup_key) - length(client) - 1) ELSE dedup_key END";
+/** Without one monitor chosen, those copies are one event: show and count it once. */
+const oncePerEvent = (clause: string, client?: string): string =>
+  client ? clause : `WHERE id IN (SELECT MIN(id) FROM signals ${clause} GROUP BY ${EVENT_KEY})`;
 export function dbListSignals(f: SignalFilter): { total: number; items: Array<Record<string, unknown>> } {
   const w: string[] = []; const p: (string | number)[] = [];
   if (!f.history) w.push("dismissed = 0"); // default feed hides dismissed; history mode keeps them
@@ -1914,7 +1928,7 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   // both sides so an inclusive day range means what a user expects ("through <until>").
   if (f.since) { w.push(`date(${SIGNAL_EVENT_DATE}) >= date(?)`); p.push(f.since); }
   if (f.until) { w.push(`date(${SIGNAL_EVENT_DATE}) <= date(?)`); p.push(f.until); }
-  const clause = w.length ? `WHERE ${w.join(" AND ")}` : "";
+  const clause = oncePerEvent(w.length ? `WHERE ${w.join(" AND ")}` : "", f.client);
   const lim = Math.min(f.limit ?? 15, 200), off = Math.max(f.offset ?? 0, 0);
   if (f.collapse) return collapsedSignals(clause, p, f, lim, off);
   const order = signalOrder(f, "");
@@ -2001,9 +2015,13 @@ function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilte
   }
   return { total, items: rows };
 }
-export function dbDismissSignals(ids: number[], dismissed = true): boolean {
-  if (!ids.length) return false;
-  return Number(db.prepare(`UPDATE signals SET dismissed = ? WHERE id IN (${ids.map(() => "?").join(",")})`).run(dismissed ? 1 : 0, ...ids).changes) > 0;
+/** Dismiss or restore signals, and say which rows changed. `everywhere` includes the copies other monitors
+ *  hold of the same event: with no monitor chosen the feed shows them as one row. */
+export function dbDismissSignals(ids: number[], dismissed = true, everywhere = false): number[] {
+  if (!ids.length) return [];
+  const marks = ids.map(() => "?").join(",");
+  const which = everywhere ? `${EVENT_KEY} IN (SELECT ${EVENT_KEY} FROM signals WHERE id IN (${marks}))` : `id IN (${marks})`;
+  return (db.prepare(`UPDATE signals SET dismissed = ? WHERE ${which} RETURNING id`).all(dismissed ? 1 : 0, ...ids) as { id: number }[]).map((r) => r.id);
 }
 /** CURRENT signals (present state), not the diff feed: every domain currently flagged for a producer,
  *  one row per (domain, producer), newest check first, with the company name resolved. Powers the
@@ -2044,7 +2062,7 @@ export function dbSignalStats(f: { client?: string; grouped?: boolean }): {
 } {
   const w: string[] = ["dismissed = 0"]; const p: (string | number)[] = [];
   if (f.client) { w.push("client = ?"); p.push(f.client); }
-  const clause = `WHERE ${w.join(" AND ")}`;
+  const clause = oncePerEvent(`WHERE ${w.join(" AND ")}`, f.client);
   // The same partitioning collapsedSignals uses, reduced to "one row per group". Everything below
   // then reads from `src` instead of the signals table, so raw and grouped modes share one shape.
   const src = f.grouped === false ? `(SELECT * FROM signals ${clause})` : `(
@@ -2426,6 +2444,7 @@ export function dbDeleteSignalCheck(id: string): void {
     db.prepare("DELETE FROM signals WHERE check_id = ?").run(id); // a check's signals go with it
     db.prepare("DELETE FROM signal_check_results WHERE check_id = ?").run(id);
     db.prepare("DELETE FROM signal_checks WHERE id = ?").run(id);
+    dbKeepDelivery("check:" + id.slice(0, 8));
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
@@ -2610,11 +2629,12 @@ export function upsertJob(j: RawJob): boolean {
   }
   return res.changes > 0;
 }
-const purgedJob = db.prepare("SELECT 1 FROM purged_jobs WHERE dedup_key = ?");
+const purgedJob = db.prepare("SELECT julianday(COALESCE(?, at)) < julianday('now', ?) AS old FROM purged_jobs WHERE dedup_key = ? OR id = ?");
 /** Was this posting deleted for its age? The employer may well still list it, and storing it again made
- *  it "new": back on the dashboard and sent to the webhook a second time. */
-export function dbWasPurged(j: RawJob): boolean {
-  return !!purgedJob.get((j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase());
+ *  it "new": back on the dashboard and sent to the webhook a second time. One that is young enough now is
+ *  let in: posted again, another role behind the same link, or a longer time to keep jobs. */
+export function dbWasPurged(j: RawJob, days: number): boolean {
+  return !!(purgedJob.get(j.postedAt ?? null, `-${days} days`, (j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase(), j.id) as { old: number } | undefined)?.old;
 }
 const storedJob = db.prepare("SELECT id, source, seen_at < datetime('now', '-7 days') AS old FROM raw_jobs WHERE dedup_key = ? OR id = ? ORDER BY id = ? DESC LIMIT 1");
 const storedMatch = db.prepare("SELECT 1 FROM matches WHERE job_id = ? AND client = ?");
@@ -3299,6 +3319,8 @@ export function dbCompaniesForExport(f: CompanyFilter): Array<Record<string, unk
 
 // ───────────────────────── Admin: direct raw_jobs management ─────────────────────────
 export interface AdminJobFilter {
+  /** Only jobs stored up to this row: what was there when the person was asked, not what came in since. */
+  upTo?: number;
   q?: string; fuzzy?: boolean; source?: string; status?: "open" | "closed"; state?: string;
   remote?: boolean; postedWithinDays?: number; hasMatches?: "yes" | "no";
   seniority?: string[];              // quick filter: seniority level(s)
@@ -3312,6 +3334,7 @@ export interface AdminJobFilter {
 }
 function adminWhere(f: AdminJobFilter): { clause: string; params: (string | number | bigint | null)[] } {
   const w: string[] = []; const p: (string | number | bigint | null)[] = [];
+  if (f.upTo !== undefined) { w.push("j.rowid <= ?"); p.push(f.upTo); }
   if (f.q) {
     if (f.fuzzy && ftsReady) w.push(searchSql(f.q, undefined, p) ?? "1=0");
     else { w.push("(j.title LIKE ? OR j.company LIKE ? OR j.domain LIKE ? OR j.url LIKE ?)"); const t = `%${f.q}%`; p.push(t, t, t, t); }
@@ -3333,6 +3356,7 @@ function adminWhere(f: AdminJobFilter): { clause: string; params: (string | numb
   if (adv) { w.push(adv.sql); for (const x of adv.params) p.push(x); }
   return { clause: w.length ? "WHERE " + w.join(" AND ") : "", params: p };
 }
+export const dbLastJobRow = (): number => (db.prepare("SELECT COALESCE(MAX(rowid), 0) n FROM raw_jobs").get() as { n: number }).n;
 export function dbAdminJobsCount(f: AdminJobFilter): number {
   const { clause, params } = adminWhere(f);
   return (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;

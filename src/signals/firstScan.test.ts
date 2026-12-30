@@ -197,3 +197,52 @@ test("feed: dismissing a group takes all of it, companies are counted once, and 
   assert.equal(D.dbListSignals({ collapse: true }).total, 0);
   assert.equal(D.dbDeliveryBacklog().total, 0, "what was dismissed is not waiting to be sent");
 });
+
+test("job board: a vendor once read as unused is still known to be, after a bad day", async () => {
+  const jobs = (up: string[], down: string[] = []) => (u: URL) =>
+    up.some((v) => u.hostname.includes(v)) ? (u.hostname.includes("lever") ? new Response(JSON.stringify([{ id: "1", text: "Clerk", hostedUrl: "https://b.example/1", categories: {} }])) : board())
+      : new Response("{}", { status: down.some((v) => u.hostname.includes(v)) ? 503 : 404 });
+  const scan = async (a: typeof answer) => { db.exec("DELETE FROM ats_boards"); answer = a; return fired(await check("ats")); };
+  assert.deepEqual(await scan(jobs(["lever"])), []); assert.ok(state("ats").has("lever"));
+  assert.deepEqual(await scan(jobs(["lever"], ["greenhouse"])), []);
+  assert.deepEqual(await scan(jobs(["lever", "greenhouse"])), ["ats-switched"]);
+  assert.deepEqual(await scan(jobs(["lever"], ["greenhouse"])), [], "not answering is not leaving");
+  assert.ok(state("ats").has("greenhouse"));
+});
+
+test("subdomains: a list saved by an older version still tells what is new", async () => {
+  for (const names of [["app", "docs", "shop"], ["app", ...Array.from({ length: 20 }, (_, i) => `h${i}`)]]) {
+    D.dbReplaceDomainState(DOM, "subdomains", { _checked: "2020-01-01T00:00:00Z", [`sub:app.${DOM}`]: "1", [`sub:docs.${DOM}`]: "1" });
+    answer = () => new Response(JSON.stringify(names.map((n) => ({ name_value: `${n}.${DOM}` }))));
+    assert.equal((await check("subdomains")).signals.length, names.length === 3 ? 1 : 0);
+  }
+});
+
+test("WARN: two New York sites on one day are two notices, and the national list does not repeat them", async () => {
+  const [y, m, d] = today.split("-"), us = `${Number(m)}/${Number(d)}/${y}`;
+  const store = async () => recordSignals("m", DOM, "warn", (await check("warn")).signals).fresh;
+  let national: string[] | null = null;
+  answer = (u) => u.hostname === "dol.ny.gov"
+    ? new Response(["Albany", "Buffalo"].map((c) => `<tr><td>${CO}</td><td>${c}</td><td>${us}</td></tr>`).join("") + `<tr><td>Onesite Mills</td><td>Troy</td><td>${us}</td></tr>`)
+    : national ? new Response(["hash_id,notice_date,effective_date,postal_code,company,location,jobs,is_closure,is_temporary,is_superseded", ...national].join("\n")) : new Response("", { status: 500 });
+  const mills = async () => recordSignals("m", "onesite.com", "warn", (await producerByKey("warn")!.check("onesite.com", { company: "Onesite Mills" })).signals).fresh;
+  assert.equal(await store(), 2); assert.equal(await mills(), 1);
+  national = [`h1,${today},,NY,${CO},Albany,120,false,false,false`, `h2,${today},,NY,${CO},Buffalo,300,false,false,false`, `h3,${today},,NY,Onesite Mills,Rensselaer County,9,false,false,false`];
+  const now = Date.now; Date.now = () => now() + 11 * 60e3;
+  try { assert.equal(await store(), 0); assert.equal(await mills(), 0, "one site, named differently by the two lists"); }
+  finally { Date.now = now; }
+  db.exec("DELETE FROM signals"); assert.equal(await store(), 2, "and from the national list alone");
+});
+
+test("feed: with no monitor chosen, one change is one row and one dismissal, and undo brings back what went", () => {
+  setSignalMonitors(() => [monitor("a", ["dns"]), monitor("b", ["dns"])]);
+  recordSignals("a", DOM, "dns", [{ dedupKey: "k1", type: "sending-tool-added", title: "t", detail: {} }]);
+  for (const collapse of [true, false]) assert.equal(D.dbListSignals({ collapse }).total, 1);
+  for (const grouped of [true, false]) assert.equal(D.dbSignalStats({ grouped }).total, 1);
+  assert.equal(D.dbListSignals({ collapse: true, client: "b" }).total, 1);
+  const id = Number(D.dbListSignals({ collapse: true }).items[0]!.id);
+  assert.equal(D.dbDismissSignals([id]).length, 1); assert.equal(D.dbListSignals({ client: "b" }).total, 1);
+  const gone = D.dbDismissSignals([id], true, true); assert.equal(gone.length, 2);
+  assert.equal(D.dbListSignals({ collapse: true }).total, 0);
+  D.dbDismissSignals(gone, false); assert.equal(D.dbListSignals({ client: "a" }).total, 1);
+});

@@ -24,6 +24,10 @@ export const atsSwitchProducer: SignalProducer = {
     const prior = dbGetDomainState(domain, "ats");
     const priorVendors = [...prior.keys()].filter((k) => k !== "none" && k !== "_silent");
     const unknownBefore = (prior.get("_silent") ?? "").split(",").filter(Boolean);
+    // One that did not answer now but was there before is still there, as far as anyone knows.
+    for (const v of silent) if (priorVendors.includes(v)) state[v] ??= prior.get(v)!;
+    // Only a vendor never read is unknown. One already read as "not used" stays known through a bad day.
+    const unread = silent.filter((v) => prior.size === 0 || unknownBefore.includes(v));
     const haveNow = Object.keys(state).length > 0;
     const signals: SignalDraft[] = [];
     if (prior.size > 0) { // baseline exists → diff the vendor set ("none" sentinel = a probed empty state)
@@ -59,7 +63,7 @@ export const atsSwitchProducer: SignalProducer = {
     // baseline and later fabricate a "none → vendor" adoption on recovery. Write "none" only as a real
     // baseline (first probe, or previously-empty) so a genuine later adoption still diffs.
     if (!ctx.readonly) { // readonly probe: don't consume the diff baseline
-      if (haveNow) dbReplaceDomainState(domain, "ats", silent.length ? { ...state, _silent: silent.join(",") } : state);
+      if (haveNow) dbReplaceDomainState(domain, "ats", unread.length ? { ...state, _silent: unread.join(",") } : state);
       else if (!priorVendors.length && !silent.length) dbReplaceDomainState(domain, "ats", { none: "1" });
     }
     // Flag mirrors the persist logic: a definite vendor set → hit; a definite empty baseline → no hit;

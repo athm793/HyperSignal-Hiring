@@ -66,7 +66,11 @@ test("a job deleted for its age does not come back as new while it is still list
     assert.equal((await run()).matched, 2);
     dbSetStar("star", true);
     assert.equal(dbPurgeOldJobs(30), 1);
-    assert.ok(dbWasPurged(job("old", "", { source: "craigslist:x" })) || one("SELECT COUNT(*) c FROM purged_jobs") === 1);
+    const again = (over: object) => job("old", "Engineer", { source: "craigslist:x", ...over } as never);
+    assert.equal(dbWasPurged(again({ postedAt: old }), 30), true);
+    assert.equal(dbWasPurged(again({ postedAt: old }), 90), false, "jobs are kept for longer now");
+    assert.equal(dbWasPurged(again({ postedAt: new Date().toISOString() }), 30), false, "posted again today");
+    assert.equal(dbWasPurged(again({ postedAt: old, dedupKey: "https://e.example/old?utm=2" }), 30), true, "its address changed");
     assert.equal((await run()).fresh, 0);
     assert.deepEqual((db.prepare("SELECT id FROM raw_jobs").all() as { id: string }[]).map((r) => r.id), ["star"]);
   } finally { registry.craigslist = real; dbSaveSettings({ ...dbGetSettings(), retentionMode: "off" }); }

@@ -98,7 +98,10 @@ export const subdomainsProducer: SignalProducer = {
     // The two logs do not hold the same history, so a first reading from either is a baseline of its own:
     // the names only it knows are old, not new.
     const mark = `_ck:${read.from}`;
-    const hadBaseline = prior.has(mark);
+    // An older version kept no mark. Its list is this log's if only a few of today's names are missing from it.
+    const older = ![...prior.keys()].some((k) => k.startsWith("_ck:")) && [...prior.keys()].some((k) => k.startsWith("sub:"))
+      && subs.filter((s) => !prior.has(`sub:${s}`)).length <= MAX_NEW_SIGNALS;
+    const hadBaseline = prior.has(mark) || older;
     if (hadBaseline) {
       let fresh = 0;
       for (const s of subs) {

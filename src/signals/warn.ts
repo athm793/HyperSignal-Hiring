@@ -26,8 +26,8 @@ export interface WarnRow {
   notice: string;      // the notice date ALONE — "" when the filing didn't carry one
   effective: string;   // effective date (may be future)
   source: "aggregate" | "NY";
-  /** The id this notice had before New York's were given one id across both lists. */
-  oldId?: string;
+  /** Other ids the same notice goes by. */
+  otherIds?: string[];
 }
 
 // ── RFC-4180 CSV parser (fields may be quoted, quotes doubled, commas/newlines inside quotes) ──
@@ -73,6 +73,18 @@ function toIsoDate(s: string): string {
 const squash = (s: string) => s.toLowerCase().replace(/\b(inc|llc|llp|ltd|corp|co|company|the|dba|d\/b\/a)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 
 const nyId = (company: string, date: string): string => `ny:${squash(company)}:${date}`;
+const nySite = (r: WarnRow): string => `${nyId(r.company, r.notice || r.date)}:${squash(r.city)}`;
+/** New York notices reach us twice: from the state at once, and weeks later through the national list. Company
+ *  and date name the notice, unless that day has several for one company: then the city tells them apart. */
+function nameNewYork(rows: WarnRow[]): void {
+  const count = new Map<string, number>();
+  for (const r of rows) if (r.state === "NY") { const k = nyId(r.company, r.notice || r.date); count.set(k, (count.get(k) ?? 0) + 1); }
+  for (const r of rows) if (r.state === "NY") {
+    const plain = nyId(r.company, r.notice || r.date), alone = count.get(plain) === 1;
+    if (r.source === "NY") r.id = alone ? plain : nySite(r);
+    r.otherIds = alone ? [plain, nySite(r)] : [nySite(r)];
+  }
+}
 
 async function fetchAggregate(): Promise<WarnRow[]> {
   const res = await fetch(AGG_URL, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(30000) });
@@ -96,16 +108,15 @@ async function fetchAggregate(): Promise<WarnRow[]> {
     if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue; // too old (future dates pass)
     const jobs = Number(at(row, cj));
     const hash = at(row, ci).slice(0, 24) || `${squash(company)}:${date}`;
-    // New York notices reach us twice: from the state at once, and weeks later through the national list.
-    const ny = at(row, cp) === "NY";
     out.push({
-      id: ny ? nyId(company, toIsoDate(date)) : hash, ...(ny ? { oldId: hash } : {}),
+      id: hash,
       company, state: at(row, cp), city: at(row, cl),
       jobs: isFinite(jobs) && jobs > 0 ? jobs : null,
       isClosure: truthy(at(row, ccl)), isTemporary: truthy(at(row, ct)),
       date, notice, effective, source: "aggregate",
     });
   }
+  nameNewYork(out);
   return out;
 }
 
@@ -123,6 +134,7 @@ async function fetchNY(): Promise<WarnRow[]> {
     if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue;
     out.push({ id: nyId(cells[0]!, date), company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, notice: date, effective: "", source: "NY" });
   }
+  nameNewYork(out);
   return out;
 }
 
@@ -138,8 +150,8 @@ async function warnRows(): Promise<WarnLists> {
     const rows: WarnRow[] = [];
     if (agg.status === "fulfilled") rows.push(...agg.value);
     if (ny.status === "fulfilled") { // NY supplement: only add NY notices the aggregate doesn't already have
-      const seen = new Set(rows.filter((r) => r.state === "NY").map((r) => r.id));
-      for (const r of ny.value) if (!seen.has(r.id)) rows.push(r);
+      const seen = new Set(rows.flatMap((r) => r.otherIds ?? []));
+      for (const r of ny.value) if (!r.otherIds!.some((k) => seen.has(k))) rows.push(r);
     }
     const lists = { rows, complete: agg.status === "fulfilled" };
     if (rows.length) cache = { at: Date.now(), lists }; // an all-fail never caches emptiness
@@ -193,7 +205,7 @@ export const warnProducer: SignalProducer = {
     };
     const signals: SignalDraft[] = hits.slice(0, 3).map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
-      ...(h.oldId ? { otherKeys: [`warn-layoff:${_domain}:${h.oldId}`] } : {}),
+      ...(h.otherIds ? { otherKeys: h.otherIds.map((k) => `warn-layoff:${_domain}:${k}`) } : {}),
       title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${dateLabel(h)})`,
       // The event date is the date the notice was FILED. `h.date` falls back to the effective date
       // when a filing carries no notice date, and an effective date is routinely in the future — two

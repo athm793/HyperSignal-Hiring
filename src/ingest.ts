@@ -272,13 +272,13 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
       for (let c = 0; c < jobs.length; c += CHUNK) {
         const slice = jobs.slice(c, c + CHUNK);
         const now = liveClients?.() ?? clients;
-        const deleting = dbGetSettings().retentionMode === "delete";
+        const { retentionMode, retentionDays } = dbGetSettings();
         const mine = now.find((x) => x.name === owner);
         const vouched = vouchedFor(mine);
         db.exec("BEGIN");
         try {
           for (const job of slice) {
-            if (deleting && dbWasPurged(job)) continue;   // deleted for its age; still listed is not new
+            if (retentionMode === "delete" && dbWasPurged(job, retentionDays)) continue;   // deleted for its age; still listed is not new
             if (!upsertJob(job)) {
               // Known already, perhaps only because another monitor stored it, or because this one's
               // settings changed while it was being read. It still answers THIS search.

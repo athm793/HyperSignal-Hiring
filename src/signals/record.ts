@@ -12,6 +12,9 @@ let monitors: (() => ClientConfig[]) | null = null;
 export function setSignalMonitors(get: (() => ClientConfig[]) | null): void { monitors = get; }
 
 // The watched domains of each monitor, worked out once per settings object: this runs per company.
+/** The monitor as it is now: a scan takes minutes, and it may have been edited, switched off or deleted since. */
+export const currentMonitor = (c: ClientConfig): ClientConfig | undefined => monitors ? monitors().find((m) => m.name === c.name) : c;
+
 const watched = new WeakMap<ClientConfig, Set<string>>();
 function watches(c: ClientConfig, domain: string, producer: string): boolean {
   if (c.active === false || !c.signals?.includes(producer)) return false;

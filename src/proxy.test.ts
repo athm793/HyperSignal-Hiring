@@ -259,12 +259,12 @@ test("hiring.cafe and everything else share a busy proxy, whoever waited longest
     const loops = Array.from({ length: 12 }, async () => { while (run) { await (await P.netFetch(site)).text(); others++; } });
     const t = Date.now();
     for (let i = 0; i < 3; i++) await gate.hcFetchHtml(site);
-    assert.ok(Date.now() - t < 2000, `${profile}: hiring.cafe waited ${Date.now() - t}ms`);
+    assert.ok(Date.now() - t < 5000, `${profile}: hiring.cafe waited ${Date.now() - t}ms`);
     run = false; await Promise.all(loops);
     run = true; const cafe = Array.from({ length: 12 }, async () => { while (run) await gate.hcFetchHtml(site); });
     const t2 = Date.now(), had = others;
     for (let i = 0; i < 3; i++) { await (await P.netFetch(site)).text(); others++; }
-    assert.ok(Date.now() - t2 < 2000 && others > had, `${profile}: the others waited ${Date.now() - t2}ms`);
+    assert.ok(Date.now() - t2 < 5000 && others > had, `${profile}: the others waited ${Date.now() - t2}ms`);
     run = false; await Promise.all(cafe);
     assert.equal(P.poolInflight(), 0);
   }

@@ -125,8 +125,12 @@ and the dashboard binds to localhost.
 If you add proxies, their logins are kept in that same file, unencrypted, and are never shown again in
 the dashboard.
 
-The only thing that leaves your machine is what you configure yourself: webhook deliveries, to URLs
-you enter. Their exact payloads are documented in [`docs/webhooks.md`](docs/webhooks.md).
+Two things leave your machine. Lookups go to the sources above, and carry the company or search they
+are about. Webhook deliveries go to the URLs you enter, and their exact payloads are documented in
+[`docs/webhooks.md`](docs/webhooks.md).
+
+Requests name the app, not you. If SEC or another public registry starts refusing them, set
+`CONTACT_EMAIL` in `.env`: those registries like to know how to reach a caller, and only they receive it.
 
 ## If jobs show up in the Jobs database but not under Monitoring
 

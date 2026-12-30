@@ -1,12 +1,9 @@
 @echo off
 title HyperSignal-Hiring - Hiring Radar
 cd /d "%~dp0"
-set "PORT=4000"
-if exist "%~dp0.env" for /f "usebackq tokens=1,2 delims== " %%a in ("%~dp0.env") do if /i "%%a"=="PORT" set "PORT=%%b"
 echo ============================================================
 echo   HyperSignal-Hiring - local hiring radar
-echo   Dashboard: http://localhost:%PORT%
-echo   (the page opens by itself in a few seconds)
+echo   The dashboard opens by itself in a few seconds.
 echo   Keep this window open. Close it or press Ctrl+C to stop.
 echo ============================================================
 echo.

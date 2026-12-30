@@ -374,7 +374,7 @@ function holdUntilRead(res: Response, exit: Exit, signal?: AbortSignal | null): 
   let held = true;
   const free = () => { if (!held) return; held = false; clearTimeout(limit); signal?.removeEventListener("abort", free); release(exit); };
   const limit = setTimeout(free, 60_000); limit.unref?.();
-  if (!res.body) { free(); return res; }
+  if (!res.body || res.status > 599) { free(); return res; }   // a made-up status can't be put on a new Response
   signal?.addEventListener("abort", free);
   const from = res.body.getReader();
   const body = new ReadableStream<Uint8Array>({

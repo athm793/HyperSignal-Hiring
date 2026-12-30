@@ -14,7 +14,7 @@ const { db } = D;
 const { startServer, markReady } = await import("./server.ts");
 const { deliver, flushPendingDeliveries, toSignal } = await import("./delivery.ts");
 const { runAccountCheck } = await import("./accountCheck.ts");
-const { deliveryWarnings } = await import("./scheduler.ts");
+const { deliveryWarnings, stopSchedules } = await import("./scheduler.ts");
 
 const realFetch = globalThis.fetch;
 const page = (props: unknown) => new Response(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: props } })}</script>`);
@@ -35,7 +35,7 @@ await new Promise<void>((r) => sink.listen(0, "127.0.0.1", r));
 const hook = (p = "") => `http://127.0.0.1:${(sink.address() as AddressInfo).port}/${p}`;
 const srv = startServer(0); if (!srv.listening) await new Promise<void>((r) => srv.once("listening", () => r()));
 const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`; markReady();
-after(() => { globalThis.fetch = realFetch; sink.close(); sink.closeAllConnections(); srv.close(); srv.closeAllConnections(); });
+after(async () => { await new Promise((r) => setTimeout(r, 300)); stopSchedules(); globalThis.fetch = realFetch; sink.close(); sink.closeAllConnections(); srv.close(); srv.closeAllConnections(); });
 
 const api = async (method: string, path: string, body?: unknown) => { const r = await realFetch(base + path, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }); const t = await r.text(); try { return JSON.parse(t); } catch { return t; } };
 const until = async (id: string, status: RegExp) => { for (let i = 0; i < 200; i++) { const s = await api("GET", "/api/account/searches/" + id); if (status.test(s.status)) return s; await new Promise((r) => setTimeout(r, 25)); } throw new Error("never finished"); };
@@ -97,6 +97,11 @@ test("health is kept per webhook, and forgotten with the webhook or the monitor"
   await deliver(monitor({ delivery: { webhook_url: "" } }));
   assert.equal(D.dbDeliveryHealth().length, 0);
   queue(1); await deliver(monitor({ delivery: { webhook_url: hook("bad") } }));
+  const ok = { delivery: { webhook_url: hook("fine") }, signal_webhooks: { funding: hook("bad") } };
+  const { deliverSignals } = await import("./delivery.ts");
+  for (const [k, type] of [["h1", "funding-form-d"], ["h2", "sending-tool-added"]] as const) D.dbInsertSignal({ dedupKey: k, domain: "a.com", type, title: k, client: "m" });
+  await deliverSignals(monitor(ok)); assert.equal(D.dbDeliveryHealth().filter((h) => !h.ok).length, 1, "a working route on the same host does not hide it");
+  assert.doesNotMatch(D.dbDeliveryHealth()[0]!.target, /#/);
   D.dbDeleteClient("m"); assert.equal(D.dbDeliveryHealth().length, 0);
   answer = () => 200;
 });
@@ -109,6 +114,39 @@ test("signals of a one-off check go out later when the webhook was down", async 
   answer = () => 200;
   await flushPendingDeliveries([]); await flushPendingDeliveries([]);
   assert.equal(got.length, 1);
+});
+
+test("a digest that failed is tried again within the hour, one that is not due is left alone", async () => {
+  queue(2); const m = monitor({ delivery: { webhook_url: hook("dig"), mode: "scheduled", schedule: "0 9 * * 1" } });
+  await flushPendingDeliveries([m]); assert.equal(got.length, 0);
+  answer = () => 500; await deliver(m); answer = () => 200;
+  await flushPendingDeliveries([m]); assert.equal(D.countUndelivered("m"), 0);
+});
+
+test("a whole-list action does only what the question said", async () => {
+  queue(3); const all = await api("GET", "/api/admin/jobs/bulk-count"); assert.equal(all.expect, 3);
+  D.upsertJob({ id: "late", source: "ats:x", externalId: "late", title: "T", company: null, location: null, state: null, remote: false, url: "https://e.example/late", postedAt: null, raw: null });
+  assert.match((await api("POST", "/api/admin/jobs/bulk-delete", { filter: {}, ...all, expect: 1 })).error, /3 jobs match now, not 1. Nothing was changed/);
+  assert.equal((await api("POST", "/api/admin/jobs/bulk-delete", { filter: {}, ...all })).removed, 3);
+  assert.deepEqual(db.prepare("SELECT id FROM raw_jobs").all().map((r) => r.id), ["late"], "what came in meanwhile stays");
+  assert.match((await api("POST", "/api/admin/jobs/bulk-delete", { filter: {} })).error, /every record/);
+});
+
+test("a deleted signal check sends nothing and leaves nothing", async () => {
+  got.length = 0;
+  const { id } = await api("POST", "/api/signal-checks", { name: "s", domains: ["one.com", "two.com"], signals: ["ats"], webhook: hook("gone") });
+  await api("DELETE", "/api/signal-checks/" + id);
+  await new Promise((r) => setTimeout(r, 1200));
+  for (const t of ["signals", "signal_check_results"]) assert.equal((db.prepare(`SELECT COUNT(*) c FROM ${t} WHERE check_id = ?`).get(id) as { c: number }).c, 0, t);
+  assert.equal(got.length, 0);
+});
+
+test("a monitor whose ${NAME} is missing can still be switched off", async () => {
+  const { saveClient } = await import("./config.ts");
+  const c = { name: "e", active: true, search: { keywords: ["x"] }, delivery: { webhook_url: "${NOPE_X}" } }; saveClient(c);
+  assert.equal((await api("PUT", "/api/clients/e", { ...c, active: false })).ok, true);
+  assert.equal((await api("PUT", "/api/clients/e", { ...c, search: { keywords: ["y"] } })).ok, true);
+  assert.match((await api("PUT", "/api/clients/e", { ...c, delivery: { webhook_url: "${NOPE_Y}" } })).error, /NOPE_Y/);
 });
 
 test("an emptied or negative batch size keeps the current one, and 0 is still 'no limit'", async () => {

@@ -14,7 +14,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbDeliveryHealth, dbDeliveryBacklog, dbIndustries, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, dbSlowQueueStats,
-  dbTechSearch, dbTechSearchCount, hiddenByAgeSql, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
+  dbLastJobRow, dbTechSearch, dbTechSearchCount, hiddenByAgeSql, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignals, dbSignalStats, dbGetDomainFlags,
   dbCheckCounters, dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
@@ -585,9 +585,9 @@ export function startServer(port: number): import("node:http").Server {
     if (!Number.isFinite(id)) return res.status(400).json({ error: "invalid id" }); // NaN would throw in the SQL bind → 500
     // A grouped row stands for several reports of one event, and is handled as a whole.
     const also = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n: number) => Number.isInteger(n)).slice(0, 1000);
-    const ok = dbDismissSignals([...new Set([id, ...also])] as number[], req.body?.dismissed !== false);
-    if (!ok) return res.status(404).json({ error: "signal not found" });
-    res.json({ ok: true });
+    const ids = dbDismissSignals([...new Set([id, ...also])] as number[], req.body?.dismissed !== false, req.body?.everywhere === true);
+    if (!ids.length) return res.status(404).json({ error: "signal not found" });
+    res.json({ ok: true, ids });
   });
   // Run a client's enabled producers NOW (the Feed's "Scan now" button) — responds immediately,
   // runs in the background, and delivers new signals through the client's webhook.
@@ -825,7 +825,8 @@ export function startServer(port: number): import("node:http").Server {
 
   // Configured clients + setup summary + live match counts (drives the view tabs).
   app.get("/api/config", (_req, res) => {
-    const counts = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client").all() as { client: string; c: number }[];
+    const rs = dbGetSettings(), young = rs.retentionMode === "hide" ? hiddenByAgeSql(rs.retentionDays) : "";
+    const counts = db.prepare(`SELECT m.client, COUNT(*) c FROM matches m ${young ? "JOIN raw_jobs j ON j.id = m.job_id" : ""} WHERE m.dismissed = 0${young} GROUP BY m.client`).all() as { client: string; c: number }[];
     const cmap = new Map(counts.map((r) => [r.client, r.c]));
     res.json(getClients().map((c) => {
       const s = c.search ?? { keywords: [] };
@@ -1174,6 +1175,11 @@ export function startServer(port: number): import("node:http").Server {
       res.json({ total: dbAdminJobsCount(f), limit, offset, items: dbAdminJobs({ ...f, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
   });
+  // How many jobs an action on this filter would touch, and the last job there is, for the question before it.
+  app.get("/api/admin/jobs/bulk-count", (req, res) => {
+    try { const upTo = dbLastJobRow(); res.json({ expect: dbAdminJobsCount({ ...adminFilter(req.query as Record<string, unknown>), upTo }), upTo }); }
+    catch (e) { res.status(400).json({ error: (e as Error).message }); }
+  });
   // CSV export of ALL jobs matching the current filters (full set, not just the page). Registered
   // before the :id route so "/export" isn't captured as an id.
   app.get("/api/admin/jobs/export", (req, res) => {
@@ -1231,7 +1237,13 @@ export function startServer(port: number): import("node:http").Server {
     if (ids) return { ids };
     if (!body?.filter || typeof body.filter !== "object") throw new Error("provide ids or filter");
     const filter = adminFilter(body.filter as Record<string, unknown>, true); // strict: unknown keys throw
-    if (body.all !== true && filterMatchesEverything(filter)) {
+    // The dashboard sends the number it showed and the last job there was then. Jobs that came in since are
+    // left alone, and if the number no longer holds nothing happens.
+    if (body.expect !== undefined) {
+      filter.upTo = Number(body.upTo);
+      const now = dbAdminJobsCount(filter);
+      if (now !== body.expect) throw new Error(`${now.toLocaleString()} jobs match now, not ${Number(body.expect).toLocaleString()}. Nothing was changed: look at the list and try again.`);
+    } else if (body.all !== true && filterMatchesEverything(filter)) {
       throw new Error("filter matches every record — pass { all: true } to confirm acting on the whole database");
     }
     return { filter };
@@ -1276,7 +1288,10 @@ export function startServer(port: number): import("node:http").Server {
       const newName = String(body.name ?? "").trim();
       if (newName && newName !== oldName && isFetching(clientKey(oldName)))
         return res.status(409).json({ error: "This monitor is fetching jobs right now. Stop the fetch or wait for it to finish, then rename it." });
-      checkWebhooks(body);
+      // Not when it is being switched off, or its webhooks are not what is being changed.
+      const was = getClientRaw(oldName) as { delivery?: unknown; signal_webhooks?: unknown };
+      const hooks = (c: { delivery?: any; signal_webhooks?: unknown }) => JSON.stringify([c.delivery?.webhook_url ?? "", c.signal_webhooks ?? {}]);
+      if (body.active !== false && hooks(body) !== hooks(was)) checkWebhooks(body);
       const saved = newName && newName !== oldName
         ? renameClient(oldName, body)            // rename (keeps match history)
         : saveClient({ ...body, name: oldName });
@@ -1460,7 +1475,7 @@ export function startServer(port: number): import("node:http").Server {
   }
 
   // ---- Signal checks: multi-signal runs over an uploaded domain list (mirrors the account-check harness) ----
-  interface ScRun { control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
+  interface ScRun { deleted?: boolean; control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
   const scRuns = new Map<string, ScRun>();
 
   function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false, webhook?: string, adCountry?: string) {
@@ -1482,7 +1497,7 @@ export function startServer(port: number): import("node:http").Server {
           checkId: id, control: run.control, adCountry,
           onProgress: (p) => {
             lastP = p;
-            dbSignalCheckProgress(id, { newResults: p.newResults }); // delta only — see dbSignalCheckProgress
+            if (!run.deleted) dbSignalCheckProgress(id, { newResults: p.newResults }); // delta only — see dbSignalCheckProgress
             broadcast("progress", p);
             fetchProgress(scKey, { completed: p.checked, fetched: p.totalHits, fresh: p.totalHits, matched: p.found });
           },
@@ -1493,7 +1508,7 @@ export function startServer(port: number): import("node:http").Server {
         fetchDone(scKey, totals());
         dbFinishRun(runId, totals());
         // "One-off checks can POST too": deliver this check's new signals to its webhook (resume reads it back).
-        if (status !== "paused") {
+        if (status !== "paused" && !run.deleted) {
           // On resume, `webhook` arg is undefined — read it off the stored params, which dbGetSignalCheck
           // returns ALREADY PARSED (an object), so index it directly (a JSON.parse(String(obj)) would break).
           const hook = webhook ?? ((dbGetSignalCheck(id)?.params as { webhook?: string } | undefined)?.webhook ?? "");
@@ -1513,6 +1528,7 @@ export function startServer(port: number): import("node:http").Server {
         fetchDone(scKey, totals(), status === "error" ? (e as Error).message : undefined);
         dbFinishRun(runId, { ...totals(), error: status === "error" ? (e as Error).message : null });
       } finally {
+        if (run.deleted) dbDeleteSignalCheck(id);   // what was still in flight wrote rows after the delete
         scRuns.delete(id);
       }
     })();
@@ -1670,7 +1686,7 @@ export function startServer(port: number): import("node:http").Server {
   });
   app.delete("/api/signal-checks/:id", (req, res) => {
     const run = scRuns.get(req.params.id);
-    if (run) run.control.stopped = true;
+    if (run) { run.control.stopped = true; run.deleted = true; }
     dbDeleteSignalCheck(req.params.id); // removes the check AND its recorded signals
     res.json({ ok: true });
   });
@@ -1780,7 +1796,7 @@ export function startServer(port: number): import("node:http").Server {
   });
 
   // ---- Lifecycle: readiness (gates the dashboard's startup loading screen) + graceful shutdown ----
-  app.get("/api/ready", (_req, res) => res.json({ ready: _ready, shuttingDown: _shuttingDown }));
+  app.get("/api/ready", (_req, res) => res.json({ ready: _ready, shuttingDown: _shuttingDown, pid: process.pid }));
   app.post("/api/shutdown", (_req, res) => {
     if (_shuttingDown) return res.json({ ok: true, already: true });
     res.json({ ok: true });                                    // flush the response first…
