@@ -17,6 +17,7 @@ import { CLIENT_UA as UA } from "../clientName.ts";
 const CACHE_MS = 12 * 3600e3;
 const RECENT_DAYS = 200;                 // ignore notices older than this (WARN effective dates are often future)
 const AGG_URL = "https://raw.githubusercontent.com/biglocalnews/warn-github-flow/transformer/data/warn-transformer/processed/integrated.csv";
+const MOST_TOLD = 3;   // notices reported per company and scan
 const NY_URL = "https://dol.ny.gov/warn-notices";
 
 export interface WarnRow {
@@ -76,25 +77,26 @@ const squash = (s: string) => s.toLowerCase().replace(/\b(inc|llc|llp|ltd|corp|c
 /** New York notices reach us twice: from the state at once, and weeks later through the national list, which
  *  may name the place differently. What the two agree on is the company, the day and how many there were. */
 const nyDay = (r: WarnRow): string => `ny:${squash(r.company)}:${toIsoDate(r.notice || r.date)}`;
-function mergeNewYork(national: WarnRow[], state: WarnRow[]): void {
-  const days = new Map<string, WarnRow[]>();
-  const add = (r: WarnRow) => { const d = days.get(nyDay(r)); if (d) d.push(r); else days.set(nyDay(r), [r]); };
-  for (const r of national) if (r.state === "NY") add(r);
-  const extra = new Map<string, WarnRow[]>();
-  for (const r of state) { const e = extra.get(nyDay(r)); if (e) e.push(r); else extra.set(nyDay(r), [r]); }
-  for (const [day, rows] of extra) {
-    const have = days.get(day) ?? [], places = new Set(have.map((r) => squash(r.city)));
-    for (const r of rows.filter((r) => !places.has(squash(r.city))).slice(0, Math.max(0, rows.length - have.length))) { national.push(r); add(r); }
-  }
-  for (const [day, rows] of days) {
-    const used = new Map<string, number>();
+function mergeNewYork(national: WarnRow[], state: WarnRow[]): WarnRow[] {
+  const byDay = (rows: WarnRow[]) => { const m = new Map<string, WarnRow[]>(); for (const r of rows) { const d = nyDay(r), a = m.get(d); if (a) a.push(r); else m.set(d, [r]); } return m; };
+  const theirs = byDay(national.filter((r) => r.state === "NY")), own = byDay(state);
+  const out = national.filter((r) => r.state !== "NY");
+  for (const day of new Set([...theirs.keys(), ...own.keys()])) {
+    const a = theirs.get(day) ?? [], b = own.get(day) ?? [], used = new Map<string, number>();
+    // The state's own list decides unless it has fewer. The national one adds what it alone says, such as how
+    // many jobs, where it is clear which notice it means.
+    const left = [...a];
+    const rows = b.length < a.length ? a.map((r) => ({ ...r, otherIds: [r.id] })) : b.map((r) => {
+      const at = a.length === 1 && b.length === 1 ? 0 : left.findIndex((n) => squash(n.city) === squash(r.city));
+      const [same] = at < 0 ? [] : left.splice(at, 1);
+      return same ? { ...same, city: r.city, otherIds: [same.id] } : r;
+    });
     for (const r of rows) {
       const place = squash(r.city), n = (used.get(place) ?? 0) + 1; used.set(place, n);
-      if (r.source === "aggregate") r.otherIds = [r.id];
-      r.id = `${day}:${place}${n > 1 ? `:${n}` : ""}`;
-      r.several = { prefix: day, count: rows.length };
+      out.push({ ...r, id: `${day}:${place}${n > 1 ? `:${n}` : ""}`, several: { prefix: day, count: Math.min(rows.length, MOST_TOLD) } });
     }
   }
+  return out;
 }
 
 async function fetchAggregate(): Promise<WarnRow[]> {
@@ -156,9 +158,7 @@ async function warnRows(): Promise<WarnLists> {
   if (inflight) return inflight;
   inflight = (async () => {
     const [agg, ny] = await Promise.allSettled([fetchAggregate(), fetchNY()]);
-    const rows: WarnRow[] = [];
-    if (agg.status === "fulfilled") rows.push(...agg.value);
-    mergeNewYork(rows, ny.status === "fulfilled" ? ny.value : []);
+    const rows = mergeNewYork(agg.status === "fulfilled" ? agg.value : [], ny.status === "fulfilled" ? ny.value : []);
     const lists = { rows, complete: agg.status === "fulfilled" };
     if (rows.length) cache = { at: Date.now(), lists }; // an all-fail never caches emptiness
     inflight = null;
@@ -209,7 +209,7 @@ export const warnProducer: SignalProducer = {
         ? `${hits.length} notice${hits.length === 1 ? "" : "s"} — latest: ${summarize(hits[0]!)} (${hits[0]!.state}, ${dateLabel(hits[0]!)})`
         : complete ? "no notices on the current lists (43 states + DC)" : "nothing in New York; the national list did not answer and will be tried again",
     };
-    const signals: SignalDraft[] = hits.slice(0, 3).map((h) => ({
+    const signals: SignalDraft[] = hits.slice(0, MOST_TOLD).map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
       ...(h.otherIds ? { otherKeys: h.otherIds.map((k) => `warn-layoff:${_domain}:${k}`) } : {}),
       ...(h.several ? { several: { ...h.several, prefix: `warn-layoff:${_domain}:${h.several.prefix}` } } : {}),

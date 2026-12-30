@@ -401,6 +401,9 @@ db.exec(`
  * reads as "no measurement", which is the truth, where a large invented number would not.
  */
 export function reconcileOrphanedRuns(): void {
+  // Webhook records from before each named its monitor. Nothing clears those any more, and a webhook that is
+  // still broken gets a new one on the next try.
+  db.exec("DELETE FROM meta WHERE k LIKE 'deliver:%' AND k NOT LIKE 'deliver:[%'");
   // Paused, not stopped: nobody asked for it to end, and a paused check carries on at this start.
   db.exec("UPDATE account_searches SET status = 'paused', updated_at = datetime('now') WHERE status = 'running'");
   db.exec("UPDATE signal_checks SET status = 'paused', updated_at = datetime('now') WHERE status = 'running'");

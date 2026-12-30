@@ -192,5 +192,9 @@ test("technology search counts every match and pages through them", async () => 
 test("opening the database, as a second copy does, leaves running work alone", async () => {
   D.dbCreateAccountSearch("live", "x", {}, 1);
   assert.equal(D.dbGetAccountSearch("live")!.status, "running");
-  D.reconcileOrphanedRuns(); assert.equal(D.dbGetAccountSearch("live")!.status, "paused", "after a crash it can carry on");
+  db.exec(`INSERT INTO meta (k, v) VALUES ('deliver:gone', '{"target":"gone","ok":false,"note":"HTTP 500","at":"2026-01-01","failures":1}')`);
+  D.dbRecordDelivery({ owner: "m", kind: "matches", host: "h", id: "x" }, false, "HTTP 500");
+  D.reconcileOrphanedRuns();
+  assert.ok(D.dbDeliveryHealth().length && D.dbDeliveryHealth().every((h) => h.owner === "m"), "records of an older version are dropped"); D.dbKeepDelivery("m");
+  assert.equal(D.dbGetAccountSearch("live")!.status, "paused", "after a crash it can carry on");
 });

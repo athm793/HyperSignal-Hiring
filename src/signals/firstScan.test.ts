@@ -232,6 +232,12 @@ test("WARN: a New York notice is told once, however the two lists name it", asyn
     assert.equal(await scan(["Buffalo", "Albany"], ["Albany", "Buffalo"]), 0);
     fresh(); assert.equal(await scan(["Troy", "Kingston"], null), 2);
     assert.equal(await scan(["Troy", "Kingston"], ["Rensselaer County", "Ulster County"]), 0, "other names for the same two");
+    fresh(); await scan(["Albany"], null);
+    assert.equal(await scan(["Albany", "Buffalo"], ["Albany County"]), 1, "the new one, though the national list has only the old one");
+    assert.match((db.prepare("SELECT title FROM signals ORDER BY id DESC LIMIT 1").get() as { title: string }).title, /Buffalo/);
+    fresh(); await scan(["A", "B", "C", "D"], null); assert.equal(await scan([], ["E", "F", "G", "H"]), 0, "four on one day, three told");
+    fresh(); await scan(["Albany"], ["Albany County"]);
+    assert.match((db.prepare("SELECT title FROM signals").get() as { title: string }).title, /120 jobs.*Albany,/, "the national list's number is kept");
     fresh(); assert.equal(await scan([], ["Albany", "Albany"]), 2, "two sites in one city");
     fresh(); D.dbInsertSignal({ dedupKey: `warn-layoff:${DOM}:h0`, domain: DOM, type: "warn-layoff", title: "t", client: "m" });
     assert.equal(await scan([], ["Albany"]), 0, "stored by an older version under the national id");
