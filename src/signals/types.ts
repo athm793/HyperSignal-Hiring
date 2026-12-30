@@ -11,6 +11,9 @@
 export interface SignalDraft {
   /** Keys this same event was recorded under before, by an older version or another source. */
   otherKeys?: string[];
+  /** For events two lists describe differently: this many share a key that starts so. With as many stored,
+   *  all of them are known, whatever the rest of their keys says. */
+  several?: { prefix: string; count: number };
   dedupKey: string;          // globally unique per real-world event, e.g. "dns-tool-added:acme.com:outreach.io"
   type: string;              // e.g. "velocity-spike" | "tech-added" | "dns-mx-changed"
   title: string;             // human-readable one-liner shown in the feed

@@ -28,6 +28,7 @@ export interface WarnRow {
   source: "aggregate" | "NY";
   /** Other ids the same notice goes by. */
   otherIds?: string[];
+  several?: { prefix: string; count: number };
 }
 
 // ── RFC-4180 CSV parser (fields may be quoted, quotes doubled, commas/newlines inside quotes) ──
@@ -72,17 +73,27 @@ function toIsoDate(s: string): string {
 }
 const squash = (s: string) => s.toLowerCase().replace(/\b(inc|llc|llp|ltd|corp|co|company|the|dba|d\/b\/a)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 
-const nyId = (company: string, date: string): string => `ny:${squash(company)}:${date}`;
-const nySite = (r: WarnRow): string => `${nyId(r.company, r.notice || r.date)}:${squash(r.city)}`;
-/** New York notices reach us twice: from the state at once, and weeks later through the national list. Company
- *  and date name the notice, unless that day has several for one company: then the city tells them apart. */
-function nameNewYork(rows: WarnRow[]): void {
-  const count = new Map<string, number>();
-  for (const r of rows) if (r.state === "NY") { const k = nyId(r.company, r.notice || r.date); count.set(k, (count.get(k) ?? 0) + 1); }
-  for (const r of rows) if (r.state === "NY") {
-    const plain = nyId(r.company, r.notice || r.date), alone = count.get(plain) === 1;
-    if (r.source === "NY") r.id = alone ? plain : nySite(r);
-    r.otherIds = alone ? [plain, nySite(r)] : [nySite(r)];
+/** New York notices reach us twice: from the state at once, and weeks later through the national list, which
+ *  may name the place differently. What the two agree on is the company, the day and how many there were. */
+const nyDay = (r: WarnRow): string => `ny:${squash(r.company)}:${toIsoDate(r.notice || r.date)}`;
+function mergeNewYork(national: WarnRow[], state: WarnRow[]): void {
+  const days = new Map<string, WarnRow[]>();
+  const add = (r: WarnRow) => { const d = days.get(nyDay(r)); if (d) d.push(r); else days.set(nyDay(r), [r]); };
+  for (const r of national) if (r.state === "NY") add(r);
+  const extra = new Map<string, WarnRow[]>();
+  for (const r of state) { const e = extra.get(nyDay(r)); if (e) e.push(r); else extra.set(nyDay(r), [r]); }
+  for (const [day, rows] of extra) {
+    const have = days.get(day) ?? [], places = new Set(have.map((r) => squash(r.city)));
+    for (const r of rows.filter((r) => !places.has(squash(r.city))).slice(0, Math.max(0, rows.length - have.length))) { national.push(r); add(r); }
+  }
+  for (const [day, rows] of days) {
+    const used = new Map<string, number>();
+    for (const r of rows) {
+      const place = squash(r.city), n = (used.get(place) ?? 0) + 1; used.set(place, n);
+      if (r.source === "aggregate") r.otherIds = [r.id];
+      r.id = `${day}:${place}${n > 1 ? `:${n}` : ""}`;
+      r.several = { prefix: day, count: rows.length };
+    }
   }
 }
 
@@ -116,7 +127,6 @@ async function fetchAggregate(): Promise<WarnRow[]> {
       date, notice, effective, source: "aggregate",
     });
   }
-  nameNewYork(out);
   return out;
 }
 
@@ -132,9 +142,8 @@ async function fetchNY(): Promise<WarnRow[]> {
     const date = toIsoDate(cells[2] ?? ""); // NY renders M/D/YYYY → normalize so it sorts/compares as ISO
     const t = new Date(date).getTime();
     if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue;
-    out.push({ id: nyId(cells[0]!, date), company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, notice: date, effective: "", source: "NY" });
+    out.push({ id: "", company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, notice: date, effective: "", source: "NY" });
   }
-  nameNewYork(out);
   return out;
 }
 
@@ -149,10 +158,7 @@ async function warnRows(): Promise<WarnLists> {
     const [agg, ny] = await Promise.allSettled([fetchAggregate(), fetchNY()]);
     const rows: WarnRow[] = [];
     if (agg.status === "fulfilled") rows.push(...agg.value);
-    if (ny.status === "fulfilled") { // NY supplement: only add NY notices the aggregate doesn't already have
-      const seen = new Set(rows.flatMap((r) => r.otherIds ?? []));
-      for (const r of ny.value) if (!r.otherIds!.some((k) => seen.has(k))) rows.push(r);
-    }
+    mergeNewYork(rows, ny.status === "fulfilled" ? ny.value : []);
     const lists = { rows, complete: agg.status === "fulfilled" };
     if (rows.length) cache = { at: Date.now(), lists }; // an all-fail never caches emptiness
     inflight = null;
@@ -206,6 +212,7 @@ export const warnProducer: SignalProducer = {
     const signals: SignalDraft[] = hits.slice(0, 3).map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
       ...(h.otherIds ? { otherKeys: h.otherIds.map((k) => `warn-layoff:${_domain}:${k}`) } : {}),
+      ...(h.several ? { several: { ...h.several, prefix: `warn-layoff:${_domain}:${h.several.prefix}` } } : {}),
       title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${dateLabel(h)})`,
       // The event date is the date the notice was FILED. `h.date` falls back to the effective date
       // when a filing carries no notice date, and an effective date is routinely in the future — two

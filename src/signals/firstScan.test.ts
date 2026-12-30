@@ -218,20 +218,26 @@ test("subdomains: a list saved by an older version still tells what is new", asy
   }
 });
 
-test("WARN: two New York sites on one day are two notices, and the national list does not repeat them", async () => {
+test("WARN: a New York notice is told once, however the two lists name it", async () => {
   const [y, m, d] = today.split("-"), us = `${Number(m)}/${Number(d)}/${y}`;
-  const store = async () => recordSignals("m", DOM, "warn", (await check("warn")).signals).fresh;
-  let national: string[] | null = null;
-  answer = (u) => u.hostname === "dol.ny.gov"
-    ? new Response(["Albany", "Buffalo"].map((c) => `<tr><td>${CO}</td><td>${c}</td><td>${us}</td></tr>`).join("") + `<tr><td>Onesite Mills</td><td>Troy</td><td>${us}</td></tr>`)
-    : national ? new Response(["hash_id,notice_date,effective_date,postal_code,company,location,jobs,is_closure,is_temporary,is_superseded", ...national].join("\n")) : new Response("", { status: 500 });
-  const mills = async () => recordSignals("m", "onesite.com", "warn", (await producerByKey("warn")!.check("onesite.com", { company: "Onesite Mills" })).signals).fresh;
-  assert.equal(await store(), 2); assert.equal(await mills(), 1);
-  national = [`h1,${today},,NY,${CO},Albany,120,false,false,false`, `h2,${today},,NY,${CO},Buffalo,300,false,false,false`, `h3,${today},,NY,Onesite Mills,Rensselaer County,9,false,false,false`];
-  const now = Date.now; Date.now = () => now() + 11 * 60e3;
-  try { assert.equal(await store(), 0); assert.equal(await mills(), 0, "one site, named differently by the two lists"); }
-  finally { Date.now = now; }
-  db.exec("DELETE FROM signals"); assert.equal(await store(), 2, "and from the national list alone");
+  let state: string[] = [], national: string[] | null = null, clock = 0;
+  answer = (u) => u.hostname === "dol.ny.gov" ? new Response(state.map((c) => `<tr><td>${CO}</td><td>${c}</td><td>${us}</td></tr>`).join("") + "<tr><td>Zed Ltd</td><td>X</td><td>" + us + "</td></tr>")
+    : new Response(national ? ["hash_id,notice_date,effective_date,postal_code,company,location,jobs,is_closure,is_temporary,is_superseded", ...national.map((c, i) => `h${i},${today},,NY,${CO},${c},120,false,false,false`)].join("\n") : "", { status: national ? 200 : 500 });
+  const now = Date.now; Date.now = () => now() + clock;
+  const scan = async (s: string[], n: string[] | null) => { state = s; national = n; clock += 7 * 3600e3 * 4; return recordSignals("m", DOM, "warn", (await check("warn")).signals).fresh; };
+  const fresh = () => db.exec("DELETE FROM signals");
+  try {
+    assert.equal(await scan(["Albany"], null), 1);
+    assert.equal(await scan(["Buffalo", "Albany"], null), 1, "the second one, and not the first again");
+    assert.equal(await scan(["Buffalo", "Albany"], ["Albany", "Buffalo"]), 0);
+    fresh(); assert.equal(await scan(["Troy", "Kingston"], null), 2);
+    assert.equal(await scan(["Troy", "Kingston"], ["Rensselaer County", "Ulster County"]), 0, "other names for the same two");
+    fresh(); assert.equal(await scan([], ["Albany", "Albany"]), 2, "two sites in one city");
+    fresh(); D.dbInsertSignal({ dedupKey: `warn-layoff:${DOM}:h0`, domain: DOM, type: "warn-layoff", title: "t", client: "m" });
+    assert.equal(await scan([], ["Albany"]), 0, "stored by an older version under the national id");
+    fresh(); D.dbInsertSignal({ dedupKey: `warn-layoff:${DOM}:ny:corvidale robotics:${today}`, domain: DOM, type: "warn-layoff", title: "t", client: "m" });
+    assert.equal(await scan(["Albany"], ["Albany County"]), 0, "or under the state's");
+  } finally { Date.now = now; }
 });
 
 test("feed: with no monitor chosen, one change is one row and one dismissal, and undo brings back what went", () => {
@@ -241,8 +247,9 @@ test("feed: with no monitor chosen, one change is one row and one dismissal, and
   for (const grouped of [true, false]) assert.equal(D.dbSignalStats({ grouped }).total, 1);
   assert.equal(D.dbListSignals({ collapse: true, client: "b" }).total, 1);
   const id = Number(D.dbListSignals({ collapse: true }).items[0]!.id);
-  assert.equal(D.dbDismissSignals([id]).length, 1); assert.equal(D.dbListSignals({ client: "b" }).total, 1);
   const gone = D.dbDismissSignals([id], true, true); assert.equal(gone.length, 2);
   assert.equal(D.dbListSignals({ collapse: true }).total, 0);
   D.dbDismissSignals(gone, false); assert.equal(D.dbListSignals({ client: "a" }).total, 1);
+  D.dbDismissSignals([id]); D.dbDismissSignals(D.dbDismissSignals([id], true, true), false);
+  assert.deepEqual([D.dbListSignals({ client: "a" }).total, D.dbListSignals({ client: "b" }).total], [0, 1], "one dismissed earlier stays so");
 });

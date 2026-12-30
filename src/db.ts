@@ -1078,29 +1078,41 @@ export function dbAccountProgress(
 // nothing any endpoint exposed. A user whose endpoint had rotated or started 500ing kept seeing a
 // static "webhook set" pill and had no way to learn they had stopped being notified. Recorded per
 // target so the dashboard can say so.
-export interface DeliveryHealth { target: string; ok: boolean; note: string; at: string; failures: number }
-export function dbRecordDelivery(target: string, ok: boolean, note = ""): void {
-  const key = "deliver:" + target;
+export interface DeliveryHealth {
+  target: string; ok: boolean; note: string; at: string; failures: number;
+  owner?: string; kind?: "matches" | "signals";
+  /** On a failure: what was waiting at that moment, by the time it was stored. That is what is still owed. */
+  owedUpTo?: string;
+}
+/** One thing that can break: this monitor's matches, or its signals, to this address. Each has its own
+ *  record, so that one that works does not hide one that doesn't. */
+export interface DeliveryTarget { owner: string; kind: "matches" | "signals"; host: string; id: string }
+const healthKey = (t: DeliveryTarget) => "deliver:" + JSON.stringify([t.owner, t.kind, t.id]);
+export function dbRecordDelivery(t: DeliveryTarget, ok: boolean, note = "", owedUpTo?: string): void {
+  const key = healthKey(t);
   const prev = (() => { try { return JSON.parse(getMeta(key) ?? "null") as DeliveryHealth | null; } catch { return null; } })();
   const failures = ok ? 0 : ((prev && !prev.ok ? prev.failures : 0) + 1);
-  setMeta(key, JSON.stringify({ target, ok, note: note.slice(0, 200), at: new Date().toISOString(), failures }));
+  setMeta(key, JSON.stringify({ target: `${t.owner} (${t.kind} to ${t.host})`, owner: t.owner, kind: t.kind, ok, note: note.slice(0, 200), at: new Date().toISOString(), failures,
+    ...(ok ? {} : { owedUpTo }) } satisfies DeliveryHealth));
 }
 /** Forget what is known about a monitor's webhooks, except the ones it still uses: a warning about an
  *  address that is gone never clears by itself, and teaches people to ignore warnings. */
-export function dbKeepDelivery(client: string, targets: string[] = []): void {
-  const keep = new Set(targets.map((t) => "deliver:" + t));
-  for (const { k } of db.prepare("SELECT k FROM meta WHERE k = ? OR substr(k, 1, ?) = ?").all(`deliver:${client}`, `deliver:${client} to `.length, `deliver:${client} to `) as { k: string }[])
-    if (!keep.has(k)) db.prepare("DELETE FROM meta WHERE k = ?").run(k);
+export function dbKeepDelivery(owner: string, targets: DeliveryTarget[] = []): void {
+  const keep = new Set(targets.map(healthKey));
+  for (const { k, h } of healthRows()) if ((h.owner ?? h.target) === owner && !keep.has(k)) db.prepare("DELETE FROM meta WHERE k = ?").run(k);
 }
-/** Did the last try of any of this monitor's webhooks fail? */
-export function dbDeliveryFailing(client: string): boolean {
-  return dbDeliveryHealth().some((h) => !h.ok && h.target.startsWith(`${client} to `));
+/** What a failed delivery of this monitor still owes, as the time up to which rows were part of it. */
+export function dbDeliveryOwed(owner: string, kind: "matches" | "signals"): string | undefined {
+  return healthRows().filter(({ h }) => !h.ok && h.owner === owner && h.kind === kind && h.owedUpTo).map(({ h }) => h.owedUpTo!).sort().pop();
+}
+function healthRows(): Array<{ k: string; h: DeliveryHealth }> {
+  const out: Array<{ k: string; h: DeliveryHealth }> = [];
+  for (const r of db.prepare("SELECT k, v FROM meta WHERE k LIKE 'deliver:%'").all() as { k: string; v: string }[])
+    { try { out.push({ k: r.k, h: JSON.parse(r.v) as DeliveryHealth }); } catch { /* skip a corrupt entry */ } }
+  return out;
 }
 export function dbDeliveryHealth(): DeliveryHealth[] {
-  const rows = db.prepare("SELECT k, v FROM meta WHERE k LIKE 'deliver:%'").all() as { k: string; v: string }[];
-  const out: DeliveryHealth[] = [];
-  for (const r of rows) { try { const d = JSON.parse(r.v) as DeliveryHealth; out.push({ ...d, target: d.target.replace(/#[0-9a-f]{8}$/, "") }); } catch { /* skip a corrupt entry */ } }
-  return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return healthRows().map(({ h }) => h).sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 
 export interface IndustrySuggestion { name: string; jobs: number }
@@ -1850,9 +1862,10 @@ export function dbInsertSignal(s: SignalRow): boolean {
 }
 const signalsOf = db.prepare("SELECT dedup_key k FROM signals WHERE domain = ? AND client IS ?");
 /** Does this monitor already have the event, under any of the keys it may have been stored with? */
-export function dbHasSignal(client: string | null, domain: string, keys: string[]): boolean {
+export function dbHasSignal(client: string | null, domain: string, keys: string[], several?: { prefix: string; count: number }): boolean {
   const mine = new Set(keys.flatMap((k) => [k, `${k}|${client}`]));
-  return (signalsOf.all(domain, client) as Array<{ k: string }>).some((r) => mine.has(r.k));
+  const rows = signalsOf.all(domain, client) as Array<{ k: string }>;
+  return rows.some((r) => mine.has(r.k)) || (!!several && rows.filter((r) => r.k.startsWith(several.prefix)).length >= several.count);
 }
 /** Re-sync signals.category / signals.evidence_rank from src/signals/taxonomy.ts. Idempotent and
  *  cheap (one indexed UPDATE per known type), run at boot — so editing the type→category map
@@ -2015,13 +2028,14 @@ function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilte
   }
   return { total, items: rows };
 }
+export const dbSignalExists = (id: number): boolean => !!db.prepare("SELECT 1 FROM signals WHERE id = ?").get(id);
 /** Dismiss or restore signals, and say which rows changed. `everywhere` includes the copies other monitors
  *  hold of the same event: with no monitor chosen the feed shows them as one row. */
 export function dbDismissSignals(ids: number[], dismissed = true, everywhere = false): number[] {
   if (!ids.length) return [];
   const marks = ids.map(() => "?").join(",");
   const which = everywhere ? `${EVENT_KEY} IN (SELECT ${EVENT_KEY} FROM signals WHERE id IN (${marks}))` : `id IN (${marks})`;
-  return (db.prepare(`UPDATE signals SET dismissed = ? WHERE ${which} RETURNING id`).all(dismissed ? 1 : 0, ...ids) as { id: number }[]).map((r) => r.id);
+  return (db.prepare(`UPDATE signals SET dismissed = ? WHERE ${which} AND dismissed <> ? RETURNING id`).all(dismissed ? 1 : 0, ...ids, dismissed ? 1 : 0) as { id: number }[]).map((r) => r.id);
 }
 /** CURRENT signals (present state), not the diff feed: every domain currently flagged for a producer,
  *  one row per (domain, producer), newest check first, with the company name resolved. Powers the
@@ -2457,11 +2471,11 @@ export function dbDeleteSignalCheck(id: string): void {
 // rest. Oldest first, so the backlog drains in order.
 export const SIGNAL_BACKLOG_CAP = 5000;
 const SIGNAL_COLS = "id, domain, company, type, category, evidence_rank, title, detail, url, observed_at, created_at";
-export function getUndeliveredSignals(client: string): Array<Record<string, unknown>> {
+export function getUndeliveredSignals(client: string, upTo = "9999"): Array<Record<string, unknown>> {
   return db.prepare(
-    `SELECT ${SIGNAL_COLS} FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0
+    `SELECT ${SIGNAL_COLS} FROM signals WHERE client = ? AND delivered = 0 AND dismissed = 0 AND created_at <= ?
      ORDER BY created_at ASC, id ASC LIMIT ${SIGNAL_BACKLOG_CAP}`,
-  ).all(client) as Array<Record<string, unknown>>;
+  ).all(client, upTo) as Array<Record<string, unknown>>;
 }
 /** Undelivered signals from a one-off check (for its optional webhook). */
 export function getUndeliveredCheckSignals(checkId: string): Array<Record<string, unknown>> {
@@ -2720,19 +2734,19 @@ const UNDELIVERED_COLS = `m.id as match_id, m.client, m.match_reason as matchRea
 const undelivered = db.prepare(`
   SELECT ${UNDELIVERED_COLS}
   FROM matches m JOIN raw_jobs j ON j.id = m.job_id
-  WHERE m.client = ? AND m.delivered = 0
+  WHERE m.client = ? AND m.delivered = 0 AND m.created_at <= ?
   ORDER BY m.created_at ASC LIMIT ?
 `);
-const undeliveredCount = db.prepare(`SELECT COUNT(*) c FROM matches WHERE client = ? AND delivered = 0`);
+const undeliveredCount = db.prepare(`SELECT COUNT(*) c FROM matches WHERE client = ? AND delivered = 0 AND created_at <= ?`);
 const markDelivered = db.prepare(`UPDATE matches SET delivered = 1 WHERE id = ?`);
 
 /** One page of the undelivered backlog. Marking a batch delivered removes it from this query, so
  *  repeated calls walk the whole backlog without an OFFSET — and without holding it all in memory. */
-export function getUndelivered(client: string, limit = -1): Array<Record<string, unknown>> {
-  return undelivered.all(client, limit) as Array<Record<string, unknown>>;
+export function getUndelivered(client: string, limit = -1, upTo = "9999"): Array<Record<string, unknown>> {
+  return undelivered.all(client, upTo, limit) as Array<Record<string, unknown>>;
 }
-export function countUndelivered(client: string): number {
-  return (undeliveredCount.get(client) as { c: number }).c;
+export function countUndelivered(client: string, upTo = "9999"): number {
+  return (undeliveredCount.get(client, upTo) as { c: number }).c;
 }
 const markAllDeliveredForClient = db.prepare("UPDATE matches SET delivered = 1 WHERE client = ? AND delivered = 0");
 /** Mark a client's whole undelivered backlog as delivered, for the no-webhook case where the

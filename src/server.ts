@@ -14,7 +14,7 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbDeliveryHealth, dbDeliveryBacklog, dbIndustries, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, dbSlowQueueStats,
-  dbLastJobRow, dbTechSearch, dbTechSearchCount, hiddenByAgeSql, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
+  dbSignalExists, dbLastJobRow, dbTechSearch, dbTechSearchCount, hiddenByAgeSql, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
   dbListSignals, dbListCurrentSignals, dbDismissSignals, dbSignalStats, dbGetDomainFlags,
   dbCheckCounters, dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
@@ -586,7 +586,7 @@ export function startServer(port: number): import("node:http").Server {
     // A grouped row stands for several reports of one event, and is handled as a whole.
     const also = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n: number) => Number.isInteger(n)).slice(0, 1000);
     const ids = dbDismissSignals([...new Set([id, ...also])] as number[], req.body?.dismissed !== false, req.body?.everywhere === true);
-    if (!ids.length) return res.status(404).json({ error: "signal not found" });
+    if (!ids.length && !dbSignalExists(id)) return res.status(404).json({ error: "signal not found" });
     res.json({ ok: true, ids });
   });
   // Run a client's enabled producers NOW (the Feed's "Scan now" button) — responds immediately,

@@ -30,8 +30,11 @@ export function recordSignals(asked: string | null, domain: string, producer: st
   let fresh = 0;
   if (!signals.length) return { fresh, told };
   const others = (monitors?.() ?? []).filter((c) => c.name !== asked && watches(c, domain, producer)).map((c) => c.name);
-  for (const s of signals) for (const client of [asked, ...others]) {
-    if (dbHasSignal(client, domain, [s.dedupKey, ...(s.otherKeys ?? [])])) continue;
+  // Looked up before anything is stored, so that one of several does not count as another.
+  const known = (client: string | null, s: SignalDraft) => dbHasSignal(client, domain, [s.dedupKey, ...(s.otherKeys ?? [])], s.several);
+  const todo = [asked, ...others].flatMap((client) => signals.filter((s) => !known(client, s)).map((s) => ({ client, s })));
+  for (const { client, s } of todo) {
+    if (dbHasSignal(client, domain, [s.dedupKey])) continue;   // twice in one list
     const row = {
       dedupKey: s.dedupKey, domain, company: s.company ?? null, type: s.type, title: s.title,
       detail: s.detail, url: s.url ?? null, client, observedAt: s.observedAt ?? null,

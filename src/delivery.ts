@@ -3,8 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { currentMonitor } from "./signals/record.ts";
 import { missingEnv } from "./config.ts";
 import { trackBg } from "./bgWork.ts";
-import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, markSignalsDelivered, countUndeliveredSignals, SIGNAL_BACKLOG_CAP, dbGetSettings, dbRecordDelivery, dbKeepDelivery, dbDeliveryFailing, dbChecksToDeliver } from "./db.ts";
+import { getUndelivered, countUndelivered, markMatchesDelivered, markAllUndeliveredDelivered, getUndeliveredSignals, getUndeliveredCheckSignals, markSignalDelivered, markSignalsDelivered, countUndeliveredSignals, SIGNAL_BACKLOG_CAP, dbGetSettings, dbRecordDelivery, dbKeepDelivery, dbDeliveryOwed, dbChecksToDeliver } from "./db.ts";
 import { legacyFamily, categoryOf } from "./signals/taxonomy.ts";
+import type { DeliveryTarget } from "./db.ts";
 import type { ClientConfig } from "./types.ts";
 import { ownerFetch } from "./safeFetch.ts";
 import { asIso, publicSource } from "./payload.ts";
@@ -105,17 +106,18 @@ export function toSignal(r: Record<string, unknown>) {
  * one giant payload. Each batch carries headers identifying the event/client/batch, and is
  * only marked delivered on a 2xx. On any failure we stop and leave the rest for next cycle.
  */
-export function deliver(client: ClientConfig): Promise<number> {
-  return oneAtATime("m:" + client.name, () => sendMatches(client));
+export function deliver(client: ClientConfig, owedUpTo?: string): Promise<number> {
+  return oneAtATime("m:" + client.name, () => sendMatches(client, owedUpTo));
 }
-/** The name a webhook's health is kept under: which monitor, and where to. Two routes of one monitor are
- *  two things that can break, and a working one must not hide the other. */
-const healthName = (source: string, hook: string): string => {
+const healthOf = (owner: string, kind: "matches" | "signals", hook: string): DeliveryTarget => {
   let host = "its webhook"; try { host = new URL(hook).hostname; } catch { /* an address that was never filled in */ }
-  // The rest of the address counts too: two Zapier webhooks share a host. It is not shown, since the
-  // address is all anyone needs to post there.
-  return `${source} to ${host}#${createHash("sha256").update(hook).digest("hex").slice(0, 8)}`;
+  // Two Zapier webhooks share a host, so the whole address tells them apart. It is stored as a hash and never
+  // shown: the address is all anyone needs to post there.
+  return { owner, kind, host, id: createHash("sha256").update(hook).digest("hex").slice(0, 12) };
 };
+const keepHealth = (c: ClientConfig): void => dbKeepDelivery(c.name, hooksOf(c).flatMap((h) => [healthOf(c.name, "matches", h), healthOf(c.name, "signals", h)]));
+/** Now, as the database writes it. */
+const stamp = (): string => new Date().toISOString().slice(0, 19).replace("T", " ");
 const hooksOf = (c: ClientConfig): string[] =>
   [c.delivery?.webhook_url, ...Object.values(c.signal_webhooks ?? {})].map((h) => String(h ?? "").trim()).filter(Boolean);
 /** POST to a webhook, refusing one whose ${NAME} has no value: half an address must never be called. */
@@ -135,13 +137,14 @@ function oneAtATime<T>(key: string, send: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function sendMatches(client: ClientConfig): Promise<number> {
+async function sendMatches(client: ClientConfig, owedUpTo?: string): Promise<number> {
+  const upTo = owedUpTo ?? stamp();   // a failure owes what was waiting now, not what arrives before the next try
   const webhook = client.delivery?.webhook_url?.trim();
-  dbKeepDelivery(client.name, hooksOf(client).map((h) => healthName(client.name, h)));
+  keepHealth(client);
   // Count first, fetch per batch. Reading the entire undelivered backlog up front allocated tens to
   // hundreds of MB for a client whose webhook had been failing, and blocked the event loop for the
   // whole read — while the batch size bounded only the payload, never the memory.
-  const totalRows = countUndelivered(client.name);
+  const totalRows = countUndelivered(client.name, owedUpTo);
   if (!totalRows) return 0;
 
   if (!webhook) {
@@ -161,7 +164,7 @@ async function sendMatches(client: ClientConfig): Promise<number> {
 
   for (let b = 0; b < batchTotal; b++) {
     // Delivered rows drop out of the query, so the next page is always the next undelivered batch.
-    const batch = getUndelivered(client.name, size);
+    const batch = getUndelivered(client.name, size, owedUpTo);
     if (!batch.length) break;
     const signals = batch.map(toSignal);
     try {
@@ -189,18 +192,18 @@ async function sendMatches(client: ClientConfig): Promise<number> {
           signals,
         }),
       });
-      if (!res.ok) { const m = `HTTP ${res.status} on batch ${b + 1}/${batchTotal} — ${totalRows - sent} left for retry`; console.warn(`[deliver:${client.name}] webhook ${m}`); dbRecordDelivery(healthName(client.name, webhook), false, m); break; }
+      if (!res.ok) { const m = `HTTP ${res.status} on batch ${b + 1}/${batchTotal} — ${totalRows - sent} left for retry`; console.warn(`[deliver:${client.name}] webhook ${m}`); dbRecordDelivery(healthOf(client.name, "matches", webhook), false, m, upTo); break; }
       markMatchesDelivered(batch.map((r) => Number(r.match_id)));
       sent += signals.length;
       if (b < batchTotal - 1) await new Promise((r) => setTimeout(r, 400)); // pace batches so we don't flood the receiver
     } catch (e) {
-      const m = `${(e as Error).message} — will retry next cycle`; console.warn(`[deliver:${client.name}] webhook error on batch ${b + 1}: ${m}`); dbRecordDelivery(healthName(client.name, webhook), false, m);
+      const m = `${(e as Error).message} — will retry next cycle`; console.warn(`[deliver:${client.name}] webhook error on batch ${b + 1}: ${m}`); dbRecordDelivery(healthOf(client.name, "matches", webhook), false, m, upTo);
       break;
     }
   }
   // A run that got everything through clears any recorded failure, so a recovered endpoint stops
   // warning by itself rather than needing a manual reset.
-  if (sent >= totalRows) dbRecordDelivery(healthName(client.name, webhook), true, `delivered ${sent}`);
+  if (sent >= totalRows) dbRecordDelivery(healthOf(client.name, "matches", webhook), true, `delivered ${sent}`);
   return sent;
 }
 
@@ -224,7 +227,7 @@ async function sendMatches(client: ClientConfig): Promise<number> {
 /** POST a set of signal rows to ONE webhook — batched, 2xx-gated, stop-on-first-failure, each
  *  delivered batch marked in one transaction. At-least-once; see the note above. `source` labels
  *  the payload/headers. Shared by watchlist routing and one-off checks. */
-async function postSignalRows(webhook: string, rows: Array<Record<string, unknown>>, source: string): Promise<number> {
+async function postSignalRows(webhook: string, rows: Array<Record<string, unknown>>, source: string, upTo = stamp()): Promise<number> {
   if (!rows.length) return 0;
   const { webhookBatchSize } = dbGetSettings();
   const size = webhookBatchSize > 0 ? webhookBatchSize : rows.length;
@@ -270,16 +273,16 @@ async function postSignalRows(webhook: string, rows: Array<Record<string, unknow
           batch: { index: b + 1, total: batches.length, size }, count: items.length, total_count: rows.length, signals: items,
         }),
       });
-      if (!res.ok) { const m = `HTTP ${res.status} on batch ${b + 1}/${batches.length} — ${rows.length - sent} left for retry`; console.warn(`[deliver-signals:${source}] webhook ${m}`); dbRecordDelivery(healthName(source, webhook), false, m); break; }
+      if (!res.ok) { const m = `HTTP ${res.status} on batch ${b + 1}/${batches.length} — ${rows.length - sent} left for retry`; console.warn(`[deliver-signals:${source}] webhook ${m}`); dbRecordDelivery(healthOf(source, "signals", webhook), false, m, upTo); break; }
       markSignalsDelivered(batch.map((r) => Number(r.id)));   // one transaction, not one fsync per row
       sent += items.length;
       if (b < batches.length - 1) await new Promise((r) => setTimeout(r, 400));
     } catch (e) {
-      const m = `${(e as Error).message} — will retry next cycle`; console.warn(`[deliver-signals:${source}] webhook error on batch ${b + 1}: ${m}`); dbRecordDelivery(healthName(source, webhook), false, m);
+      const m = `${(e as Error).message} — will retry next cycle`; console.warn(`[deliver-signals:${source}] webhook error on batch ${b + 1}: ${m}`); dbRecordDelivery(healthOf(source, "signals", webhook), false, m, upTo);
       break;
     }
   }
-  if (sent >= rows.length) dbRecordDelivery(healthName(source, webhook), true, `delivered ${sent}`);
+  if (sent >= rows.length) dbRecordDelivery(healthOf(source, "signals", webhook), true, `delivered ${sent}`);
   return sent;
 }
 
@@ -312,12 +315,12 @@ export async function scanAndDeliver(client: ClientConfig): Promise<void> {
   if (now && now.active !== false && isRealtime(now)) await deliverSignals(now);
 }
 
-export function deliverSignals(client: ClientConfig): Promise<number> {
-  return oneAtATime("s:" + client.name, () => sendSignals(client));
+export function deliverSignals(client: ClientConfig, owedUpTo?: string): Promise<number> {
+  return oneAtATime("s:" + client.name, () => sendSignals(client, owedUpTo));
 }
-async function sendSignals(client: ClientConfig): Promise<number> {
-  dbKeepDelivery(client.name, hooksOf(client).map((h) => healthName(client.name, h)));
-  const rows = getUndeliveredSignals(client.name);
+async function sendSignals(client: ClientConfig, owedUpTo?: string): Promise<number> {
+  keepHealth(client);
+  const rows = getUndeliveredSignals(client.name, owedUpTo);
   if (!rows.length) return 0;
   // The read is capped. Say so rather than letting a truncated cycle read as "that was everything" —
   // the remainder goes out on the next cycle, which is a fact the operator should see, not infer.
@@ -338,7 +341,7 @@ async function sendSignals(client: ClientConfig): Promise<number> {
   }
   markSignalsDelivered(unrouted);  // dashboard-only signals: one transaction, not one per row
   let sent = 0;
-  for (const [hook, grp] of groups) sent += await postSignalRows(hook, grp, client.name);
+  for (const [hook, grp] of groups) sent += await postSignalRows(hook, grp, client.name, owedUpTo);
   return sent;
 }
 
@@ -348,11 +351,11 @@ export function deliverCheckSignals(checkId: string, webhook: string | undefined
   return oneAtATime("c:" + checkId, () => sendCheckSignals(checkId, webhook));
 }
 async function sendCheckSignals(checkId: string, webhook: string | undefined): Promise<number> {
-  const rows = getUndeliveredCheckSignals(checkId);
+  const rows = getUndeliveredCheckSignals(checkId), hook = (webhook ?? "").trim(), source = `check:${checkId.slice(0, 8)}`;
+  dbKeepDelivery(source, hook ? [healthOf(source, "signals", hook)] : []);
   if (!rows.length) return 0;
-  const hook = (webhook ?? "").trim();
   if (!hook) { markSignalsDelivered(rows.map((r) => Number(r.id))); return 0; }
-  return postSignalRows(hook, rows, `check:${checkId.slice(0, 8)}`);
+  return postSignalRows(hook, rows, source);
 }
 
 /**
@@ -392,10 +395,12 @@ async function flush(clients: ClientConfig[]): Promise<void> {
     catch (e) { console.error(`[deliver] check ${c.id.slice(0, 8)}: ${(e as Error).message} (still queued)`); }
   }
   for (const client of clients) {
-    // One on a digest keeps to its times, unless the last one failed: then the rest of it is still owed.
-    if (client.active === false || (!isRealtime(client) && !dbDeliveryFailing(client.name))) continue;
-    const matches = countUndelivered(client.name);
-    const signals = countUndeliveredSignals(client.name);
+    if (client.active === false) continue;
+    // One on a digest keeps to its times. Only what a failed digest left behind is sent in between.
+    const due = isRealtime(client) ? "9999" : undefined;
+    const matchesUpTo = due ?? dbDeliveryOwed(client.name, "matches"), signalsUpTo = due ?? dbDeliveryOwed(client.name, "signals");
+    const matches = matchesUpTo ? countUndelivered(client.name, matchesUpTo) : 0;
+    const signals = signalsUpTo ? getUndeliveredSignals(client.name, signalsUpTo).length : 0;
     if (!matches && !signals) continue;
     // Say what is being retried and why. A silent flush of a five-day-old backlog looks, from the
     // receiving end, like a burst of duplicates with no explanation.
@@ -406,9 +411,9 @@ async function flush(clients: ClientConfig[]): Promise<void> {
     // changes nothing for that case. What is left is everything else: a DB error, a malformed
     // stored config, a bug in a batch. Those would otherwise escape into the boot sequence and take
     // the dashboard down with them, for a backlog that is safely queued on disk either way.
-    try { if (matches) await deliver(client); }
+    try { if (matches) await deliver(client, due ? undefined : matchesUpTo); }
     catch (e) { console.error(`[deliver] ${client.name}: match backlog failed — ${(e as Error).message} (still queued; the next fetch retries)`); }
-    try { if (signals) await deliverSignals(client); }
+    try { if (signals) await deliverSignals(client, due ? undefined : signalsUpTo); }
     catch (e) { console.error(`[deliver] ${client.name}: signal backlog failed — ${(e as Error).message} (still queued)`); }
   }
 }

@@ -14,8 +14,9 @@ function setting(name) {
   return "";
 }
 const port = Number(setting("PORT").trim() || 4000) || 4000;
-const host = setting("HOST").trim();
-const base = `http://${!host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host}:${port}`;
+const given = setting("HOST").trim();
+const host = given.includes(":") && !given.startsWith("[") ? `[${given}]` : given;
+const base = `http://${!host || host === "0.0.0.0" || host === "[::]" ? "127.0.0.1" : host}:${port}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** What answers there: this app, some other program, a busy one that says nothing, or nobody. */

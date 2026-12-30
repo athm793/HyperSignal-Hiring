@@ -100,8 +100,8 @@ test("health is kept per webhook, and forgotten with the webhook or the monitor"
   const ok = { delivery: { webhook_url: hook("fine") }, signal_webhooks: { funding: hook("bad") } };
   const { deliverSignals } = await import("./delivery.ts");
   for (const [k, type] of [["h1", "funding-form-d"], ["h2", "sending-tool-added"]] as const) D.dbInsertSignal({ dedupKey: k, domain: "a.com", type, title: k, client: "m" });
-  await deliverSignals(monitor(ok)); assert.equal(D.dbDeliveryHealth().filter((h) => !h.ok).length, 1, "a working route on the same host does not hide it");
-  assert.doesNotMatch(D.dbDeliveryHealth()[0]!.target, /#/);
+  await deliverSignals(monitor(ok)); assert.equal(D.dbDeliveryHealth().filter((h) => !h.ok && h.kind === "signals").length, 1, "a working route on the same host does not hide it");
+  assert.match(D.dbDeliveryHealth()[0]!.target, /^m \((matches|signals) to 127\.0\.0\.1\)$/);
   D.dbDeleteClient("m"); assert.equal(D.dbDeliveryHealth().length, 0);
   answer = () => 200;
 });
@@ -120,7 +120,21 @@ test("a digest that failed is tried again within the hour, one that is not due i
   queue(2); const m = monitor({ delivery: { webhook_url: hook("dig"), mode: "scheduled", schedule: "0 9 * * 1" } });
   await flushPendingDeliveries([m]); assert.equal(got.length, 0);
   answer = () => 500; await deliver(m); answer = () => 200;
+  db.exec("UPDATE matches SET created_at = datetime('now', '+1 hour') WHERE job_id = 'q1'");   // came in after the digest
+  D.dbInsertSignal({ dedupKey: "later", domain: "a.com", type: "funding-form-d", title: "t", client: "m" });
+  await flushPendingDeliveries([m]);
+  assert.deepEqual(got.map((g) => [g.body.event, g.body.signals.length]), [["matches.new", 1]], "only what the failed digest left");
+  assert.equal(D.countUndelivered("m"), 1);
+});
+
+test("a digest whose matches fail and signals succeed is still tried again", async () => {
+  queue(1); const m = monitor({ delivery: { webhook_url: hook("both"), mode: "scheduled", schedule: "0 9 * * 1" } });
+  const { deliverSignals } = await import("./delivery.ts");
+  answer = () => 500; await deliver(m); answer = () => 200; await deliverSignals(m);
+  D.dbRecordDelivery({ owner: "m to London", kind: "matches", host: "h", id: "x" }, false, "HTTP 500");
   await flushPendingDeliveries([m]); assert.equal(D.countUndelivered("m"), 0);
+  assert.deepEqual(D.dbDeliveryHealth().filter((h) => !h.ok).map((h) => h.owner), ["m to London"], "another monitor's record is its own");
+  D.dbKeepDelivery("m to London");
 });
 
 test("a whole-list action does only what the question said", async () => {
