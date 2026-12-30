@@ -183,7 +183,7 @@ test("callers get more workers as the pool grows, up to the cap", () => {
 // ── the hiring.cafe gate, one lane per proxy ──
 test("the gate runs the proxies side by side, each within its own limit", async () => {
   const ps = await Promise.all(["a", "b", "c", "d"].map((n) => httpProxy(n)));
-  use(ps.map((p) => p.url), { perProxy: 3 }); gate.setGateProfile("normal"); hold = 60;
+  use(ps.map((p) => p.url), { perProxy: 3 }); gate.setGateProfile("normal"); hold = 250;
   await Promise.all(Array.from({ length: 48 }, () => gate.hcFetchHtml(site)));
   assert.ok(peak > 8 && peak <= 12, `4 proxies x 3 at once, saw ${peak}`);
   assert.ok(ps.every((p) => p.count() >= 6), `spread over all four: ${ps.map((p) => p.count())}`);

@@ -17,8 +17,7 @@ import { CLIENT_UA as UA } from "../clientName.ts";
 const CACHE_MS = 12 * 3600e3;
 const RECENT_DAYS = 200;                 // ignore notices older than this (WARN effective dates are often future)
 const AGG_URL = "https://raw.githubusercontent.com/biglocalnews/warn-github-flow/transformer/data/warn-transformer/processed/integrated.csv";
-const MOST_TOLD = 3;       // the latest notices reported per company…
-const MOST_PER_DAY = 25;   // …and the others of the same days, so that a day is told whole
+const MOST_TOLD = 3;   // the latest notices reported per company, with all others of the same days
 const NY_URL = "https://dol.ny.gov/warn-notices";
 
 export interface WarnRow {
@@ -94,7 +93,7 @@ function mergeNewYork(national: WarnRow[], state: WarnRow[]): WarnRow[] {
     });
     for (const r of rows) {
       const place = squash(r.city), n = (used.get(place) ?? 0) + 1; used.set(place, n);
-      out.push({ ...r, id: `${day}:${place}${n > 1 ? `:${n}` : ""}`, several: { prefix: day, count: Math.min(rows.length, MOST_PER_DAY) } });
+      out.push({ ...r, id: `${day}:${place}${n > 1 ? `:${n}` : ""}`, several: { prefix: day, count: rows.length } });
     }
   }
   return out;
@@ -211,7 +210,7 @@ export const warnProducer: SignalProducer = {
         : complete ? "no notices on the current lists (43 states + DC)" : "nothing in New York; the national list did not answer and will be tried again",
     };
     const days = new Set(hits.slice(0, MOST_TOLD).map((h) => h.date));
-    const told = hits.filter((h) => days.has(h.date)).slice(0, MOST_PER_DAY);
+    const told = hits.filter((h) => days.has(h.date));
     const signals: SignalDraft[] = told.map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
       ...(h.otherIds ? { otherKeys: h.otherIds.map((k) => `warn-layoff:${_domain}:${k}`) } : {}),

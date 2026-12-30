@@ -238,6 +238,8 @@ test("WARN: a New York notice is told once, however the two lists name it", asyn
     assert.match((db.prepare("SELECT title FROM signals ORDER BY id DESC LIMIT 1").get() as { title: string }).title, /Buffalo/);
     fresh(); await scan(["A", "B", "C", "D"], null); assert.equal(await scan([], ["E", "F", "G", "H"]), 0, "four, under other names");
     assert.equal(count(), 4);
+    const many = Array.from({ length: 40 }, (_, i) => `Site ${i}`);
+    fresh(); assert.deepEqual([await scan(many, null), await scan([...many, "One more"], null)], [40, 1]);
     fresh(); const each: number[] = [];
     for (const n of [1, 2, 3, 4, 5, 5]) each.push(await scan(["E", "D", "C", "B", "A"].slice(5 - n), null));
     assert.deepEqual(each, [1, 1, 1, 1, 1, 0], "one more each time");
