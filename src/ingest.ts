@@ -3,7 +3,7 @@ import { collectDegraded } from "./sources/degraded.ts";
 import { createHash } from "node:crypto";
 import { withScan, scannedLists, reportScan } from "./fetchContext.ts";
 import { dbRecordSourceFetch, dbRecordDeepRead } from "./db.ts";
-import { db, upsertJob, upsertMatch, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
+import { db, countUndelivered, upsertJob, upsertMatch, markMatchDeliveredByJobClient, dbUpdateJobRaw, dbStoredJob, dbWasPurged, dbGetSettings, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
 import { deliver, isRealtime } from "./delivery.ts";
@@ -240,8 +240,13 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
   let fetched = 0, fresh = 0, matched = 0;
   const startedAt = Date.now();
   let degraded: string[] = [];
-  // hiring.cafe's own filtering vouches only for the search as it was when this was asked.
-  const askedFor = JSON.stringify(clients.find((c) => c.name === owner)?.search ?? null);
+  // hiring.cafe's own filtering vouches only for the question it was asked. An edit that changes the
+  // question ends that; one that only we apply (a word to leave out, a technology) does not.
+  let judged: { by: ClientConfig | undefined; ok: boolean } | null = null;
+  const vouchedFor = (c: ClientConfig | undefined): boolean => {
+    if (!judged || judged.by !== c) judged = { by: c, ok: !!c && (!liveClients || materializeSources(c).some((s) => scanUnit(s) === scanUnit(source))) };
+    return judged.ok;
+  };
   try {
     // Everything stored below is attributed to the list it came from, and a list read to its end is
     // recorded as such. Together those let dbSweepClosed tell "the posting is gone" from "nobody
@@ -267,11 +272,23 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
       for (let c = 0; c < jobs.length; c += CHUNK) {
         const slice = jobs.slice(c, c + CHUNK);
         const now = liveClients?.() ?? clients;
-        const vouched = JSON.stringify(now.find((x) => x.name === owner)?.search ?? null) === askedFor;
+        const deleting = dbGetSettings().retentionMode === "delete";
+        const mine = now.find((x) => x.name === owner);
+        const vouched = vouchedFor(mine);
         db.exec("BEGIN");
         try {
           for (const job of slice) {
-            if (!upsertJob(job)) continue; // dupe
+            if (deleting && dbWasPurged(job)) continue;   // deleted for its age; still listed is not new
+            if (!upsertJob(job)) {
+              // Known already, perhaps only because another monitor stored it, or because this one's
+              // settings changed while it was being read. It still answers THIS search.
+              if (vouched && mine?.active && job.source === "hiringcafe") {
+                const known = dbStoredJob(job);
+                const m = known && !known.hasMatch(owner) && evaluate({ ...job, id: known.id, description: job.description ?? rawDescription(JSON.stringify(job.raw ?? null)) }, mine, { serverFiltered: true });
+                if (m && upsertMatch(m)) { matched++; if (known.old) markMatchDeliveredByJobClient(known.id, owner); }   // old: shown, not sent as news
+              }
+              continue;
+            }
             fresh++;
             // Give the matcher the same description text upsertJob just stored, so OTHER clients' keyword
             // refinement can see the posting body (title-only phrase matching is too brittle).
@@ -410,6 +427,11 @@ export async function runClientSources(
     if (current && isRealtime(current)) {
       try { await deliver(current); }
       catch (e) { console.error(`[deliver] ${client.name}: ${(e as Error).message} (matches saved; webhook will retry next run)`); }
+    }
+    // What this run found for OTHER monitors is as new to them, and they may not fetch for hours.
+    for (const c of liveClients?.() ?? []) {
+      if (c.name === client.name || !c.active || !isRealtime(c) || isFetching(clientKey(c.name)) || !countUndelivered(c.name)) continue;
+      try { await deliver(c); } catch (e) { console.error(`[deliver] ${c.name}: ${(e as Error).message} (still queued)`); }
     }
     // Every source's degradation notes roll up onto the run, so 'this fetch was incomplete' is
     // visible in the Fetch history rather than only in a console line nobody reads.

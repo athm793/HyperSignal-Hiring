@@ -91,7 +91,7 @@ export const classify = (title: string): string => {
 const hash = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 const unescapeXml = (s: string) => s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 
-interface NewsItem { title: string; link: string; date: string; source: string }
+interface NewsItem { title: string; link: string; date: string; source: string; /** Which editions carried it. */ eds?: string[] }
 function parseRss(xml: string): NewsItem[] {
   const items: NewsItem[] = [];
   for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
@@ -134,13 +134,18 @@ export const newsProducer: SignalProducer = {
     }
     // Merge + dedupe across editions (link hash primary, normalized title secondary). Edition order is
     // preserved by allSettled, so the US variant of a syndicated story is the canonical survivor.
-    const seenLink = new Set<string>(), seenTitle = new Set<string>();
-    const items: NewsItem[] = [];
-    for (const batch of okBatches) for (const i of batch.value) {
-      const lk = hash(i.link), tk = hash(normTitleKey(i.title));
-      if (seenLink.has(lk) || seenTitle.has(tk)) continue;
-      seenLink.add(lk); seenTitle.add(tk); items.push(i);
-    }
+    const byLink = new Map<string, NewsItem>(), byTitle = new Map<string, NewsItem>();
+    const items: NewsItem[] = [], answered: string[] = [];
+    settled.forEach((batch, n) => {
+      if (batch.status !== "fulfilled") return;
+      const ed = editions[n]!.ceid; answered.push(ed);
+      for (const i of batch.value) {
+        const lk = hash(i.link), tk = hash(normTitleKey(i.title));
+        const have = byLink.get(lk) ?? byTitle.get(tk);
+        if (have) { have.eds!.push(ed); continue; }
+        i.eds = [ed]; byLink.set(lk, i); byTitle.set(tk, i); items.push(i);
+      }
+    });
     const now = Date.now();
     // Window + relevance: the headline must mention the company as a WHOLE WORD/PHRASE, not a bare
     // substring — a short/stem name like "Box" or "Ramp" must not match "Dropbox" or "on-ramp".
@@ -161,13 +166,18 @@ export const newsProducer: SignalProducer = {
     // The edition set this scan actually read. It is no longer a constant: the local-language ones
     // come from dbDomainCountries, so it CHANGES mid-life the first time a company starts posting
     // jobs in a new country. _v alone only covered the one-time format bump.
-    const edKey = editions.map((e) => e.ceid).sort().join(",");
     const prior = dbGetDomainState(domain, "news");
+    // Only editions that ANSWERED count as read. One that failed on the first scan was recorded as read,
+    // and its month of old stories came out as news the moment it recovered.
+    const readBefore = new Set((prior.get("_ed") ?? "").split(",").filter(Boolean));
+    const edKey = [...new Set([...editions.map((e) => e.ceid).filter((e) => readBefore.has(e)), ...answered])].sort().join(",");
     // Baseline-format upgrade (v1→v2 added the GB/IN/AU editions, v2→v3 the local-language ones), OR
     // a change in which editions apply to this company: either way the stored baseline cannot contain
     // the new editions' items, so every one would read as "new" and flood the feed. Re-baseline
     // silently for one scan (same cost as any first scan).
-    const upgrading = prior.size > 0 && (prior.get("_v") !== "3" || prior.get("_ed") !== edKey);
+    const upgrading = prior.size > 0 && prior.get("_v") !== "3";
+    // A story seen only in an edition read for the first time is that edition's history, not news.
+    const onlyInNew = (i: NewsItem) => !(i.eds ?? []).some((e) => readBefore.has(e));
     const signals: SignalDraft[] = [];
     const draft = (i: (typeof interesting)[number], dedupKey: string): SignalDraft => {
       const t = new Date(i.date).getTime();
@@ -182,6 +192,7 @@ export const newsProducer: SignalProducer = {
     } else if (prior.size > 0 && !upgrading) {
       let n = 0;
       for (const i of interesting) {
+        if (onlyInNew(i)) continue;
         if (prior.has(`seen:${hash(i.link)}`) || prior.has(`t:${hash(normTitleKey(i.title))}`)) continue;
         if (++n > MAX_SIGNALS) break;
         signals.push(draft(i, `news:${domain}:${hash(i.link)}`));
@@ -210,6 +221,7 @@ export const newsProducer: SignalProducer = {
     if (prior.size === 0 || upgrading) {
       for (const i of classed) remember(i);   // baseline scan: everything, emit nothing
     } else {
+      for (const i of classed) if (onlyInNew(i)) remember(i);
       for (const s of signals) { const i = classed.find((c) => c.link === s.url); if (i) remember(i); }
       // Carry forward what was already known. This also subsumes the partial-edition case it used to
       // handle on its own: when an edition fails its stories are missing from `classed`, and replacing
@@ -231,6 +243,8 @@ export const newsProducer: SignalProducer = {
     // something for almost any company name, so "has coverage" is true nearly everywhere; a story
     // that classified as funding / launch / expansion / leadership / partnership / layoffs is the
     // part a seller can act on, and it is what news-other exists to exclude.
+    // no-flag: nothing found, but not everywhere was read, so keep the last real answer instead of saying "none".
+    if (!interesting.length && answered.length < editions.length) return { facts, signals };
     return { facts, signals,
       flag: { hit: interesting.length > 0,
         summary: interesting.length

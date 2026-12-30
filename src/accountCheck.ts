@@ -13,7 +13,7 @@ import { collectDegraded } from "./sources/degraded.ts";
 import { hcCooldownWait, gateDescConcurrency } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { discoverAndCacheAts, atsAdapter } from "./sources/ats.ts";
-import { normalizeOrgDomain, isDomainShaped } from "./normalize.ts";
+import { normalizeOrgDomain, isDomainShaped, deriveCountry } from "./normalize.ts";
 import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin, dbTransaction, rawDescription } from "./db.ts";
 import { evaluate, specNeedsDescription } from "./matcher.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
@@ -102,6 +102,8 @@ export interface AccountHit {
   matchedOn?: import("./types.ts").MatchedOn[]; // what matched where (term + field)
   description?: string | null;       // full job description (only when scrapeDescriptions is on)
   hc_url?: string | null;            // hiring.cafe detail URL (for description scraping)
+  // For the advanced filter on the results screen.
+  country?: string | null; comp_min?: unknown; comp_max?: unknown; currency?: unknown; yoe?: unknown; employees?: unknown; tools?: unknown;
 }
 export interface CompanyResult { input: string; matched: number; companyNames: string[]; hits: AccountHit[];
   /** Non-empty when the lookup FAILED rather than found nothing — the UI must not read matched:0 as
@@ -118,6 +120,8 @@ function toHit(input: string, j: RawJob, reason: string, matchedOn?: import("./t
     ats: (raw.ats as string) ?? null, industry: raw.industry ?? null, seniority: raw.seniority ?? null,
     reason, ...(matchedOn?.length ? { matchedOn } : {}),
     description: (raw.description as string) ?? null, hc_url: (raw.hc_url as string) ?? null,
+    country: j.country ?? deriveCountry(j.location, j.state), comp_min: raw.comp_min ?? null, comp_max: raw.comp_max ?? null, currency: raw.currency ?? null,
+    yoe: raw.yoe ?? null, employees: raw.employees ?? null, tools: raw.tools ?? null,
   };
 }
 
@@ -319,10 +323,10 @@ async function runCheck(domains: string[], search: SearchSpec, opts: RunOptions)
     // which meant the one answer a watchlist gets most often — this company has no openings — was the
     // one answer the cache never held, so re-running a large check re-fetched most of it from scratch.
     // "No error and not stopped" is what makes the empty list trustworthy; the row count never was.
-    if (!errors.length && !control?.stopped) {
-      await enrichDescriptions(jobs);   // optional full descriptions on matched jobs
-      dbSetAccountCache(it.key, jobs);  // persist (incl. any scraped descriptions) so re-runs are free
-    }
+    // Descriptions whether or not something went wrong: a keyword that appears only in them would
+    // otherwise match nothing at exactly the companies that were read in part.
+    if (!control?.stopped) await enrichDescriptions(jobs);
+    if (!errors.length && !control?.stopped) dbSetAccountCache(it.key, jobs);  // persist (incl. any scraped descriptions) so re-runs are free
     const hits = await record(it, jobs, errors);
     done++;
     onProgress?.({ checked: done, total, found, totalHits, newHits: hits });

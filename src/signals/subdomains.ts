@@ -13,7 +13,7 @@ const MAX_NEW_SIGNALS = 8;   // don't flood on a cert-batch day
 // subdomain" is true nearly everywhere and would be worthless as a filter; a handful of distinct
 // hostnames is what actually separates a real web estate from a parked or single-page site.
 const NOTABLE_SUBDOMAINS = 5;
-const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)";
+import { CLIENT_UA as UA } from "../clientName.ts";
 
 // Module-level serial gate: crt.sh tolerates one polite query at a time from one IP.
 let queue: Promise<unknown> = Promise.resolve();
@@ -31,7 +31,7 @@ function addName(subs: Set<string>, raw: string, domain: string): void {
   subs.add(s); // collect ALL here; truncation to MAX_STORED happens deterministically after sorting
 }
 
-async function crtsh(domain: string): Promise<string[] | null> {
+async function crtsh(domain: string): Promise<string[]> {
   const res = await fetch(`https://crt.sh/?q=${encodeURIComponent("%." + domain)}&output=json`, {
     headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(25000),
   });
@@ -44,7 +44,7 @@ async function crtsh(domain: string): Promise<string[] | null> {
 
 // Fallback CT source: Cert Spotter's free unauthenticated API (rate-limited but reliable) —
 // crt.sh is chronically overloaded and can time out for hours at a stretch.
-async function certspotter(domain: string): Promise<string[] | null> {
+async function certspotter(domain: string): Promise<string[]> {
   const res = await fetch(`https://api.certspotter.com/v1/issuances?domain=${encodeURIComponent(domain)}&include_subdomains=true&expand=dns_names`, {
     headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(20000),
   });
@@ -56,9 +56,9 @@ async function certspotter(domain: string): Promise<string[] | null> {
 }
 
 /** crt.sh first (fullest history), Cert Spotter fallback; null only when BOTH fail. */
-async function fetchSubdomains(domain: string): Promise<string[] | null> {
-  try { return await crtsh(domain); } catch { /* overloaded — try the fallback */ }
-  try { return await certspotter(domain); } catch { /* both down */ }
+async function fetchSubdomains(domain: string): Promise<{ from: string; names: string[] } | null> {
+  try { return { from: "crtsh", names: await crtsh(domain) }; } catch { /* overloaded — try the fallback */ }
+  try { return { from: "certspotter", names: await certspotter(domain) }; } catch { /* both down */ }
   return null;
 }
 
@@ -81,21 +81,24 @@ export const subdomainsProducer: SignalProducer = {
       return { facts: { "Subdomains": `${n} known (checked <${TTL_HOURS}h ago)` }, signals: [],
         flag: { hit: n >= NOTABLE_SUBDOMAINS, summary: n ? `${n} subdomain${n === 1 ? "" : "s"}` : "no subdomains in certificate transparency logs" } };
     }
-    const all = await serial(() => fetchSubdomains(domain));
-    if (all == null) {
+    const read = await serial(() => fetchSubdomains(domain));
+    if (read == null) {
       // both CT sources down/rate-limited: report + leave state untouched (no fake diffs, TTL not refreshed).
       return { facts: { "Subdomains": "CT logs unavailable — will retry next scan" }, signals: [] };
     }
     // Deterministic truncation: sort (shortest/closest-to-root first, then lexicographic) THEN cap, so
     // the stored MAX_STORED set is identical across scans regardless of crt.sh's unstable row order —
     // otherwise a different subset each scan makes long-present subdomains diff as "new".
-    const subs = [...new Set(all)].sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).slice(0, MAX_STORED);
+    const subs = [...new Set(read.names)].sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).slice(0, MAX_STORED);
     const facts: Record<string, string> = {
       "Subdomains": String(subs.length),
       ...(subs.length ? { "Sample": subs.slice(0, 5).map((s) => s.replace(`.${domain}`, "")).join(", ") } : {}),
     };
     const signals: SignalDraft[] = [];
-    const hadBaseline = [...prior.keys()].some((k) => k.startsWith("sub:") || k === "_checked");
+    // The two logs do not hold the same history, so a first reading from either is a baseline of its own:
+    // the names only it knows are old, not new.
+    const mark = `_ck:${read.from}`;
+    const hadBaseline = prior.has(mark);
     if (hadBaseline) {
       let fresh = 0;
       for (const s of subs) {
@@ -111,18 +114,19 @@ export const subdomainsProducer: SignalProducer = {
     // emit loop stops at MAX_NEW_SIGNALS, so on a scan that found nine new hostnames, eight were
     // reported and the ninth was recorded as seen without ever firing. `_checked` is only a re-fetch
     // TTL and never cleared a `sub:` key, so nothing else could recover it.
-    const state: Record<string, string> = { _checked: new Date().toISOString() };
-    if (!hadBaseline) {
-      for (const s of subs) state[`sub:${s}`] = "1";   // baseline scan: everything, emit nothing
-    } else {
+    const state: Record<string, string> = { _checked: new Date().toISOString(), [mark]: "1" };
+    for (const k of prior.keys()) if (k.startsWith("_ck:")) state[k] = "1";
+    if (!hadBaseline) for (const s of subs) state[`sub:${s}`] = "1";   // baseline scan: everything, emit nothing
+    {
       // Keep every hostname already known — including ones missing from this scan, since CT logs are
       // eventually consistent and a hostname that disappears for one scan must not re-fire as new.
-      for (const k of prior.keys()) if (k.startsWith("sub:")) state[k] = "1";
-      const emitted = new Set(signals.map((sig) => String(sig.detail && (sig.detail as { subdomain?: string }).subdomain)));
-      for (const s of subs) if (emitted.has(s)) state[`sub:${s}`] = "1";
-      // Cap for the same reason MAX_STORED exists — carrying the prior forward can only grow the row.
-      const keys = Object.keys(state).filter((k) => k.startsWith("sub:"));
-      for (const k of keys.slice(MAX_STORED)) delete state[k];
+      for (const sig of signals) state[`sub:${(sig.detail as { subdomain: string }).subdomain}`] = "1";
+      // What this reading still shows comes first, so that when the list is full it is the names gone
+      // from the logs that go. Dropping the newest instead made a full list deaf to anything new.
+      const seen = new Set(subs.map((s) => `sub:${s}`));
+      const room = MAX_STORED * 2 - Object.keys(state).filter((k) => k.startsWith("sub:")).length;
+      const known = [...prior.keys()].filter((k) => k.startsWith("sub:") && !(k in state));
+      for (const k of [...known.filter((k) => seen.has(k)), ...known.filter((k) => !seen.has(k))].slice(0, Math.max(0, room))) state[k] = "1";
     }
     if (!ctx.readonly) dbReplaceDomainState(domain, "subdomains", state); // readonly probe: don't consume the diff baseline
     // No `flag` from any exit, so dbSetDomainFlag was never called for "subdomains" — 273 domains

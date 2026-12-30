@@ -17,7 +17,8 @@
 // when the dashboard closes (autoShutdown), so an in-memory queue would throw away hours of pending
 // coverage on every close, and a 1,300-item queue would never drain in one sitting. Rows persist,
 // the worker resumes where it stopped, and a failing domain carries its own backoff across restarts.
-import { dbTakeSlow, dbDoneSlow, dbDeferSlow, dbInsertSignal, dbSetDomainFlag } from "../db.ts";
+import { dbTakeSlow, dbDoneSlow, dbDeferSlow, dbSetDomainFlag } from "../db.ts";
+import { recordSignals } from "./record.ts";
 import { SIGNAL_PRODUCERS, producerByKey } from "./index.ts";
 import { resolveCompanyIdentity } from "./company.ts";
 
@@ -92,14 +93,7 @@ export async function drainOne(producerKey: string): Promise<boolean> {
     }
 
     dbSetDomainFlag(item.domain, producerKey, out.flag.hit, out.flag.summary);
-    if (out.signals.length && item.client) pendingClients.add(item.client);
-    for (const s of out.signals) {
-      dbInsertSignal({
-        dedupKey: s.dedupKey, domain: item.domain, company: s.company ?? null, type: s.type,
-        title: s.title, detail: s.detail, url: s.url ?? null,
-        client: item.client, observedAt: s.observedAt ?? null,
-      });
-    }
+    for (const name of recordSignals(item.client, item.domain, producerKey, out.signals).told) pendingClients.add(name);
     dbDoneSlow(producerKey, item.domain);
   } catch (e) {
     // Producers are meant to fail soft and return facts rather than throw; if one throws anyway, the

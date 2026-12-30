@@ -74,6 +74,7 @@ export async function ownerFetch(raw: string, opts: RequestInit & { maxRedirects
     const resp = await fetch(url, { ...init, redirect: "manual" });
     const loc = resp.status >= 300 && resp.status < 400 ? resp.headers.get("location") : null;
     if (!loc) return resp;
+    void resp.body?.cancel().catch(() => {});   // only its address was wanted
     const next = new URL(loc, url);
     if (next.protocol !== "http:" && next.protocol !== "https:") throw new Error("blocked redirect protocol");
     if (next.host !== start.host) throw new Error(`webhook redirected off-host (${start.host} → ${next.host})`);
@@ -93,6 +94,7 @@ export async function safeFetch(raw: string, opts: RequestInit & { maxRedirects?
     const resp = await netFetch(url, { ...init, redirect: "manual" }, { anySite: true, allowance });
     const loc = resp.status >= 300 && resp.status < 400 ? resp.headers.get("location") : null;
     if (!loc) return resp;
+    void resp.body?.cancel().catch(() => {});   // only its address was wanted
     url = new URL(loc, url).toString(); // resolve relative redirects against the current hop
   }
   throw new Error("too many redirects");

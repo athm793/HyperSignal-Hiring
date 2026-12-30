@@ -13,7 +13,7 @@
 import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
-const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)";
+import { CLIENT_UA as UA } from "../clientName.ts";
 const CACHE_MS = 12 * 3600e3;
 const RECENT_DAYS = 200;                 // ignore notices older than this (WARN effective dates are often future)
 const AGG_URL = "https://raw.githubusercontent.com/biglocalnews/warn-github-flow/transformer/data/warn-transformer/processed/integrated.csv";
@@ -26,6 +26,8 @@ export interface WarnRow {
   notice: string;      // the notice date ALONE — "" when the filing didn't carry one
   effective: string;   // effective date (may be future)
   source: "aggregate" | "NY";
+  /** The id this notice had before New York's were given one id across both lists. */
+  oldId?: string;
 }
 
 // ── RFC-4180 CSV parser (fields may be quoted, quotes doubled, commas/newlines inside quotes) ──
@@ -70,6 +72,8 @@ function toIsoDate(s: string): string {
 }
 const squash = (s: string) => s.toLowerCase().replace(/\b(inc|llc|llp|ltd|corp|co|company|the|dba|d\/b\/a)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 
+const nyId = (company: string, date: string): string => `ny:${squash(company)}:${date}`;
+
 async function fetchAggregate(): Promise<WarnRow[]> {
   const res = await fetch(AGG_URL, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error(`aggregate HTTP ${res.status}`);
@@ -91,8 +95,11 @@ async function fetchAggregate(): Promise<WarnRow[]> {
     const t = new Date(date).getTime();
     if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue; // too old (future dates pass)
     const jobs = Number(at(row, cj));
+    const hash = at(row, ci).slice(0, 24) || `${squash(company)}:${date}`;
+    // New York notices reach us twice: from the state at once, and weeks later through the national list.
+    const ny = at(row, cp) === "NY";
     out.push({
-      id: at(row, ci).slice(0, 24) || `${squash(company)}:${date}`,
+      id: ny ? nyId(company, toIsoDate(date)) : hash, ...(ny ? { oldId: hash } : {}),
       company, state: at(row, cp), city: at(row, cl),
       jobs: isFinite(jobs) && jobs > 0 ? jobs : null,
       isClosure: truthy(at(row, ccl)), isTemporary: truthy(at(row, ct)),
@@ -114,27 +121,30 @@ async function fetchNY(): Promise<WarnRow[]> {
     const date = toIsoDate(cells[2] ?? ""); // NY renders M/D/YYYY → normalize so it sorts/compares as ISO
     const t = new Date(date).getTime();
     if (isFinite(t) && now - t > RECENT_DAYS * 86400e3) continue;
-    out.push({ id: `ny:${squash(cells[0]!)}:${date}`, company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, notice: date, effective: "", source: "NY" });
+    out.push({ id: nyId(cells[0]!, date), company: cells[0]!, state: "NY", city: cells[1] ?? "", jobs: null, isClosure: false, isTemporary: false, date, notice: date, effective: "", source: "NY" });
   }
   return out;
 }
 
-let cache: { at: number; rows: WarnRow[] } | null = null;
-let inflight: Promise<WarnRow[]> | null = null;
-async function warnRows(): Promise<WarnRow[]> {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.rows;
+interface WarnLists { rows: WarnRow[]; /** The national list was read, so a miss means something. */ complete: boolean }
+let cache: { at: number; lists: WarnLists } | null = null;
+let inflight: Promise<WarnLists> | null = null;
+async function warnRows(): Promise<WarnLists> {
+  // Half an answer is kept only briefly, so the national list is asked again soon.
+  if (cache && Date.now() - cache.at < (cache.lists.complete ? CACHE_MS : 10 * 60e3)) return cache.lists;
   if (inflight) return inflight;
   inflight = (async () => {
     const [agg, ny] = await Promise.allSettled([fetchAggregate(), fetchNY()]);
     const rows: WarnRow[] = [];
     if (agg.status === "fulfilled") rows.push(...agg.value);
     if (ny.status === "fulfilled") { // NY supplement: only add NY notices the aggregate doesn't already have
-      const seen = new Set(rows.filter((r) => r.state === "NY").map((r) => `${squash(r.company)}|${r.date}`));
-      for (const r of ny.value) if (!seen.has(`${squash(r.company)}|${r.date}`)) rows.push(r);
+      const seen = new Set(rows.filter((r) => r.state === "NY").map((r) => r.id));
+      for (const r of ny.value) if (!seen.has(r.id)) rows.push(r);
     }
-    if (rows.length) cache = { at: Date.now(), rows }; // an all-fail never caches emptiness
+    const lists = { rows, complete: agg.status === "fulfilled" };
+    if (rows.length) cache = { at: Date.now(), lists }; // an all-fail never caches emptiness
     inflight = null;
-    return rows;
+    return lists;
   })();
   return inflight;
 }
@@ -160,8 +170,8 @@ export const warnProducer: SignalProducer = {
   async check(_domain, ctx): Promise<ProducerResult> {
     const company = (ctx.company ?? "").trim();
     if (!company) return { facts: { WARN: "no company name resolved" }, signals: [] };
-    let rows: WarnRow[];
-    try { rows = await warnRows(); } catch { return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] }; }
+    let rows: WarnRow[], complete: boolean;
+    try { ({ rows, complete } = await warnRows()); } catch { return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] }; }
     if (!rows.length) return { facts: { WARN: "notice lists unavailable — will retry next scan" }, signals: [] };
     const cq = squash(company);
     // no-flag: below the distinctiveness floor the match was never RUN, so this is "we couldn't
@@ -179,10 +189,11 @@ export const warnProducer: SignalProducer = {
     const facts: Record<string, string> = {
       WARN: hits.length
         ? `${hits.length} notice${hits.length === 1 ? "" : "s"} — latest: ${summarize(hits[0]!)} (${hits[0]!.state}, ${dateLabel(hits[0]!)})`
-        : "no notices on the current lists (43 states + DC)",
+        : complete ? "no notices on the current lists (43 states + DC)" : "nothing in New York; the national list did not answer and will be tried again",
     };
     const signals: SignalDraft[] = hits.slice(0, 3).map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
+      ...(h.oldId ? { otherKeys: [`warn-layoff:${_domain}:${h.oldId}`] } : {}),
       title: `WARN notice — ${summarize(h)}: ${h.company} (${h.state}${h.city ? `, ${h.city}` : ""}, ${dateLabel(h)})`,
       // The event date is the date the notice was FILED. `h.date` falls back to the effective date
       // when a filing carries no notice date, and an effective date is routinely in the future — two
@@ -199,6 +210,8 @@ export const warnProducer: SignalProducer = {
         temporary: h.isTemporary, state: h.state, city: h.city, noticeDate: h.notice || null, effectiveDate: h.effective || null, source: h.source,
       },
     }));
+    // no-flag: most states were never read, so finding nothing is not a "no"
+    if (!hits.length && !complete) return { facts, signals };
     return { facts, signals,
       flag: { hit: hits.length > 0, summary: hits.length ? `WARN: ${summarize(hits[0]!)} (${hits[0]!.state}, ${dateLabel(hits[0]!)})` : "No recent WARN notices" } };
   },

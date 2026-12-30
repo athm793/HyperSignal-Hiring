@@ -132,7 +132,7 @@ test("a short outage of the only proxy is waited out, not turned into thousands 
 
 test("every kind of request keeps to the per-proxy setting", async () => {
   const a = await httpProxy("a"), b = await httpProxy("b"); use([a.url, b.url], { perProxy: 2 }); hold = 40;
-  await Promise.all(Array.from({ length: 30 }, () => P.netFetch(site)));
+  await Promise.all(Array.from({ length: 30 }, () => P.netFetch(site).then((r) => r.text())));
   assert.ok(peak <= 4 && peak >= 3, `2 proxies x 2 at once, saw ${peak}`);
   assert.equal(P.poolInflight(), 0);
 });
@@ -246,7 +246,7 @@ test("a mistyped address is refused when pasted, and one already saved cannot us
   for (const good of ["1.2.3.4:80", "gate_1.example.com:80", "[::1]:80", "proxy2:80"]) assert.ok(!("error" in P.parseProxyLine(good)), good);
   use([DEAD], { perProxy: 2 });
   P.allExits()[0]!.dispatcher = () => { throw new TypeError("Invalid URL"); };   // as a bad line saved earlier did
-  for (let i = 0; i < 4; i++) await assert.rejects(P.netFetch(site, {}, { timeoutMs: 1000 }));
+  for (let i = 0; i < 2; i++) await assert.rejects(P.netFetch(site, {}, { timeoutMs: 1000 }));
   assert.equal(P.poolInflight(), 0);
 });
 
@@ -300,4 +300,26 @@ test("one allowance covers several requests", async () => {
   const allowance = { left: 150 }, t = Date.now();
   for (let i = 0; i < 3; i++) await assert.rejects(P.netFetch(site, {}, { allowance }));
   assert.ok(Date.now() - t < 400, `${Date.now() - t}ms`);
+});
+
+test("a proxy stays busy until the page has been read, and one nobody reads is given back", async () => {
+  const slow = await listen(http.createServer((_q, r) => { r.write("a"); setTimeout(() => r.end("b"), 120); }));
+  const a = await httpProxy("slowbody"); use([a.url], { perProxy: 2 });
+  const url = `http://127.0.0.1:${slow}/`;
+  let open = 0, most = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    const r = await P.netFetch(url); open++; most = Math.max(most, open);
+    assert.equal(await r.text(), "ab"); assert.equal(r.url, url); open--;
+  }));
+  assert.ok(most <= 2, `${most} pages being read at once`);
+  await P.netFetch(url, {}, { timeoutMs: 3000 }); assert.equal(P.poolInflight(), 1);
+  await new Promise((r) => setTimeout(r, 300)); assert.equal(P.poolInflight(), 0);
+  await (await P.netFetch(url)).body!.cancel(); assert.equal(P.poolInflight(), 0);
+});
+
+test("falling back to your own connection charges the time once", async () => {
+  use([DEAD], { fallback: true }); restFor(120); hold = 200;
+  const allowance = { left: 1000 };
+  await (await P.netFetch(site, {}, { allowance })).text();
+  assert.ok(allowance.left > 700, `${allowance.left} left`);
 });

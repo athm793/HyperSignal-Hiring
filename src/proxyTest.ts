@@ -1,6 +1,6 @@
 // "Do my proxies work?", answered by asking for the page they are needed for. A generic IP-echo site
 // would call a proxy fine that hiring.cafe refuses, and would tell a third party about it.
-import { allExits, describeProxyError, type Exit } from "./proxy.ts";
+import { allExits, describeProxyError, type Exit, maxPoolConcurrency } from "./proxy.ts";
 import { fetchViaHttp } from "./sources/transports.ts";
 import { Semaphore } from "./sources/browser.ts";
 
@@ -31,7 +31,7 @@ export function startProxyTest(ids?: string[]): boolean {
   const want = ids ? new Set(ids) : null;
   const list = allExits().filter((e) => !want || want.has(e.id));
   const mine = running = { done: 0, total: list.length };
-  const sem = new Semaphore(AT_ONCE);
+  const sem = new Semaphore(Math.min(AT_ONCE, maxPoolConcurrency()));
   void Promise.all(list.map((e) => sem.run(async () => { await testExit(e); mine.done++; })))
     .catch((e) => console.error("[proxy] test failed:", e))
     .finally(() => { running = null; });

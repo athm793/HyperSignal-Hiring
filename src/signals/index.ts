@@ -1,7 +1,8 @@
 // Signal-producer registry + the continuous-monitoring runner (Mode B).
 // Mode A (one-off checks on an uploaded list) lives in src/signalCheck.ts and uses the same registry.
 import { normalizeOrgDomain, isDomainShaped } from "../normalize.ts";
-import { dbInsertSignal, dbSetDomainFlag, dbEnqueueSlow } from "../db.ts";
+import { dbSetDomainFlag, dbEnqueueSlow } from "../db.ts";
+import { recordSignals } from "./record.ts";
 import { velocityProducer } from "./velocity.ts";
 import { dnsProducer } from "./dns.ts";
 import { atsSwitchProducer } from "./atsSwitch.ts";
@@ -54,6 +55,7 @@ export const producerByKey = (key: string): SignalProducer | undefined => SIGNAL
 // A Set of client names, not a mutex library: the guard is a claim taken before the first await and
 // released in a finally, which is the same shape runClientSources already uses for fetches.
 const scanning = new Set<string>();
+export const isScanning = (client: string): boolean => scanning.has(client);
 
 export async function runClientSignals(client: ClientConfig): Promise<number> {
   if (scanning.has(client.name)) {
@@ -115,12 +117,7 @@ async function runClientSignalsInner(client: ClientConfig): Promise<number> {
     // 11 of them. The other half of that exposure, auto-quit firing mid-scan, is fixed in server.ts.
     const apply = (key: string, out: ProducerResult) => {
       if (out.flag) dbSetDomainFlag(domain, key, out.flag.hit, out.flag.summary); // current-state flag for filtering
-      for (const s of out.signals) {
-        if (dbInsertSignal({
-          dedupKey: s.dedupKey, domain, company: s.company ?? null, type: s.type, title: s.title,
-          detail: s.detail, url: s.url ?? null, client: client.name, observedAt: s.observedAt ?? null,
-        })) fresh++;
-      }
+      fresh += recordSignals(client.name, domain, key, out.signals).fresh;
     };
     // Queue the paced ones and move on. The name resolved above rides along so the worker doesn't
     // have to re-fetch the homepage hours later just to learn what the company is called.

@@ -5,6 +5,7 @@ import { loadClients, seedFromYaml } from "./config.ts";
 import { startSchedules, stopSchedules } from "./scheduler.ts";
 import { backfillMatchesSteps, setLiveClients } from "./ingest.ts";
 import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed, dbGetSettings, dbGetSetting, dbSetSetting } from "./db.ts";
+import { setSignalMonitors } from "./signals/record.ts";
 import { setGateProfile } from "./sources/hcGate.ts";
 import { loadProxies } from "./proxyStore.ts";
 import { envNum } from "./envNum.ts";
@@ -136,6 +137,7 @@ function* reconcileMatches(opts: { backfill?: boolean; force?: boolean }): Gener
 /** First boot: seed YAML → DB (for new clients), then reload. */
 export function init(): ClientConfig[] {
   setLiveClients(getClients);
+  setSignalMonitors(getClients);
   seedFromYaml();
   loadProxies();
   setGateProfile(dbGetSettings().fetchSpeed); // apply the saved speed dial before schedules start

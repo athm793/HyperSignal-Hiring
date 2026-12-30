@@ -9,6 +9,8 @@
 
 /** A signal a producer wants to emit — attribution (client / check id) is added by the runner. */
 export interface SignalDraft {
+  /** Keys this same event was recorded under before, by an older version or another source. */
+  otherKeys?: string[];
   dedupKey: string;          // globally unique per real-world event, e.g. "dns-tool-added:acme.com:outreach.io"
   type: string;              // e.g. "velocity-spike" | "tech-added" | "dns-mx-changed"
   title: string;             // human-readable one-liner shown in the feed

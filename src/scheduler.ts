@@ -1,9 +1,10 @@
 import cron from "node-cron";
 import { runClientSources } from "./ingest.ts";
-import { deliver, deliverSignals, isRealtime } from "./delivery.ts";
-import { runClientSignals } from "./signals/index.ts";
+import { deliver, deliverSignals, isRealtime, scanAndDeliver, flushPendingDeliveries } from "./delivery.ts";
+import { missingEnv } from "./config.ts";
+import { trackBg } from "./bgWork.ts";
 import { autoResolveAfterFetch } from "./domainResolver.ts";
-import { dbLastFetchStart, dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns, dbPurgeAccountCache } from "./db.ts";
+import { dbGetSetting, dbSetSetting, dbLastFetchStart, dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns, dbPurgeAccountCache } from "./db.ts";
 import { CACHE_TTL_HOURS } from "./accountCheck.ts";
 import type { ClientConfig } from "./types.ts";
 
@@ -41,8 +42,10 @@ const MIN_INTERVAL_MS = 60_000;  // floor arbitrary intervals at 1 min so a typo
  * Returned rather than logged so the rules can be tested; startScheduler prints them.
  */
 export function deliveryWarnings(client: ClientConfig): string[] {
-  if (isRealtime(client)) return [];
   const out: string[] = [];
+  const unset = missingEnv([client.delivery, client.signal_webhooks]);
+  if (unset) out.push(`Its webhook cannot be called: ${unset} Until then everything waits here.`);
+  if (isRealtime(client)) return out;
   const mode = client.delivery?.mode;
   const digest = client.delivery?.schedule?.trim();
   if (!digest) out.push(`delivery mode is "${mode}" but no delivery.schedule is set — NO digest will be sent and matches will queue up undelivered`);
@@ -181,14 +184,24 @@ export function runDailyMaintenance(): { expired: number; stale: number; runs: n
     jobs = dbPurgeOldJobs(s.retentionDays);
     if (jobs) console.log(`[retention] purged ${jobs} job(s) older than ${s.retentionDays} days`);
   }
+  dbSetSetting(LAST_MAINTENANCE, new Date().toISOString());
   return { expired: swept.expired, stale: swept.stale, runs, cache, jobs };
 }
 
 /** Daily 3am maintenance: close expired/disappeared jobs, evict stale caches, then (if enabled)
  *  hard-purge old ones. */
-function startMaintenance(): void {
+function startMaintenance(clients: ClientConfig[]): void {
   tasks.push(cron.schedule("0 3 * * *", () => { runDailyMaintenance(); }));
+  // A computer that is off at night never sees 3am. Make up for it soon after a start.
+  if (!caughtUp) {
+    caughtUp = true;
+    if (!(Date.now() - Date.parse(dbGetSetting(LAST_MAINTENANCE) ?? "") < 26 * 3600e3)) setTimeout(() => runDailyMaintenance(), 60_000).unref();
+  }
+  // What a webhook refused is offered again every hour, not only when the next fetch happens to come.
+  tasks.push(cron.schedule("17 * * * *", () => { void flushPendingDeliveries(clients).catch((e: Error) => console.error("[deliver] hourly retry failed:", e.message)); }));
 }
+let caughtUp = false;
+const LAST_MAINTENANCE = "lastMaintenance";
 
 /**
  * One cron per client (client.refreshCron, default hourly) that runs ALL of its
@@ -226,7 +239,7 @@ export function startSchedules(clients: ClientConfig[]): number {
   let n = 0;
   configWarnings = [];
   fetchTimers = new Map();
-  startMaintenance(); // daily retention purge (no-op unless retentionMode = delete)
+  startMaintenance(clients); // daily retention purge (no-op unless retentionMode = delete)
   for (const client of clients) {
     if (!client.active) continue;
 
@@ -248,8 +261,7 @@ export function startSchedules(clients: ClientConfig[]): number {
       if (stopped) return;   // Stop means the whole run, the signal checks after it included
       if (client.signals?.length) {
         try {
-          const fresh = await runClientSignals(client);
-          if (fresh && isRealtime(client)) await deliverSignals(client);
+          await trackBg(() => scanAndDeliver(client));
         } catch (e) { console.error(`[scheduler] ${client.name} signals failed: ${(e as Error).message}`); }
       }
       // Auto-find websites for companies missing one (Settings toggle; bounded batch, self-throttled).
@@ -283,8 +295,7 @@ export function startSchedules(clients: ClientConfig[]): number {
     if (!isRealtime(client) && digest && cron.validate(digest)) {
       tasks.push(cron.schedule(digest, async () => {
         try {
-          const sent = await deliver(client);
-          const sentSig = client.signals?.length ? await deliverSignals(client) : 0;
+          const [sent, sentSig] = await trackBg(async () => [await deliver(client), client.signals?.length ? await deliverSignals(client) : 0] as const);
           if (sent || sentSig) console.log(`[deliver] ${client.name}: ${sent} matches + ${sentSig} signals (scheduled digest)`);
         } catch (e) { console.error(`[deliver] ${client.name} digest failed: ${(e as Error).message}`); }
       }));

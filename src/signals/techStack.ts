@@ -62,6 +62,8 @@ export function detectFromPage(html: string, headers: Record<string, string>): A
   return found;
 }
 
+const GONE_AFTER_MS = 20 * 3600e3;   // a little under a day, so a once-a-day scan confirms on the next one
+
 export const techStackProducer: SignalProducer = {
   key: "tech",
   label: "Website tech stack",
@@ -142,7 +144,15 @@ export const techStackProducer: SignalProducer = {
       for (const key of prior.keys()) {
         if (!key.startsWith("tech:") || key in state) continue;
         const name = key.slice(5);
-        if (++removed > MAX_REMOVED_SIGNALS) { deferred.push(key); continue; } // site redesign — don't flood
+        // Gone for a day before it counts. A maintenance page or a consent wall served as a normal page
+        // hides every tool at once, and used to be reported as the company dropping all of them.
+        const missingSince = prior.get(`miss:${name}`);
+        if (!missingSince || Date.now() - Date.parse(missingSince) < GONE_AFTER_MS) {
+          state[key] = prior.get(key) ?? "1";
+          state[`miss:${name}`] = missingSince || new Date().toISOString();
+          continue;
+        }
+        if (++removed > MAX_REMOVED_SIGNALS) { deferred.push(key); state[`miss:${name}`] = missingSince; continue; } // site redesign — don't flood
         signals.push({
           dedupKey: `tech-removed:${domain}:${name}:${new Date().toISOString().slice(0, 7)}`, type: "tech-removed",
           title: `Removed from their site: ${name} — possible churn`, detail: { technology: name },

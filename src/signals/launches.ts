@@ -50,11 +50,16 @@ export const launchesProducer: SignalProducer = {
     const company = (ctx.company ?? "").trim();
     const entries = await phEntries();
     if (!entries.length) return { facts: { "Product Hunt": "feed unavailable — will retry next scan" }, signals: [] };
-    const stem = domain.split(".")[0]!;
+    // The generic-name rule reaches us as "no company", and the domain's first word is that same name.
+    const names = company ? [company, domain.split(".")[0]!] : [];
+    const own = new RegExp(`(^|[^a-z0-9-])${domain.replace(/\./g, "\\.")}($|[^a-z0-9-])`);
+    const words = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    // "Notion Calendar" is Notion's launch. "Weekly digests for Notion" is somebody else's.
+    const opens = (title: string, name: string) => companyNameMatches(name, title) && `${words(title)} `.startsWith(`${words(name)} `);
     // Match on the exact domain (precise) OR the company/stem as a WHOLE WORD in the title — never a
     // bare substring, so "Box" doesn't match "Dropbox launches…" and a 3-char name can't cross-hit.
     const hits = entries.filter((e) =>
-      e.text.includes(domain) || companyNameMatches(company, e.title) || companyNameMatches(stem, e.title));
+      own.test(e.text) || names.some((n) => opens(e.title, n)));
     const facts: Record<string, string> = {
       "Product Hunt": hits.length ? `launching now: ${hits[0]!.title.slice(0, 60)}` : "not in the current feed window",
     };

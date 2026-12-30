@@ -1163,7 +1163,7 @@ function techViewRender(items, emptyMsg) {
 }
 function renderTechPager() {
   const pager = $("techPager"); if (!pager) return;
-  if (techState.mode !== "browse" || techState.total <= techState.limit) { pager.style.display = "none"; return; }
+  if (techState.total <= techState.limit) { pager.style.display = "none"; return; }
   pager.style.display = "";
   const start = techState.total ? techState.offset + 1 : 0, end = Math.min(techState.offset + techState.limit, techState.total);
   $("techPageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(techState.total)}`;
@@ -1171,10 +1171,25 @@ function renderTechPager() {
   $("techPrev").disabled = techState.offset === 0;
   $("techNext").disabled = end >= techState.total;
 }
+/** One page of the names that contain what was typed, with the true count. */
+async function techViewFind() {
+  const q = $("techViewSearch").value.trim();
+  // Same counter as techViewBrowse: both fill this table, and a slow search landing after the box was
+  // cleared used to paint its results over the full list.
+  const tok = loadToken("techView");
+  let d;
+  try { d = await fjson(`/api/technologies?q=${encodeURIComponent(q)}&limit=${techState.limit}&offset=${techState.offset}`); }
+  catch { if (!loadStale("techView", tok)) techViewRender([], "Couldn\u2019t reach the dictionary just now. Try again in a moment."); return; }
+  if (loadStale("techView", tok)) return;
+  techState.total = d.total;
+  $("techViewCount").textContent = `${fmtNum(d.total)} of ${fmtNum(d.count)} technologies`;
+  techViewRender(d.items || [], "No match in the dictionary.");
+  renderTechPager();
+}
 // Default (no query): browse the dictionary, most-adopted first, PAGINATED — so the tab actually SHOWS
 // technologies and scales past the top handful.
 async function techViewBrowse() {
-  techState.mode = "browse";
+  if (techState.mode === "search") return techViewFind();
   showTableSkeleton("techViewRows", 2, 12);
   const tok = loadToken("techView");   // shared with techViewSearch — both paint #techViewRows
   let items = [], total = 0;
@@ -1215,21 +1230,9 @@ function loadTechnologiesView() {
     techViewSearchWired = true;
     input.oninput = () => {
       const q = input.value.trim(); clearTimeout(techViewT);
-      if (!q) { techState.offset = 0; techViewBrowse(); return; } // cleared → back to the paginated browse list
+      if (!q) { techState.mode = "browse"; techState.offset = 0; techViewBrowse(); return; } // cleared → back to the paginated browse list
       if (q.length < 2) return;
-      techViewT = setTimeout(async () => {
-        techState.mode = "search";
-        // Same counter as techViewBrowse — they write the same table, and a slow search landing
-        // after the user cleared the box (which starts a browse) painted the search results back
-        // over the browse list. The review reproduced exactly this.
-        const tok = loadToken("techView");
-        let items = [];
-        try { items = await techLookup(q); }
-        catch { techViewRender([], "Couldn\u2019t reach the dictionary just now — the engine may be busy. Try again in a moment."); return; }
-        if (loadStale("techView", tok)) return;
-        techViewRender(items, "No match in the dictionary.");
-        renderTechPager(); // hides the pager in search mode
-      }, 160);
+      techViewT = setTimeout(() => { techState.mode = "search"; techState.offset = 0; techViewFind(); }, 160);
     };
   }
   if (!techViewWired) {
@@ -1287,14 +1290,14 @@ async function ensureTaxonomy() {
 const sigCategory = (type) => (TYPE_META[type] || {}).category || "other";
 const sigLabel = (type) => (TYPE_META[type] || {}).label || type;
 /** Offer to put a just-dismissed signal back. Mirrors the job-hide Undo, which has always had one. */
-function undismissToast(id) {
-  toastUndo("Signal dismissed.", async () => {
-    const ok = await mutate(`/api/signals/${id}/dismiss`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dismissed: false }),
-    }, "Could not restore that signal");
-    if (ok) loadSignals({ background: true });
-  });
+function undismissToast(s) {
+  toastUndo("Signal dismissed.", async () => { if (await setDismissed(s, false)) loadSignals({ background: true }); });
 }
+/** Dismiss or restore a row with every report grouped under it. Dismissing only the one on top brought
+ *  the same event straight back under the next. */
+const setDismissed = (s, dismissed) => mutate(`/api/signals/${s.id}/dismiss`, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dismissed, ids: (s.sources || []).map((o) => o.id) }),
+}, dismissed ? "Could not dismiss that signal" : "Could not restore that signal");
 // How this signal got attached to this company. Unknown types default to "name" — the cautious
 // answer, matching src/signals/taxonomy.ts, so a type the UI hasn't heard of is never printed as a
 // first-hand observation.
@@ -1538,9 +1541,10 @@ async function loadSignals(opts) {
     e.stopPropagation();
     // Dismiss is reversible — the endpoint already takes { dismissed: false } — but nothing in the
     // UI offered it, so a mis-click was permanent with no un-dismiss control anywhere.
-    if (!await mutate(`/api/signals/${b.dataset.dismiss}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Could not dismiss that signal")) return;
+    const s = d.items.find((x) => String(x.id) === b.dataset.dismiss) ?? { id: b.dataset.dismiss };
+    if (!await setDismissed(s, true)) return;
     loadSignals({ background: true });
-    undismissToast(b.dataset.dismiss);
+    undismissToast(s);
   });
   // Sortable columns, like every other table in the app. Server-side, so a sort orders the whole
   // signal set rather than reshuffling the 15 rows that happen to be on screen.
@@ -1622,7 +1626,7 @@ function openSignalDrawer(s) {
     <div class="jd-sec">Attribution</div>
     <div class="jd-facts">
       <div class="jd-fact"><span class="jd-fk">Signal type</span><span class="jd-fv">${esc(s.type)}</span></div>
-      <div class="jd-fact"><span class="jd-fk">Matched by</span><span class="jd-fv">${esc(basis === "name"
+      <div class="jd-fact wide"><span class="jd-fk">Matched by</span><span class="jd-fv">${esc(basis === "name"
         ? "Company NAME, in a third-party source — verify it is really them"
         : "This company's own domain — DNS, their site, their job boards, their app/ad listings")}</span></div>
       <div class="jd-fact"><span class="jd-fk">Source</span><span class="jd-fv">${s.client ? "Watchlist · " + esc(s.client) : s.checkId ? "One-off check" : "—"}</span></div>
@@ -1645,9 +1649,9 @@ function openSignalDrawer(s) {
   const su = /^https?:\/\//i.test(String(s.url ?? "").trim()) ? String(s.url).trim() : "";
   if (su) { open.href = su; open.style.display = ""; } else open.style.display = "none";
   $("sigDDismiss").onclick = async () => {
-    if (!await mutate(`/api/signals/${s.id}/dismiss`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Could not dismiss that signal")) return;
+    if (!await setDismissed(s, true)) return;
     closeSigDrawer(); loadSignals({ background: true });
-    undismissToast(s.id);
+    undismissToast(s);
   };
   openDrawer("sigBg", "sigDrawer", closeSigDrawer);
 }
@@ -1694,6 +1698,17 @@ function sigRenderScanBtn() {
   // "Scan now" only makes sense for ONE monitor that actually has signal types enabled.
   const c = CONFIGS.find((x) => x.name === sigState.client);
   $("sigScanBtn").style.display = (c && c.signalsEnabled) ? "" : "none";
+}
+/** Keep the feed up to date until the scan is over, then say so. Reading it once after a couple of
+ *  seconds missed almost everything: a scan takes seconds for each company. */
+async function sigWatchScan(client) {
+  for (let quiet = 0; quiet < 3;) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const running = await fetch("/api/signals/run/" + encodeURIComponent(client)).then((r) => r.json()).then((d) => d.running, () => null);
+    if (state.view === "signals" && sigTab === "feed") loadSignals({ background: true });
+    if (running === false) { toast(`Scan of "${client}" finished`); return; }
+    quiet = running === null ? quiet + 1 : 0;   // the app went away
+  }
 }
 async function loadSignalsView() {
   await ensureTaxonomy();                  // labels/categories drive the filters built below
@@ -1753,7 +1768,7 @@ async function loadSignalsView() {
         const r = await fetch("/api/signals/run/" + encodeURIComponent(sigState.client), { method: "POST" });
         const d = await r.json();
         if (!r.ok) toast(d.error || "Couldn't start the scan", true);
-        else { toast("Scanning — new signals will appear shortly"); setTimeout(loadSignals, 2500); }
+        else { toast("Scanning. New signals appear here as they are found."); await sigWatchScan(sigState.client); }
       } catch { toast("Couldn't start the scan", true); }
       finally { setBtnLoading("sigScanBtn", false); }
     };
@@ -1764,6 +1779,7 @@ async function loadSignalsView() {
 // ---- Signals → Checks sub-tab: one-off multi-signal checks on an uploaded domain list ----
 let sigTab = "feed", scScreen = "list", scId = null, scEs = null, scSnapshot = null;
 function sigShowTab(tab) {
+  if (!["feed", "checks", "sigco"].includes(tab)) tab = "feed";   // an old or mistyped link
   if (tab !== "sigco") bulkExit();       // leaving the Companies sub-tab drops any bulk selection
   sigTab = tab;
   const sel = $("sigTabSel"); if (sel && sel.value !== tab) sel.value = tab;
@@ -2468,7 +2484,7 @@ async function homeEnrichSignals(items, rowsElId = "homeRows") {
       const when = checked[dom];
       const scanned = dom in checked;
       cell.insertAdjacentHTML("beforeend", scanned
-        ? `<span class="why-chip why-none" data-tip="Every signal we run came back negative${when ? " when we last checked, " + esc(fmtAgo(when)) : ""}. This is a measurement, not a gap.">no signals${when ? " · " + esc(fmtAgo(when)) : ""}</span>`
+        ? `<span class="why-chip why-none" data-tip="The checks that have run for this company found nothing${when ? " when we last checked, " + esc(fmtAgo(when)) : ""}. Use Check signals to run all of them.">no signals${when ? " · " + esc(fmtAgo(when)) : ""}</span>`
         : `<span class="why-chip why-unknown" data-tip="Nobody has run a signal check on this company yet — this is not the same as having no signals. Use Check signals to look.">not checked</span>`);
       return;
     }
@@ -2723,9 +2739,9 @@ const isNew = (matchedAt, since) => !!matchedAt && !!since && String(matchedAt) 
 
 // After a match is hidden or brought back: the list, the totals above it and the count beside each
 // monitor all include it, so all three are read again.
-function matchesChanged() {
+function matchesChanged(hid) {
   // Hiding the only row on the last page would leave an empty page behind.
-  if (state.offset && state.total - 1 <= state.offset) state.offset = Math.max(0, state.offset - state.limit);
+  if (hid && state.offset && state.total - 1 <= state.offset) state.offset = Math.max(0, state.offset - state.limit);
   loadMatches({ background: true }); loadStats(); loadConfig();
 }
 function wireTriage(root) {
@@ -2746,7 +2762,7 @@ function wireTriage(root) {
     const qs = new URLSearchParams(); if (sc.get("client")) qs.set("client", sc.get("client")); else qs.set("kind", state.kind);
     if (!await mutate(`/api/jobs/${encodeURIComponent(id)}/hide?` + qs, { method: "POST" }, "Could not hide that job")) return;
     if (tr) tr.style.display = "none";
-    matchesChanged();
+    matchesChanged(true);
     toastUndo("Hidden.", async () => {
       // The undo needs the same treatment: a failed unhide left the job hidden with the user
       // believing it was restored.
@@ -2897,7 +2913,7 @@ function openJobDrawer(r) {
   $("jdHide").onclick = async () => {
     const qs = new URLSearchParams(); if (state.client) qs.set("client", state.client); else qs.set("kind", state.kind);
     if (!await mutate(`/api/jobs/${encodeURIComponent(r.id)}/hide?` + qs, { method: "POST" }, "Could not hide that job")) return;
-    closeJobDrawer(); matchesChanged();
+    closeJobDrawer(); matchesChanged(true);
     toastUndo("Hidden.", async () => {
       if (await mutate(`/api/jobs/${encodeURIComponent(r.id)}/unhide?` + qs, { method: "POST" }, "Could not restore that job")) matchesChanged();
     });
@@ -4433,7 +4449,7 @@ $("helpBtn").onclick = () => $("helpBanner").classList.toggle("hidden");
 const RET_GUIDE = {
   off: "<b>Keep all</b> — every job stays and shows on the dashboard, no matter how old.",
   hide: "<b>Hide it</b> — old jobs drop off the dashboard but stay in the database, so webhooks and history are untouched. Fully reversible.",
-  delete: "<b>Delete it</b> — old jobs are permanently removed (a cleanup runs daily at 3am, plus the button below). Frees space; can't be undone.",
+  delete: "<b>Delete it</b> — old jobs are permanently removed (once a day while the app is running). Jobs you starred are kept. Frees space; can't be undone.",
 };
 let setRetModeVal = "off";
 function paintRetMode(v) {
@@ -4549,7 +4565,7 @@ $("settingsBtn").onclick = openSettings;
 $("settingsCloseX").onclick = closeSettings; $("settingsCancel").onclick = closeSettings; $("settingsBg").onclick = closeSettings;
 $("settingsSave").onclick = async () => {
   setMsg("Saving…", false);
-  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: Math.max(0, Number($("setBatch").value) || 0), fetchSpeed: setSpeedVal, autoResolveDomains: $("setAutoResolve").checked, adCountry: $("setAdCountry").value };
+  const body = { retentionMode: setRetModeVal, retentionDays: Math.max(1, Number($("setRetDays").value) || 30), webhookBatchSize: $("setBatch").value.trim() === "" ? undefined : Number($("setBatch").value), fetchSpeed: setSpeedVal, autoResolveDomains: $("setAutoResolve").checked, adCountry: $("setAdCountry").value };
   // Only send the key when the user actually typed one — the server keeps the stored value for an
   // omitted field, so a blank box must not be read as "clear it" (that's what Remove key is for).
   const chTyped = $("setChKey").value.trim();
@@ -4614,11 +4630,9 @@ $("setAutoQuit").onchange = async () => {
 // One id per browser tab (survives reloads via sessionStorage). We ping on load and whenever the tab
 // returns to the foreground, and fire a "bye" beacon on close. The server only acts on this when the
 // "Quit when I close the window" setting is on; a reload re-pings within the grace window and cancels.
-const SE_TAB_ID = (() => {
-  let id = sessionStorage.getItem("se_tab_id");
-  if (!id) { id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()); sessionStorage.setItem("se_tab_id", id); }
-  return id;
-})();
+// Made afresh on every load. Kept in sessionStorage it was copied into a tab opened from this one, so
+// closing either of them told the app that both were gone.
+const SE_TAB_ID = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
 const seSessionPing = () => { try { fetch("/api/session/ping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: SE_TAB_ID }), keepalive: true }); } catch {} };
 seSessionPing();
 window.addEventListener("pageshow", (e) => { if (e.persisted) seSessionPing(); }); // restored from bfcache
@@ -4785,6 +4799,7 @@ function acRowHtml(r) {
         <span>${(r.found || 0).toLocaleString()}/${(r.total || 0).toLocaleString()} hiring</span> ·
         <span>${(r.totalHits || 0).toLocaleString()} openings</span> ·
         <span class="ac-ago">${acAgo(r.createdAt)}</span></div>
+      ${r.error ? `<div class="ac-row-warn">${esc(r.error)}</div>` : ""}
       ${r.status === "running" ? `<div class="ac-mini-bar"><div style="width:${pct}%"></div></div>` : ""}
     </div>
     <button class="ac-row-del" data-del="${esc(r.id)}" data-tip="Delete" aria-label="Delete">${icon('x')}</button>
@@ -4948,7 +4963,34 @@ function acRenderCounters(o) {
     ? `— ${(o.found || 0).toLocaleString()} of ${(o.total || 0).toLocaleString()} companies hiring · ${(o.totalHits || 0).toLocaleString()} openings`
     : "";
 }
+/** What this check could not look up. A company missing from the results for that reason is not one that
+ *  has no openings, and nothing on the page used to say so. */
+function acRenderWarn() {
+  const box = $("acWarn"), list = acDetail.unchecked || [];
+  box.hidden = !acDetail.error;
+  if (!acDetail.error) return;
+  box.innerHTML = `<div class="ac-warn-head"><span>${esc(acDetail.error)}</span>${list.length ? '<button type="button" class="linklike" id="acWarnCopy">Copy these companies</button>' : ""}</div>`
+    + (list.length ? `<details><summary>Show what went wrong</summary><ul>${list.slice(0, 200).map((u) => `<li><b>${esc(u.input)}</b> ${esc(u.why)}</li>`).join("")}</ul>${list.length > 200 ? `<p>and ${fmtNum(list.length - 200)} more</p>` : ""}</details>` : "");
+  if ($("acWarnCopy")) $("acWarnCopy").onclick = async () => {
+    try { await navigator.clipboard.writeText(list.map((u) => u.input).join("\n")); toast(`Copied ${list.length} ${list.length === 1 ? "company" : "companies"}`); }
+    catch (e) { toast("Copy failed: " + e.message, true); }
+  };
+}
+$("acAgain").onclick = async () => {
+  const fresh = acDetail.status === "done";
+  setBtnLoading("acAgain", true, "Starting…");
+  try {
+    const r = await mutate("/api/account/searches/" + acDetail.id + "/resume", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fresh }) }, "Could not start the check");
+    if (r) acOpenDetail((await r.json()).id);
+  } finally { setBtnLoading("acAgain", false); }
+};
 function acSetButtons() {
+  acRenderWarn();
+  const over = ["done", "stopped", "error"].includes(acDetail.status);
+  $("acAgain").style.display = over ? "inline-flex" : "none";
+  if (over) $("acAgain").textContent = acDetail.status === "done" ? "Run again" : "Continue";
+  $("acAgain").dataset.tip = acDetail.status === "done" ? "Check the same companies with the same filters as a new check. These results stay." : "Look up the companies that are left. What was found so far stays.";
+  $("acDownloadLbl").textContent = advHasConds(state.adv.checking) ? "Export shown" : "Export CSV";
   $("acStop").style.display = acDetail.status === "running" ? "inline-flex" : "none";
   $("acStop").disabled = false;
   $("acDownload").style.display = acDetail.hits.length ? "inline-flex" : "none";
@@ -4966,6 +5008,7 @@ async function acOpenDetail(id) {
     s = await r.json();
   } catch { $("acResultsBody").innerHTML = `<tr class="none"><td colspan="7">Couldn't load this check.</td></tr>`; return; }
   acDetail.status = s.status;
+  acDetail.error = s.error; acDetail.unchecked = s.unchecked;
   acDetail.mode = (s.params && s.params.mode) || "name";
   acDetail.hits = s.hits || []; acOffset = 0;
   acDetail.counters = { total: s.total, checked: s.checked, found: s.found, totalHits: s.totalHits };
@@ -4993,11 +5036,12 @@ function acStreamDetail(id) {
   });
   es.addEventListener("done", (e) => {
     es.close(); acDetail.es = null;
-    acDetail.status = (JSON.parse(e.data || "{}").status) || "done";
+    const d = JSON.parse(e.data || "{}");
+    acDetail.status = d.status || "done"; acDetail.error = d.error || null; acDetail.unchecked = d.unchecked || [];
     acFinalizeDetail();
   });
   es.addEventListener("error", (e) => {
-    if (e.data) { es.close(); acDetail.es = null; acDetail.status = "error"; acFinalizeDetail(); } // server-sent run error
+    if (e.data) { es.close(); acDetail.es = null; acDetail.status = "error"; acDetail.error = JSON.parse(e.data).message || "The check failed."; acFinalizeDetail(); } // server-sent run error
     // no data → transport blip; EventSource auto-reconnects and re-snapshots
   });
 }
@@ -5024,9 +5068,16 @@ $("acDelete").onclick = async () => {
   acCloseStream();
   acShow("list"); acLoadList();
 };
-$("acDownload").onclick = () => {
+$("acDownload").onclick = async () => {
   if (!acDetail.id) return;
   const a = document.createElement("a");
+  if (advHasConds(state.adv.checking)) {   // what is on the page, not everything behind the filter
+    const r = await mutate("/api/account/searches/" + acDetail.id + "/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows: acVisibleHits().map((h) => [h.input_company, h.url]) }) }, "Could not export");
+    if (!r) return;
+    a.href = URL.createObjectURL(await r.blob()); a.download = `${$("acDName").textContent || "check"} (filtered).csv`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    return;
+  }
   a.href = "/api/account/searches/" + acDetail.id + "/export"; a.download = ""; a.click();
 };
 
@@ -5152,6 +5203,10 @@ async function loadAdmin(opts) {
   }
   if (loadStale("admin", tok)) return;
   adm.total = d.total;
+  if (!d.items.length && d.total && adm.offset) {   // the page we were on is gone: show the last one there is
+    adm.offset = Math.floor((d.total - 1) / adm.limit) * adm.limit;
+    return loadAdmin(opts);
+  }
   $("admEmpty").style.display = d.items.length ? "none" : "block";
   const admFilterItems = admFilterMatchItems(); // terms from the active filter → "What matched" per row
   $("admRows").innerHTML = d.items.map((r, i) => admRowHtml(r, i, admFilterItems)).join("");
@@ -5278,12 +5333,17 @@ $("admBulkDelSel").onclick = async () => {
   if (!await mutate("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...adm.sel] }) }, "Could not delete the selected records")) return;
   adm.sel.clear(); loadAdmin({ background: true });
 };
+/** The filter for a whole-result action, and whether it covers the entire database: that is what the
+ *  server asks to have confirmed, and the dialog has just shown the number. */
+async function admBulkTarget() {
+  const { sort, dir, ...filter } = admFilterObj();
+  const every = await fjson("/api/admin/jobs?limit=1").then((d) => d.total, () => null);
+  return { filter, all: every === adm.total || undefined };
+}
 $("admBulkDelAll").onclick = async () => {
   if (!adm.total) return;
-  const f = admFilterObj(), noFilters = !Object.values(f).some((v) => v != null);
   if (!await uiConfirm(`Delete ALL ${adm.total.toLocaleString()} record(s) matching the current filters? Matches removed too — can't be undone.`, { title: "Delete all matching", confirmLabel: "Delete all", danger: true })) return;
-  // With zero active filters the server requires an explicit all:true acknowledgment (fail-closed).
-  const res = await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filter: f, all: noFilters || undefined }) });
+  const res = await fetch("/api/admin/jobs/bulk-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(await admBulkTarget()) });
   const r = await res.json().catch(() => ({}));
   if (!res.ok) return toast(r.error || "Delete failed", true);
   toast(`Deleted ${fmtNum(r.removed || 0)} record(s).`); admReset();
@@ -5292,8 +5352,7 @@ async function admBulkStatus(status) {
   const useSel = adm.sel.size > 0, n = useSel ? adm.sel.size : adm.total;
   if (!n) return;
   if (!useSel && !await uiConfirm(`Mark ALL ${n.toLocaleString()} matching record(s) as ${status}?`, { title: "Bulk status change", confirmLabel: `Mark ${status}` })) return;
-  const f = admFilterObj(), noFilters = !Object.values(f).some((v) => v != null);
-  const body = useSel ? { status, ids: [...adm.sel] } : { status, filter: f, all: noFilters || undefined };
+  const body = useSel ? { status, ids: [...adm.sel] } : { status, ...(await admBulkTarget()) };
   const res = await fetch("/api/admin/jobs/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); return toast(e.error || "Bulk update failed", true); }
   loadAdmin({ background: true });
@@ -5534,6 +5593,8 @@ function renderCond(cond, group) {
   for (const [grp, keys] of QB_FIELD_GROUPS) {
     const og = document.createElement("optgroup"); og.label = grp;
     for (const k of keys) {
+      // A check saved by an older version did not keep these, so a condition on them would hide everything.
+      if (qbScope === "checking" && ["country", "currency", "salaryMin", "salaryMax", "yoe", "companySize", "tools"].includes(k) && k !== cond.field && acDetail?.hits?.length && !("comp_min" in acDetail.hits[0])) continue;
       if (k === "monitor" && (qbScope === "checking" || qbScope === "trackerRule")) continue; // no monitor on account-check hits, nor at tracker-match time (job not yet attributed)
       const o = document.createElement("option"); o.value = k; o.textContent = FRIENDLY_FIELD[k] || k; if (k === cond.field) o.selected = true; og.appendChild(o);
     }
@@ -5640,6 +5701,32 @@ $("admMonitor").onchange = admReset; $("admHasDesc").onchange = admReset;
 // Client-side evaluator for Account Check results (mirrors the SQL compiler semantics).
 /* A copy of src/searchText.ts, for results that exist only in the browser. searchText.test.ts runs both
  * over the same cases, so change them together. */
+// The Porter stemmer, which is what the index uses, so "executives" finds "executive" here too.
+const V = "[aeiouy]", C = "[^aeiou]", CC = `${C}[^aeiouy]*`, VV = `${V}[aeiou]*`;
+const M0 = new RegExp(`^(${CC})?${VV}${CC}`), M1 = new RegExp(`^(${CC})?${VV}${CC}(${VV})?$`), M2 = new RegExp(`^(${CC})?${VV}${CC}${VV}${CC}`);
+const HAS_V = new RegExp(`^(${CC})?${V}`), CVC = new RegExp(`^${CC}${V}[^aeiouwxy]$`);
+const STEP2 = { ational: "ate", tional: "tion", enci: "ence", anci: "ance", izer: "ize", bli: "ble", alli: "al", entli: "ent", eli: "e", ousli: "ous", ization: "ize", ation: "ate", ator: "ate", alism: "al", iveness: "ive", fulness: "ful", ousness: "ous", aliti: "al", iviti: "ive", biliti: "ble", logi: "log" };
+const STEP3 = { icate: "ic", ative: "", alize: "al", iciti: "ic", ical: "ic", ful: "", ness: "" };
+function stem(w) {
+  if (w.length < 3 || !/^[a-z]+$/.test(w)) return w;
+  let m;
+  const y = w[0] === "y"; if (y) w = "Y" + w.slice(1);
+  if ((m = /^(.+?)(ss|i)es$/.exec(w)) || (m = /^(.+?)([^s])s$/.exec(w))) w = m[1] + m[2];
+  if ((m = /^(.+?)eed$/.exec(w))) { if (M0.test(m[1])) w = w.slice(0, -1); }
+  else if ((m = /^(.+?)(ed|ing)$/.exec(w)) && HAS_V.test(m[1])) {
+    w = m[1];
+    if (/(at|bl|iz)$/.test(w)) w += "e";
+    else if (/([^aeiouylsz])\1$/.test(w)) w = w.slice(0, -1);
+    else if (CVC.test(w)) w += "e";
+  }
+  if ((m = /^(.+?)y$/.exec(w)) && HAS_V.test(m[1])) w = m[1] + "i";
+  if ((m = /^(.+?)(ational|tional|enci|anci|izer|bli|alli|entli|eli|ousli|ization|ation|ator|alism|iveness|fulness|ousness|aliti|iviti|biliti|logi)$/.exec(w)) && M0.test(m[1])) w = m[1] + STEP2[m[2]];
+  if ((m = /^(.+?)(icate|ative|alize|iciti|ical|ful|ness)$/.exec(w)) && M0.test(m[1])) w = m[1] + STEP3[m[2]];
+  if ((m = /^(.+?)(al|ance|ence|er|ic|able|ible|ant|ement|ment|ent|ou|ism|ate|iti|ous|ive|ize)$/.exec(w)) || (m = /^(.+?[st])(ion)$/.exec(w))) { if (M2.test(m[1])) w = m[1]; }
+  if ((m = /^(.+?)e$/.exec(w)) && (M2.test(m[1]) || (M1.test(m[1]) && !CVC.test(m[1])))) w = m[1];
+  if (/ll$/.test(w) && M2.test(w)) w = w.slice(0, -1);
+  return y ? "y" + w.slice(1) : w;
+}
 function searchHit(text, input) {
   const wordsOf = (s) => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
   const groups = [{ must: [], not: [] }];
@@ -5654,10 +5741,6 @@ function searchHit(text, input) {
     groups[groups.length - 1][negate ? "not" : "must"].push({ words, prefix: tok.endsWith("*") });
     negate = false;
   }
-  const stem = (w) => {
-    const s = w.replace(/(?:ings?|ers?|ed|es|s)$/, "");
-    return s.length >= 4 ? s : w.length > 3 ? w.replace(/s$/, "") : w;
-  };
   const hay = wordsOf(String(text ?? ""));
   const has = (t) => {
     const last = t.words.length - 1;
@@ -5677,15 +5760,14 @@ function evalQueryTree(node, hit, cs) {
   return evalCond(node, hit, cs);
 }
 function hitField(hit, key) {
-  const raw = hit._raw || {};
   const m = {
     anytext: `${hit.title || ""} ${hit.matched_company || ""} ${hit.description || ""}`,
     title: hit.title, company: hit.matched_company, description: hit.description, location: hit.location,
     state: hit.state, status: hit.status, source: hit.source, seniority: hit.seniority, remote: hit.remote,
     posted: hit.posted_at, industry: hit.industry,
-    // rich facets aren't on the account-hit shape → best-effort from raw, else null (no-op)
-    salaryMin: raw.comp_min ?? null, salaryMax: raw.comp_max ?? null, yoe: raw.yoe ?? null,
-    companySize: raw.employees ?? null, tools: Array.isArray(raw.tools) ? raw.tools : null,
+    country: hit.country ?? null, currency: hit.currency ?? null,
+    salaryMin: hit.comp_min ?? null, salaryMax: hit.comp_max ?? null, yoe: hit.yoe ?? null,
+    companySize: hit.employees ?? null, tools: Array.isArray(hit.tools) ? hit.tools : null,
   };
   return key in m ? m[key] : null;
 }
@@ -5719,6 +5801,11 @@ function evalCond(c, hit, cs) {
     case "nempty": return ft === "number" ? (v != null) : ft === "list" ? (Array.isArray(v) && v.length > 0) : S(v).trim() !== "";
     case "anyof": return !arr.length || arr.includes(S(v));
     case "noneof": return !arr.length || !arr.includes(S(v));
+    case "word": case "nword": {
+      const word = S(c.value).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+      const hit = !!word && new RegExp(`(^|[^\\p{L}\\p{N}])${word}($|[^\\p{L}\\p{N}])`, "iu").test(S(v));
+      return c.op === "word" ? hit : !hit;
+    }
     case "istrue": return !!v;
     case "isfalse": return !v;
     case "gte": return v != null && Number(v) >= Number(c.value);

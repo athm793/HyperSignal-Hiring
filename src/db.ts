@@ -47,7 +47,14 @@ if (inTestRun && !process.env.SIGNAL_DB) {
 const DB_PATH = process.env.SIGNAL_DB ?? DEFAULT_DB;
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
-export const db = new DatabaseSync(DB_PATH);
+export const db = ((): DatabaseSync => {
+  try { const d = new DatabaseSync(DB_PATH); d.prepare("SELECT name FROM sqlite_master LIMIT 1").all(); return d; }
+  catch (e) {
+    console.error(`[db] The database ${DB_PATH} could not be opened: ${(e as Error).message}\n`
+      + `     Another program may be holding it, or it is damaged. Put a backup in its place, or rename it and start again with an empty one.`);
+    process.exit(1);
+  }
+})();
 
 // Free throughput: WAL lets reads run concurrently with the writer; NORMAL sync keeps writes fast (safe
 // under WAL); a busy timeout rides out brief lock contention under higher fetch concurrency. Batched
@@ -242,6 +249,8 @@ db.exec(`
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   );
+  -- Postings deleted for their age (Settings, "Delete it"), so that they are not taken for new ones.
+  CREATE TABLE IF NOT EXISTS purged_jobs (dedup_key TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')));
   CREATE INDEX IF NOT EXISTS idx_account_searches_created ON account_searches(created_at DESC);
   -- One row per matching opening, replacing the ever-growing JSON blob on the parent row. The PK is
   -- what makes a resumed run idempotent: re-found hits collide and are ignored, and hits the rebuild
@@ -391,13 +400,15 @@ db.exec(`
  * reads as "no measurement", which is the truth, where a large invented number would not.
  */
 export function reconcileOrphanedRuns(): void {
-  db.exec("UPDATE account_searches SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
-  db.exec("UPDATE signal_checks SET status = 'stopped', updated_at = datetime('now') WHERE status = 'running'");
+  // Paused, not stopped: nobody asked for it to end, and a paused check carries on at this start.
+  db.exec("UPDATE account_searches SET status = 'paused', updated_at = datetime('now') WHERE status = 'running'");
+  db.exec("UPDATE signal_checks SET status = 'paused', updated_at = datetime('now') WHERE status = 'running'");
   db.exec(`UPDATE fetch_runs SET finished_at = started_at,
              error = 'interrupted — the app stopped before this run finished (end time unknown)'
            WHERE finished_at IS NULL`);
 }
-reconcileOrphanedRuns();
+// Called from index.ts once the port is ours, never on import. A second copy, or `npm run cycle`, opens
+// this same file while the first is still working, and used to declare that work dead.
 
 // Additive migration: matches.dismissed — soft-hide a match from the dashboard (reversible;
 // the raw job stays in the DB and other searches keep it). Added here, NOT in the CREATE above,
@@ -425,6 +436,7 @@ reconcileOrphanedRuns();
     const runCols = db.prepare("PRAGMA table_info(fetch_runs)").all() as { name: string }[];
     if (!runCols.some((c) => c.name === "warnings")) db.exec("ALTER TABLE fetch_runs ADD COLUMN warnings TEXT");
   }
+  if (!(db.prepare("PRAGMA table_info(account_searches)").all() as { name: string }[]).some((c) => c.name === "unchecked")) db.exec("ALTER TABLE account_searches ADD COLUMN unchecked TEXT");
   if (!has("origin_key")) db.exec("ALTER TABLE raw_jobs ADD COLUMN origin_key TEXT");
   if (!has("domain")) db.exec("ALTER TABLE raw_jobs ADD COLUMN domain TEXT");
   if (!has("status")) db.exec("ALTER TABLE raw_jobs ADD COLUMN status TEXT DEFAULT 'open'");
@@ -845,6 +857,7 @@ export function dbDeleteClient(name: string): void {
   try {
     db.prepare("DELETE FROM clients WHERE name = ?").run(name);
     db.prepare("DELETE FROM matches WHERE client = ?").run(name);
+    dbKeepDelivery(name);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
@@ -987,9 +1000,11 @@ export function dbPurgeAccountCache(ttlHours: number): number {
 export interface AccountSearchSummary {
   id: string; name: string; status: string;
   total: number; checked: number; found: number; totalHits: number;
-  createdAt: string; updatedAt: string;
+  createdAt: string; updatedAt: string; error: string | null;
 }
 export interface AccountSearchFull extends AccountSearchSummary {
+  /** Companies nobody could look up, and why. Not "not hiring". */
+  unchecked: Array<{ input: string; why: string }>;
   params: { companies?: string[]; search?: Record<string, unknown>; maxPages?: number };
   hits: unknown[];
   error: string | null;
@@ -1065,6 +1080,13 @@ export function dbRecordDelivery(target: string, ok: boolean, note = ""): void {
   const prev = (() => { try { return JSON.parse(getMeta(key) ?? "null") as DeliveryHealth | null; } catch { return null; } })();
   const failures = ok ? 0 : ((prev && !prev.ok ? prev.failures : 0) + 1);
   setMeta(key, JSON.stringify({ target, ok, note: note.slice(0, 200), at: new Date().toISOString(), failures }));
+}
+/** Forget what is known about a monitor's webhooks, except the ones it still uses: a warning about an
+ *  address that is gone never clears by itself, and teaches people to ignore warnings. */
+export function dbKeepDelivery(client: string, targets: string[] = []): void {
+  const keep = new Set(targets.map((t) => "deliver:" + t));
+  for (const { k } of db.prepare("SELECT k FROM meta WHERE k = ? OR substr(k, 1, ?) = ?").all(`deliver:${client}`, `deliver:${client} to `.length, `deliver:${client} to `) as { k: string }[])
+    if (!keep.has(k)) db.prepare("DELETE FROM meta WHERE k = ?").run(k);
 }
 export function dbDeliveryHealth(): DeliveryHealth[] {
   const rows = db.prepare("SELECT k, v FROM meta WHERE k LIKE 'deliver:%'").all() as { k: string; v: string }[];
@@ -1144,7 +1166,7 @@ export function dbDeliveryBacklog(): { owners: DeliveryBacklog[]; total: number 
   for (const r of db.prepare(
     `SELECT COALESCE(client, 'check ' || substr(COALESCE(check_id,'?'), 1, 8)) AS owner,
             COUNT(*) AS n, MIN(created_at) AS oldest
-       FROM signals WHERE delivered IS NULL OR delivered = 0
+       FROM signals WHERE (delivered IS NULL OR delivered = 0) AND dismissed = 0
       GROUP BY owner ORDER BY n DESC LIMIT 20`).all() as unknown as Array<{ owner: string; n: number; oldest: string | null }>)
     owners.push({ owner: r.owner, kind: "signals", n: r.n, oldest: r.oldest });
   for (const r of db.prepare(
@@ -1160,9 +1182,16 @@ export function dbDeliveryBacklog(): { owners: DeliveryBacklog[]; total: number 
   // Owners are not few: every one-off check with undelivered signals is its own owner, and they
   // accumulate. Two separate queries, so the headline is always the truth and the list is a top-20.
   const n = (sql: string) => (db.prepare(sql).get() as { c: number }).c;
-  const total = n("SELECT COUNT(*) AS c FROM signals WHERE delivered IS NULL OR delivered = 0")
+  const total = n("SELECT COUNT(*) AS c FROM signals WHERE (delivered IS NULL OR delivered = 0) AND dismissed = 0")
     + n("SELECT COUNT(*) AS c FROM matches WHERE delivered IS NULL OR delivered = 0");
   return { owners: owners.sort((a, b) => b.n - a.n), total };
+}
+
+/** One-off signal checks that are over and still have signals their webhook never accepted. */
+export function dbChecksToDeliver(): Array<{ id: string; webhook: string }> {
+  return (db.prepare(`SELECT id, params FROM signal_checks WHERE status IN ('done', 'stopped', 'error')
+      AND id IN (SELECT check_id FROM signals WHERE check_id IS NOT NULL AND delivered = 0 AND dismissed = 0)`).all() as { id: string; params: string }[])
+    .map((r) => { let webhook = ""; try { webhook = String(JSON.parse(r.params)?.webhook ?? ""); } catch { /* none */ } return { id: r.id, webhook }; });
 }
 
 export function dbSignalsForCheckDomain(checkId: string, domain: string): { count: number; types: string[] } {
@@ -1182,13 +1211,14 @@ const finishAccountSearch = db.prepare(
   `UPDATE account_searches SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`,
 );
 /** Mark a search done/stopped/error (results were already persisted by dbAccountProgress). */
-export function dbFinishAccountSearch(id: string, status: string, error?: string | null): void {
+export function dbFinishAccountSearch(id: string, status: string, error?: string | null, unchecked?: Array<{ input: string; why: string }>): void {
   finishAccountSearch.run(status, error ?? null, id);
+  if (unchecked) db.prepare("UPDATE account_searches SET unchecked = ? WHERE id = ?").run(JSON.stringify(unchecked), id);
 }
 
 /** List saved searches (newest first), optionally filtered by a name substring. No heavy payloads. */
 export function dbListAccountSearches(q?: string): AccountSearchSummary[] {
-  const base = `SELECT id, name, status, total, checked, found, total_hits AS totalHits,
+  const base = `SELECT id, name, status, total, checked, found, total_hits AS totalHits, error,
                 created_at AS createdAt, updated_at AS updatedAt FROM account_searches`;
   const rows = q
     ? db.prepare(`${base} WHERE name LIKE ? ORDER BY created_at DESC`).all(`%${q}%`)
@@ -1199,7 +1229,7 @@ export function dbListAccountSearches(q?: string): AccountSearchSummary[] {
 /** Full saved search incl. params + the results array (for the detail view + export). */
 export function dbGetAccountSearch(id: string): AccountSearchFull | null {
   const r = db.prepare(
-    `SELECT id, name, params, status, total, checked, found, total_hits AS totalHits, hits, error,
+    `SELECT id, name, params, status, total, checked, found, total_hits AS totalHits, hits, error, unchecked,
             created_at AS createdAt, updated_at AS updatedAt FROM account_searches WHERE id = ?`,
   ).get(id) as Record<string, unknown> | undefined;
   if (!r) return null;
@@ -1209,7 +1239,7 @@ export function dbGetAccountSearch(id: string): AccountSearchFull | null {
     id: r.id as string, name: r.name as string, status: r.status as string,
     total: r.total as number, checked: r.checked as number, found: r.found as number,
     totalHits: r.totalHits as number, createdAt: r.createdAt as string, updatedAt: r.updatedAt as string,
-    params: safeJson(r.params, {}), error: (r.error as string) ?? null,
+    params: safeJson(r.params, {}), error: (r.error as string) ?? null, unchecked: safeJson(r.unchecked ?? "[]", []),
     // Hits come from account_search_hits now. The legacy blob is still read when that table has
     // nothing for this run, so a row written by an older build still renders. (`?? []` would never
     // fall through — dbAccountSearchHits returns an empty array, not null.)
@@ -1241,7 +1271,7 @@ export function dbDeleteAccountSearch(id: string): void {
 /** How many jobs are older than `days` (by posted_at, falling back to seen_at). */
 export function dbCountOldJobs(days: number): number {
   const row = db.prepare(
-    "SELECT COUNT(*) c FROM raw_jobs WHERE julianday(COALESCE(posted_at, seen_at)) < julianday(datetime('now', ?))",
+    "SELECT COUNT(*) c FROM raw_jobs WHERE COALESCE(starred, 0) = 0 AND julianday(COALESCE(posted_at, seen_at)) < julianday(datetime('now', ?))",
   ).get(`-${days} days`) as { c: number };
   return row.c;
 }
@@ -1254,7 +1284,8 @@ export function dbCountOldJobs(days: number): number {
  *  straddling a day boundary could delete a child row whose parent the last statement then spared. */
 export function dbPurgeOldJobs(days: number): number {
   const ids = (db.prepare(
-    "SELECT id FROM raw_jobs WHERE julianday(COALESCE(posted_at, seen_at)) < julianday(datetime('now', ?))",
+    // A job you starred is one you asked to keep.
+    "SELECT id FROM raw_jobs WHERE COALESCE(starred, 0) = 0 AND julianday(COALESCE(posted_at, seen_at)) < julianday(datetime('now', ?))",
   ).all(`-${days} days`) as { id: string }[]).map((r) => r.id);
   if (!ids.length) return 0;
   let deleted = 0;
@@ -1264,6 +1295,7 @@ export function dbPurgeOldJobs(days: number): number {
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
       const ph = chunk.map(() => "?").join(",");
+      db.prepare(`INSERT OR REPLACE INTO purged_jobs (dedup_key) SELECT dedup_key FROM raw_jobs WHERE dedup_key IS NOT NULL AND id IN (${ph})`).run(...chunk);
       db.prepare(`DELETE FROM matches WHERE job_id IN (${ph})`).run(...chunk);
       db.prepare(`DELETE FROM job_origins WHERE job_id IN (${ph})`).run(...chunk);
       // parity with the single/bulk delete paths — else purged jobs leak orphan tech rows
@@ -1498,13 +1530,15 @@ export function dbUnverifiedStale(staleDays = 14): Array<{ originKey: string | n
 }
 
 /** Counts for the dashboard status filter (open vs closed across visible matches in scope). */
-export function dbStatusCounts(client?: string, clients?: string[]): { open: number; closed: number } {
+/** Adds the "Hide it" cutoff to a query over `j`, so the totals count what the list shows. */
+export const hiddenByAgeSql = (days?: number): string => days ? ` AND julianday(COALESCE(j.posted_at, j.seen_at)) >= julianday(datetime('now', '-${Math.max(1, Math.trunc(days))} days'))` : "";
+export function dbStatusCounts(client?: string, clients?: string[], hideOlderThanDays?: number): { open: number; closed: number } {
   let w = "", p: string[] = [];
   if (client) { w = "AND m.client = ?"; p = [client]; }
   else if (clients) { w = "AND m.client IN (" + (clients.length ? clients.map(() => "?").join(",") : "?") + ")"; p = clients.length ? clients : [""]; }
   const row = db.prepare(
     `SELECT COUNT(DISTINCT CASE WHEN j.status='open' THEN j.id END) o, COUNT(DISTINCT CASE WHEN j.status='closed' THEN j.id END) c
-     FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}`).get(...p) as { o: number; c: number };
+     FROM matches m JOIN raw_jobs j ON j.id=m.job_id WHERE m.dismissed=0 ${w}${hiddenByAgeSql(hideOlderThanDays)}`).get(...p) as { o: number; c: number };
   return { open: row.o ?? 0, closed: row.c ?? 0 };
 }
 /** Rename a client across config + matches (keeps its history). Atomic: a crash mid-rename must not
@@ -1521,7 +1555,10 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
     db.prepare("UPDATE raw_jobs SET origin_key = replace(origin_key, ?, ?) WHERE instr(origin_key, ?) > 0").run(from, to, from);
     db.prepare("UPDATE raw_jobs SET origin_key = substr(origin_key, 1, instr(origin_key, '@')) || ? WHERE instr(origin_key, '|') = 0 AND substr(origin_key, instr(origin_key, '@') + 1) = ?").run(newName, oldName);
     for (const t of ["source_fetches", "deep_reads"]) db.prepare(`UPDATE OR REPLACE ${t} SET key = replace(key, ?, ?) WHERE instr(key, ?) > 0`).run(from, to, from);
-    db.prepare("UPDATE fetch_runs SET client = ? WHERE client = ?").run(newName, oldName);
+    dbKeepDelivery(oldName);
+    for (const t of ["fetch_runs", "signals", "slow_queue"]) db.prepare(`UPDATE ${t} SET client = ? WHERE client = ?`).run(newName, oldName);
+    db.prepare("UPDATE OR IGNORE signals SET dedup_key = substr(dedup_key, 1, length(dedup_key) - length(?)) || ? WHERE client = ? AND substr(dedup_key, -length(?)) = ?")
+      .run(`|${oldName}`, `|${newName}`, newName, `|${oldName}`, `|${oldName}`);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
@@ -1709,11 +1746,14 @@ export function dbHealth(): Record<string, unknown> {
 
 // ---- Technologies: dictionary lookup + per-job detections ----
 /** Typeahead over the dictionary (by popularity), for the filter picker. */
-export function dbTechSearch(q: string, limit = 20): Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> {
+export function dbTechSearchCount(q: string): number {
+  return (db.prepare("SELECT COUNT(*) c FROM technologies WHERE name LIKE ?").get(`%${q}%`) as { c: number }).c;
+}
+export function dbTechSearch(q: string, limit = 20, offset = 0): Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }> {
   const like = `%${q}%`;
   return db.prepare(
-    `SELECT id, name, category, companies_count AS companies, jobs_count AS jobs FROM technologies WHERE name LIKE ? ORDER BY (LOWER(name) = LOWER(?)) DESC, companies_count DESC, name ASC LIMIT ?`,
-  ).all(like, q, Math.min(limit, 50)) as Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }>;
+    `SELECT id, name, category, companies_count AS companies, jobs_count AS jobs FROM technologies WHERE name LIKE ? ORDER BY (LOWER(name) = LOWER(?)) DESC, companies_count DESC, name ASC, id ASC LIMIT ? OFFSET ?`,
+  ).all(like, q, Math.min(limit, 200), offset) as Array<{ id: number; name: string; category: string | null; companies: number; jobs: number }>;
 }
 /** Names of the technologies detected on one job (for the detail drawer). */
 export function dbJobTechnologies(jobId: string): string[] {
@@ -1800,6 +1840,12 @@ export function dbInsertSignal(s: SignalRow): boolean {
   );
   return Number(r.changes) > 0;
 }
+const signalsOf = db.prepare("SELECT dedup_key k FROM signals WHERE domain = ? AND client IS ?");
+/** Does this monitor already have the event, under any of the keys it may have been stored with? */
+export function dbHasSignal(client: string | null, domain: string, keys: string[]): boolean {
+  const mine = new Set(keys.flatMap((k) => [k, `${k}|${client}`]));
+  return (signalsOf.all(domain, client) as Array<{ k: string }>).some((r) => mine.has(r.k));
+}
 /** Re-sync signals.category / signals.evidence_rank from src/signals/taxonomy.ts. Idempotent and
  *  cheap (one indexed UPDATE per known type), run at boot — so editing the type→category map
  *  re-labels ALL history, and a type the map no longer knows falls back to the "other" category
@@ -1861,7 +1907,7 @@ export function dbListSignals(f: SignalFilter): { total: number; items: Array<Re
   if (f.domain) { w.push("domain = ?"); p.push(f.domain); }
   if (f.types?.length) { w.push(`type IN (${f.types.map(() => "?").join(",")})`); p.push(...f.types); }
   if (f.categories?.length) { w.push(`category IN (${f.categories.map(() => "?").join(",")})`); p.push(...f.categories); }
-  if (f.q) { w.push("(company LIKE ? OR domain LIKE ? OR title LIKE ?)"); const like = `%${f.q}%`; p.push(like, like, like); }
+  if (f.q) { w.push(`(${SIGNAL_COMPANY_SQL} LIKE ? OR domain LIKE ? OR title LIKE ?)`); const like = `%${f.q}%`; p.push(like, like, like); }
   // Compare on the DATE (not the raw timestamp): the event date is a mix of date-only strings
   // (observed_at from filings) and full timestamps (created_at fallback, "YYYY-MM-DD HH:MM:SS"), so a
   // raw `<= until` wrongly drops same-day-as-until rows that carry a time component. date() normalizes
@@ -1955,8 +2001,9 @@ function collapsedSignals(clause: string, p: (string | number)[], f: SignalFilte
   }
   return { total, items: rows };
 }
-export function dbDismissSignal(id: number, dismissed = true): boolean {
-  return Number(db.prepare("UPDATE signals SET dismissed = ? WHERE id = ?").run(dismissed ? 1 : 0, id).changes) > 0;
+export function dbDismissSignals(ids: number[], dismissed = true): boolean {
+  if (!ids.length) return false;
+  return Number(db.prepare(`UPDATE signals SET dismissed = ? WHERE id IN (${ids.map(() => "?").join(",")})`).run(dismissed ? 1 : 0, ...ids).changes) > 0;
 }
 /** CURRENT signals (present state), not the diff feed: every domain currently flagged for a producer,
  *  one row per (domain, producer), newest check first, with the company name resolved. Powers the
@@ -2019,7 +2066,7 @@ export function dbSignalStats(f: { client?: string; grouped?: boolean }): {
   const one = (sql: string) => (db.prepare(sql).get(...p) as { c: number }).c;
   const total = one(`SELECT COUNT(*) c FROM ${src}`);
   const last24h = one(`SELECT COUNT(*) c FROM ${src} WHERE created_at >= datetime('now','-1 day')`);
-  const companies = one(`SELECT COUNT(DISTINCT COALESCE(company, domain)) c FROM ${src}`);
+  const companies = one(`SELECT COUNT(DISTINCT COALESCE(NULLIF(domain, ''), company)) c FROM ${src}`);
   // Per-signal-type breakdown: total + last-24h count for every type that has at least one live signal.
   const byType = db.prepare(
     `SELECT type,
@@ -2563,6 +2610,20 @@ export function upsertJob(j: RawJob): boolean {
   }
   return res.changes > 0;
 }
+const purgedJob = db.prepare("SELECT 1 FROM purged_jobs WHERE dedup_key = ?");
+/** Was this posting deleted for its age? The employer may well still list it, and storing it again made
+ *  it "new": back on the dashboard and sent to the webhook a second time. */
+export function dbWasPurged(j: RawJob): boolean {
+  return !!purgedJob.get((j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase());
+}
+const storedJob = db.prepare("SELECT id, source, seen_at < datetime('now', '-7 days') AS old FROM raw_jobs WHERE dedup_key = ? OR id = ? ORDER BY id = ? DESC LIMIT 1");
+const storedMatch = db.prepare("SELECT 1 FROM matches WHERE job_id = ? AND client = ?");
+/** The row a posting is stored under, when that row came from a hiring.cafe search as well. */
+export function dbStoredJob(j: RawJob): { id: string; old: boolean; hasMatch(client: string): boolean } | null {
+  const dk = (j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase();
+  const r = storedJob.get(dk, j.id, j.id) as { id: string; source: string; old: number } | undefined;
+  return r?.source === "hiringcafe" ? { id: r.id, old: !!r.old, hasMatch: (c) => !!storedMatch.get(r.id, c) } : null;
+}
 // Technology tagger, injected after boot to avoid a circular import (techDetect imports db).
 let tagTech: ((jobId: string, text: string) => number) | null = null;
 export function registerTechTagger(fn: (jobId: string, text: string) => number): void { tagTech = fn; }
@@ -2712,6 +2773,13 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
   const delOrigins = db.prepare("DELETE FROM job_origins WHERE job_id = ?");
   const delFtsRow = db.prepare("DELETE FROM jobs_fts WHERE job_id = ?");
 
+  const inherit = db.prepare(`UPDATE raw_jobs SET
+      starred = MAX(COALESCE(starred, 0), COALESCE((SELECT starred FROM raw_jobs WHERE id = ?), 0)),
+      (company, domain) = (SELECT COALESCE(NULLIF(raw_jobs.company, ''), d.company), COALESCE(NULLIF(raw_jobs.domain, ''), d.domain, '') FROM raw_jobs d WHERE d.id = ?)
+    WHERE id = ?`);
+  const inheritText = db.prepare(`UPDATE raw_jobs SET (raw, description) = (SELECT d.raw, d.description FROM raw_jobs d WHERE d.id = ?)
+    WHERE id = ? AND COALESCE(description, '') = '' AND EXISTS (SELECT 1 FROM raw_jobs d WHERE d.id = ? AND COALESCE(d.description, '') <> '')`);
+  const touched = new Set<string>();
   let groupCount = 0, removed = 0;
   db.exec("BEGIN");
   try {
@@ -2721,6 +2789,9 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
       grp.sort((a, b) => (rank(a) - rank(b)) || (a.seen_at < b.seen_at ? -1 : 1));
       const keepId = grp[0]!.id;
       for (const dup of grp.slice(1)) {
+        // What only the other copy knew comes along: your star, the full description, the company.
+        inherit.run(dup.id, dup.id, keepId);
+        if (Number(inheritText.run(dup.id, keepId, dup.id).changes)) touched.add(keepId);
         repoint.run(keepId, dup.id); // move matches we can onto the survivor (UNIQUE collisions ignored)
         delMatches.run(dup.id);       // drop any that collided (survivor already has that client's match)
         repointTech.run(keepId, dup.id); delTech.run(dup.id);       // tech attribution → survivor, no orphans
@@ -2729,6 +2800,7 @@ export function dbDedupeJobs(): { groups: number; removed: number } {
         delJob.run(dup.id);
         removed++;
       }
+      ftsSyncFromRow(keepId);
     }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
@@ -3139,7 +3211,8 @@ export function queryMatches(opts: MatchFilter = {}): Array<Record<string, unkno
 }
 
 // ───────────────────────── Companies view (hiring-signal rollup + score) ─────────────────────────
-export interface CompanyFilter { client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
+export interface CompanyFilter {
+  hideOlderThanDays?: number; client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number }
 // `company` must be QUALIFIED. Bare `company` is ambiguous here — raw_jobs and company_domains both
 // have a column by that name, and the SELECT adds a third as an output alias — so SQLite rejected the
 // whole statement with "ambiguous column name: company" and sorting any of the three company tables
@@ -3162,7 +3235,7 @@ function companyBase(f: CompanyFilter): { clause: string; params: P } {
   else if (f.clients) { if (!f.clients.length) w.push("1=0"); else { w.push("m.client IN (" + f.clients.map(() => "?").join(",") + ")"); for (const c of f.clients) p.push(c); } }
   { const sf = domainFlagExists(f.signalFlags ?? [], "j"); if (sf) { w.push(sf.clause); for (const x of sf.params) p.push(x); } } // "Company signal" filter
   if (f.q) { w.push("(j.company LIKE ? OR j.domain LIKE ?)"); const t = `%${f.q}%`; p.push(t, t); } // search box
-  return { clause: "WHERE " + w.join(" AND "), params: p };
+  return { clause: "WHERE " + w.join(" AND ") + hiddenByAgeSql(f.hideOlderThanDays), params: p };
 }
 export function dbCompaniesCount(f: CompanyFilter): number {
   const { clause, params } = companyBase(f);
@@ -3345,8 +3418,10 @@ export function dbUpdateJob(id: string, fields: Record<string, unknown>): boolea
   }
   if (!sets.length) return false;
   vals.push(id);
+  if ("status" in fields) { sets.push("closed_at = CASE WHEN ? = 'closed' THEN COALESCE(closed_at, datetime('now')) ELSE NULL END"); vals.splice(-1, 0, (fields.status as string) ?? null); }
   const changed = Number(db.prepare(`UPDATE raw_jobs SET ${sets.join(", ")} WHERE id = ?`).run(...vals).changes) > 0;
   if (changed) ftsSyncFromRow(id); // keep the search index current with admin edits
+  if (changed && ("title" in fields || "description" in fields)) retagTech(id);
   return changed;
 }
 /** Delete one job + its matches. */
@@ -3373,8 +3448,7 @@ export function dbDeleteJob(id: string): boolean {
  *  A filter (incl. "delete everything") deletes SET-BASED — one DELETE per child table — instead of
  *  looping per id. node:sqlite is synchronous and single-connection, so a per-row loop over 200k+ jobs
  *  (5 statements each = ~1M executions) blocks the event loop for minutes and freezes the whole UI.
- *  One statement per table clears the same rows in well under a second. Children + FTS go first (their
- *  subquery still resolves against raw_jobs), raw_jobs last. */
+ *  One statement per table clears the same rows in well under a second. */
 export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter }): number {
   // Explicit id selection (a bounded page / multi-select) → per-row loop is fine and keeps the exact count.
   if (opts.ids?.length) {
@@ -3396,7 +3470,7 @@ export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter
   }
   if (!opts.filter) return 0;
   const { clause, params } = adminWhere(opts.filter);
-  const n = (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
+  let n = (db.prepare(`SELECT COUNT(*) c FROM raw_jobs j ${clause}`).get(...params) as { c: number }).c;
   if (!n) return 0;
   db.exec("BEGIN");
   try {
@@ -3406,12 +3480,15 @@ export function dbBulkDeleteJobs(opts: { ids?: string[]; filter?: AdminJobFilter
       if (ftsReady) db.exec("DELETE FROM jobs_fts;");
       db.exec("DELETE FROM raw_jobs;");
     } else {
-      const sub = `SELECT j.id FROM raw_jobs j ${clause}`;
-      db.prepare(`DELETE FROM matches WHERE job_id IN (${sub})`).run(...params);
-      db.prepare(`DELETE FROM job_origins WHERE job_id IN (${sub})`).run(...params);
-      db.prepare(`DELETE FROM job_technologies WHERE job_id IN (${sub})`).run(...params);
-      if (ftsReady) db.prepare(`DELETE FROM jobs_fts WHERE job_id IN (${sub})`).run(...params);
-      db.prepare(`DELETE FROM raw_jobs WHERE id IN (${sub})`).run(...params);
+      // Decide once which jobs these are. The filter can read the very tables being emptied (who matched
+      // it, its technologies, the search index), so asking again after each delete found nothing left,
+      // and the jobs themselves stayed behind while being reported as deleted.
+      db.exec("CREATE TEMP TABLE IF NOT EXISTS doomed (id TEXT PRIMARY KEY); DELETE FROM doomed");
+      db.prepare(`INSERT INTO doomed SELECT j.id FROM raw_jobs j ${clause}`).run(...params);
+      for (const t of ["matches", "job_origins", "job_technologies", ...(ftsReady ? ["jobs_fts"] : [])])
+        db.exec(`DELETE FROM ${t} WHERE job_id IN (SELECT id FROM doomed)`);
+      n = Number(db.prepare("DELETE FROM raw_jobs WHERE id IN (SELECT id FROM doomed)").run().changes);
+      db.exec("DELETE FROM doomed");
     }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }

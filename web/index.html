@@ -200,7 +200,7 @@
         <li><b>Fetch New Jobs</b> pulls fresh postings now for the selected tab. It searches across all results, so it can take a few minutes. A 5-minute cooldown prevents over-running — you can override with a warning.</li>
         <li><b>Posted</b> shows the age when it's available; some listings don't include one, shown as “—”. Use <b>Posted within</b> to filter by freshness.</li>
         <li><b>Editing</b> a monitor and saving re-checks stored jobs against the new rules. <b>Deleting</b> one removes it and its matches; jobs other monitors still match are kept.</li>
-        <li><b>Webhook</b> (set per monitor) POSTs new matches to your URL in batches — never old/historical jobs, and never duplicates.</li>
+        <li><b>Webhook</b> (set per monitor) POSTs new matches to your URL in batches. Jobs already stored when you create the monitor are not sent.</li>
         <li><b>Settings</b> lets you auto-hide or delete jobs once they're old, and cap webhook batch size.</li>
       </ul>
     </div>
@@ -378,8 +378,8 @@
     <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <button type="button" class="tip" aria-label="More information" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</button></div>
     <div class="field"><div class="chkrow" id="fSignals"><span class="hint">Loading signal types…</span></div></div>
     <div class="field" id="fWebhookField">
-      <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <button type="button" class="tip" aria-label="More information" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</button></label>
-      <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
+      <label>Notify me <span class="hint">webhook (Zapier, Make, your own) — blank = dashboard only</span> <button type="button" class="tip" aria-label="More information" data-tip="With a URL, new matches POST there in batches as they're found (never jobs that were stored before the monitor existed). Use Test to send a sample.">i</button></label>
+      <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.zapier.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
       <details class="wl-routes"><summary>Route specific signals elsewhere <span class="hint">optional — send some signal types to a different webhook</span></summary>
         <div id="fSigRoutes"></div></details>
     </div>
@@ -473,11 +473,13 @@
         <div><h3 id="acDName"></h3><span id="acDStatus"></span></div>
         <div class="ac-detail-actions">
           <button class="btn danger" id="acStop" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
-          <button class="btn" id="acDownload" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
+          <button class="btn" id="acAgain" type="button" style="display:none">Run again</button>
+          <button class="btn" id="acDownload" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> <span id="acDownloadLbl">Export CSV</span></button>
           <button class="btn danger" id="acDelete" type="button">Delete</button>
         </div>
       </div>
 
+      <div id="acWarn" class="ac-warn" hidden></div>
       <div class="sec">Search parameters</div>
       <div id="acParams" class="ac-params"></div>
 
@@ -536,7 +538,7 @@
     <div class="g-note">The builder shows a live <b>"Next run"</b> so you always know when it'll fire next.</div>
 
     <div class="g-sec-title">Webhooks &amp; delivery</div>
-    <div class="g-note">A monitor can POST new matches and signals to a URL you set (Zapier, Make, your own endpoint). <b>Realtime</b> sends each batch as it's found; <b>scheduled</b> batches them into a digest. You can also route specific signal families to different webhooks. Only <b>new</b> events are sent — never old jobs, never duplicates.</div>
+    <div class="g-note">A monitor can POST new matches and signals to a URL you set (Zapier, Make, your own endpoint). <b>Realtime</b> sends each batch as it's found; <b>scheduled</b> batches them into a digest. You can also route specific signal families to different webhooks. Only <b>new</b> events are sent. After a crash one batch can arrive twice, so use <code>id</code> or <code>signal_id</code> to skip repeats.</div>
 
     <div class="g-sec-title">Glossary</div>
     <div class="g-gloss" id="guideGlossary"></div>
@@ -791,7 +793,7 @@
              activity" is ticked. Sits with the signal it belongs to; Settings holds the default. -->
         <div class="field sc-adregion" id="scAdRegion" style="display:none"></div>
 
-        <div class="sec">Deliver <span class="hint">optional — POST every signal found to a webhook (Slack/Zapier/CRM)</span></div>
+        <div class="sec">Deliver <span class="hint">optional — POST every signal found to a webhook (Zapier, Make, your CRM)</span></div>
         <div class="field"><input type="url" id="scWebhook" aria-label="Webhook URL for this signal check" placeholder="https://hooks.example.com/… (blank = dashboard + CSV only)" style="width:100%" /></div>
 
         <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
@@ -1033,7 +1035,7 @@
     <div class="field">
       <label>Max jobs per webhook POST <button type="button" class="tip" aria-label="More information" data-tip="When new matches are sent to a search's webhook, they're split into requests of at most this many jobs.">i</button></label>
       <input type="number" id="setBatch" min="0" max="10000" style="max-width:120px"/>
-      <div class="guide">New matches POST to a search's webhook in batches of this size, so a big backlog never lands as one giant request. <b>0 = no limit</b> (everything in one POST). Each request carries <code>X-HyperSignal-Event</code>, <code>-Client</code>, <code>-Batch</code> (e.g. 2/5) and <code>-Count</code> headers, plus a per-job <code>first_seen_at</code> timestamp (reliable even when <code>posted_at</code> is missing). A failed batch stops delivery and retries next cycle — so no duplicates.</div>
+      <div class="guide">New matches POST to a search's webhook in batches of this size, so a big backlog never lands as one giant request. <b>0 = no limit</b> (everything in one POST). Each request carries <code>X-HyperSignal-Event</code>, <code>-Client</code>, <code>-Batch</code> (e.g. 2/5) and <code>-Count</code> headers, plus a per-job <code>first_seen_at</code> timestamp (reliable even when <code>posted_at</code> is missing). A batch that fails is sent again within the hour. If the app is cut off right after sending, that batch can arrive twice, so use each job's <code>id</code> to skip repeats.</div>
     </div>
   </div>
   <footer>

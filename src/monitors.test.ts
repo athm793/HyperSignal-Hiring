@@ -147,3 +147,31 @@ test("a fetch already running judges what it finds by the settings as they are n
   assert.deepEqual(matched("m"), ["f0"]);
   assert.deepEqual(matched("gone"), []);
 });
+
+test("editing a word to leave out during a fetch keeps what hiring.cafe vouched for, and a known posting still answers a search", async () => {
+  const lead = (i: number) => ({ id: `s${i}`, source: "hiringcafe", externalId: `s${i}`, title: `Head of Revenue ${i}`, company: "Acme", location: null, state: null, remote: false, url: `https://acme.com/s${i}`, postedAt: null, domain: "acme.com", raw: null });
+  const mine = { keywords: ["sales leader"] };
+  await call("POST", "/api/clients", cfg("m", mine)); await idle();
+  const { materializeSources } = await import("./materialize.ts");
+  const source = () => materializeSources(getClients()[0]!).find((x) => x.type === "hiringcafe")!;
+  const real = registry.hiringcafe!;
+  let during = async () => { await call("PUT", "/api/clients/m", cfg("m", { ...mine, exclude: ["intern"] })); };
+  registry.hiringcafe = async () => { await during(); return [lead(1), lead(2)]; };
+  try {
+    await runSource("m", source(), getClients());
+    assert.deepEqual(matched("m"), ["s1", "s2"]);
+    db.exec("DELETE FROM matches"); during = async () => {};
+    db.exec("UPDATE raw_jobs SET seen_at = datetime('now', '-30 days') WHERE id = 's2'");
+    await runSource("m", source(), getClients());
+    assert.deepEqual((db.prepare("SELECT job_id, delivered FROM matches ORDER BY job_id").all() as object[]).map((r) => ({ ...r })), [{ job_id: "s1", delivered: 0 }, { job_id: "s2", delivered: 1 }]);
+    db.exec("UPDATE matches SET dismissed = 1"); await runSource("m", source(), getClients());
+    assert.deepEqual(matched("m"), []);
+  } finally { registry.hiringcafe = real; }
+});
+
+test("a webhook name that is not in .env is refused on save and on Test, not silently sent nowhere", async () => {
+  delete process.env.NO_HOOK;
+  const r = await call("POST", "/api/clients", cfg("m", {}, { delivery: { webhook_url: "${NO_HOOK}" } }));
+  assert.equal(r.status, 400); assert.match(r.json.error, /\$\{NO_HOOK\} is not set in \.env/);
+  assert.match((await call("POST", "/api/test-webhook", { url: "https://h.example/${NO_HOOK}" })).json.error, /not set/);
+});

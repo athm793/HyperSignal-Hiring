@@ -363,10 +363,31 @@ export async function netFetch(url: string, init: RequestInit = {}, opts: { anyS
     finally { if (opts.allowance && startedAt) opts.allowance.left -= performance.now() - startedAt; }
   };
   if (!proxiesOn()) return direct();
-  return done(throughPool(url, init, opts, clock, direct));
+  return done(throughPool(url, init, opts, clock, () => { const signal = clock(); return fetch(url, signal ? { ...init, signal } : init); }));
 }
 /** Time several requests share, such as the hops of a redirect. Waiting for a proxy does not use it up. */
 export interface Allowance { left: number }
+
+/** The proxy is busy until the page has been read, not only until it starts arriving. A caller that never
+ *  reads a large one gives the slot back when its time is up. */
+function holdUntilRead(res: Response, exit: Exit, signal?: AbortSignal | null): Response {
+  let held = true;
+  const free = () => { if (!held) return; held = false; clearTimeout(limit); signal?.removeEventListener("abort", free); release(exit); };
+  const limit = setTimeout(free, 60_000); limit.unref?.();
+  if (!res.body) { free(); return res; }
+  signal?.addEventListener("abort", free);
+  const from = res.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(to) {
+      try { const { done, value } = await from.read(); if (done) { free(); to.close(); } else to.enqueue(value); }
+      catch (e) { free(); to.error(e); }
+    },
+    cancel(why) { free(); return from.cancel(why); },
+  }, new ByteLengthQueuingStrategy({ highWaterMark: 1 << 20 }));   // reads ahead, so a page nobody opens still finishes
+  const out = new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  Object.defineProperties(out, { url: { value: res.url }, redirected: { value: res.redirected } });
+  return out;
+}
 
 async function throughPool(url: string, init: RequestInit, opts: { anySite?: boolean }, clock: () => AbortSignal | null, direct: () => Promise<Response>): Promise<Response> {
   const stop = stopCheck();
@@ -381,16 +402,17 @@ async function throughPool(url: string, init: RequestInit, opts: { anySite?: boo
     if (!exit) break;
     tried.add(exit);
     if (i === 0) signal = clock() ?? signal;   // one allowance for all the tries
+    let handedOn = false;
     try {
       const res = await fetchVia(exit, url, { ...init, signal }, opts.anySite, true);
-      if (res.status !== 403 && res.status !== 429) { exit.succeeded(); void last?.body?.cancel().catch(() => {}); return res; }
+      if (res.status !== 403 && res.status !== 429) { exit.succeeded(); void last?.body?.cancel().catch(() => {}); handedOn = true; return holdUntilRead(res, exit, signal); }
       exit.refusedBy(site);
       void last?.body?.cancel().catch(() => {});
       last = res;
     } catch (e) {
       lastErr = e;
       if (signal?.aborted) throw e;   // the caller's time is up: another try could not finish
-    } finally { release(exit); }
+    } finally { if (!handedOn) release(exit); }
   }
   if (last) return last;
   if (!proxiesOn()) return direct();   // the list was emptied or switched off while this waited

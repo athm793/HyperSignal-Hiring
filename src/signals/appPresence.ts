@@ -118,13 +118,13 @@ export const appPresenceProducer: SignalProducer = {
     try {
       type ItunesApp = { trackId: number; trackName: string; sellerName: string; currentVersionReleaseDate?: string; trackViewUrl?: string };
       let hit: ItunesApp | undefined;
-      let anyOk = false;
+      let answered = 0;
       for (const cc of fronts) {
         const res = await netFetch(`https://itunes.apple.com/search?term=${encodeURIComponent(company)}&entity=software&country=${cc}&limit=10`, {
           headers: { "User-Agent": UA },
         }, { timeoutMs: 10000 });
         if (!res.ok) continue;
-        anyOk = true;
+        answered++;
         const data = await res.json() as { results?: ItunesApp[] };
         // OWNERSHIP IS A PROPERTY OF THE SELLER, NOT OF THE APP'S TITLE.
         //
@@ -147,11 +147,13 @@ export const appPresenceProducer: SignalProducer = {
         hit = pickCompanyApp(company, data.results ?? []);
         if (hit) break; // found in one storefront — no need to try the rest
       }
-      if (anyOk) {
+      if (answered) {
         // Definitive only if we FOUND one, or we actually searched a storefront this company belongs
         // to. Otherwise "not in the US store" says nothing about a company we can't place — leaving
         // measured.ios false keeps the prior state and reports nothing (the indeterminate contract).
-        measured.ios = !!hit || hinted;
+        // ...and every one of those storefronts answered: the one that did not may be where the app is.
+        const all = answered === fronts.length;
+        measured.ios = !!hit || (hinted && all);
         if (hit) {
           const updated = hit.currentVersionReleaseDate ? hit.currentVersionReleaseDate.slice(0, 10) : null;
           facts["iOS app"] = hit.trackName + (updated ? ` (updated ${updated})` : "");
@@ -163,7 +165,7 @@ export const appPresenceProducer: SignalProducer = {
           state["iosSeller"] = hit.sellerName ?? "";
           if (updated) state["iosUpdated"] = updated;
           if (hit.trackViewUrl) state["iosUrl"] = hit.trackViewUrl;
-        } else facts["iOS app"] = hinted ? `none in the ${fronts.join("/")} App Store` : "none in the US App Store — this company's region is unknown, so other stores weren't checked";
+        } else facts["iOS app"] = !all ? "one of the App Stores did not answer, so this is not settled" : hinted ? `none in the ${fronts.join("/")} App Store` : "none in the US App Store — this company's region is unknown, so other stores weren't checked";
       }
     } catch { facts["iOS app"] = "lookup failed"; }
 

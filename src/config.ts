@@ -182,9 +182,18 @@ export function validateClient(raw: unknown): ClientConfig {
   return parsed.data as ClientConfig;
 }
 
+/** A ${NAME} with no value stays as written. As an empty string, "the webhook is not configured yet"
+ *  looked the same as "there is no webhook", and everything waiting was marked as sent. */
+export const fillEnv = (s: string): string => s.replace(/\$\{(\w+)\}/g, (all, k) => process.env[k] || all);
+/** What to tell the owner when a ${NAME} in here has no value, or null when all of them do. */
+export function missingEnv(v: unknown): string | null {
+  const names = [...new Set([...JSON.stringify(v ?? "").matchAll(/\$\{(\w+)\}/g)].map((m) => m[1]!).filter((k) => !process.env[k]))];
+  return names.length ? `${names.map((n) => "${" + n + "}").join(", ")} ${names.length === 1 ? "is" : "are"} not set in .env. Add ${names.length === 1 ? "it" : "them"} there and restart the app.` : null;
+}
+
 /** ${ENV_VAR} interpolation in string values (webhook secrets, unblocker URLs). */
 function interpolateEnv<T>(obj: T): T {
-  if (typeof obj === "string") return obj.replace(/\$\{(\w+)\}/g, (_, k) => process.env[k] ?? "") as unknown as T;
+  if (typeof obj === "string") return fillEnv(obj) as unknown as T;
   if (Array.isArray(obj)) return obj.map(interpolateEnv) as unknown as T;
   if (obj && typeof obj === "object") {
     const out: Record<string, unknown> = {};
@@ -267,6 +276,14 @@ function filesNamed(name: string): string[] {
 export function sameName(name: string): string | null {
   const n = name.trim().toLowerCase();
   return dbGetAllClientConfigs().find((c) => c.name.toLowerCase() === n)?.name ?? null;
+}
+
+/** From the dashboard, a webhook whose ${NAME} has no value is refused: it would save, and then send
+ *  nothing without a word. */
+export function checkWebhooks(raw: unknown): void {
+  const c = raw as { delivery?: unknown; signal_webhooks?: unknown } | null;
+  const problem = missingEnv([c?.delivery, c?.signal_webhooks]);
+  if (problem) throw new Error(problem);
 }
 
 /** Create a monitor. A name already in use is refused: saving over it would replace that monitor. */

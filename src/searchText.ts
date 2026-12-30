@@ -8,7 +8,7 @@
 // web/app.js carries a copy (searchHit) for results held only in the browser; searchText.test.ts runs
 // both over the same cases.
 
-export interface SearchTerm { words: string[]; prefix: boolean }
+export interface SearchTerm { words: string[]; prefix: boolean; /** As typed, for the index, which folds accents its own way. */ typed: string }
 export interface SearchGroup { must: SearchTerm[]; not: SearchTerm[] }
 
 const wordsOf = (s: string): string[] => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -25,17 +25,38 @@ export function parseSearch(input: unknown): SearchGroup[] {
     const words = wordsOf(tok);
     if (!words.length) continue;
     const g = groups[groups.length - 1]!;
-    (negate ? g.not : g.must).push({ words, prefix: tok.endsWith("*") });
+    (negate ? g.not : g.must).push({ words, prefix: tok.endsWith("*"), typed: (tok.normalize("NFC").match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).join(" ") });
     negate = false;
   }
   return groups.filter((g) => g.must.length || g.not.length);
 }
 
-// Enough of the index's own stemming that "engineers" finds "engineer" here too.
-const stem = (w: string): string => {
-  const s = w.replace(/(?:ings?|ers?|ed|es|s)$/, "");
-  return s.length >= 4 ? s : w.length > 3 ? w.replace(/s$/, "") : w;
-};
+// The Porter stemmer, which is what the index uses, so "executives" finds "executive" here too.
+const V = "[aeiouy]", C = "[^aeiou]", CC = `${C}[^aeiouy]*`, VV = `${V}[aeiou]*`;
+const M0 = new RegExp(`^(${CC})?${VV}${CC}`), M1 = new RegExp(`^(${CC})?${VV}${CC}(${VV})?$`), M2 = new RegExp(`^(${CC})?${VV}${CC}${VV}${CC}`);
+const HAS_V = new RegExp(`^(${CC})?${V}`), CVC = new RegExp(`^${CC}${V}[^aeiouwxy]$`);
+const STEP2: Record<string, string> = { ational: "ate", tional: "tion", enci: "ence", anci: "ance", izer: "ize", bli: "ble", alli: "al", entli: "ent", eli: "e", ousli: "ous", ization: "ize", ation: "ate", ator: "ate", alism: "al", iveness: "ive", fulness: "ful", ousness: "ous", aliti: "al", iviti: "ive", biliti: "ble", logi: "log" };
+const STEP3: Record<string, string> = { icate: "ic", ative: "", alize: "al", iciti: "ic", ical: "ic", ful: "", ness: "" };
+export function stem(w: string): string {
+  if (w.length < 3 || !/^[a-z]+$/.test(w)) return w;
+  let m: RegExpExecArray | null;
+  const y = w[0] === "y"; if (y) w = "Y" + w.slice(1);
+  if ((m = /^(.+?)(ss|i)es$/.exec(w)) || (m = /^(.+?)([^s])s$/.exec(w))) w = m[1]! + m[2];
+  if ((m = /^(.+?)eed$/.exec(w))) { if (M0.test(m[1]!)) w = w.slice(0, -1); }
+  else if ((m = /^(.+?)(ed|ing)$/.exec(w)) && HAS_V.test(m[1]!)) {
+    w = m[1]!;
+    if (/(at|bl|iz)$/.test(w)) w += "e";
+    else if (/([^aeiouylsz])\1$/.test(w)) w = w.slice(0, -1);
+    else if (CVC.test(w)) w += "e";
+  }
+  if ((m = /^(.+?)y$/.exec(w)) && HAS_V.test(m[1]!)) w = m[1] + "i";
+  if ((m = /^(.+?)(ational|tional|enci|anci|izer|bli|alli|entli|eli|ousli|ization|ation|ator|alism|iveness|fulness|ousness|aliti|iviti|biliti|logi)$/.exec(w)) && M0.test(m[1]!)) w = m[1]! + STEP2[m[2]!];
+  if ((m = /^(.+?)(icate|ative|alize|iciti|ical|ful|ness)$/.exec(w)) && M0.test(m[1]!)) w = m[1]! + STEP3[m[2]!];
+  if ((m = /^(.+?)(al|ance|ence|er|ic|able|ible|ant|ement|ment|ent|ou|ism|ate|iti|ous|ive|ize)$/.exec(w)) || (m = /^(.+?[st])(ion)$/.exec(w))) { if (M2.test(m[1]!)) w = m[1]!; }
+  if ((m = /^(.+?)e$/.exec(w)) && (M2.test(m[1]!) || (M1.test(m[1]!) && !CVC.test(m[1]!)))) w = m[1]!;
+  if (/ll$/.test(w) && M2.test(w)) w = w.slice(0, -1);
+  return y ? "y" + w.slice(1) : w;
+}
 function has(hay: string[], t: SearchTerm): boolean {
   const last = t.words.length - 1;
   const same = (a: string, b: string, i: number) => (t.prefix && i === last ? a.startsWith(b) : a === b || stem(a) === stem(b));
@@ -49,7 +70,7 @@ export function searchHit(text: unknown, input: unknown): boolean {
   return parseSearch(input).some((g) => g.must.every((t) => has(hay, t)) && !g.not.some((t) => has(hay, t)));
 }
 
-const fts = (t: SearchTerm): string => `"${t.words.join(" ")}"${t.prefix ? "*" : ""}`;
+const fts = (t: SearchTerm): string => `"${t.typed}"${t.prefix ? "*" : ""}`;
 
 /** The same search as a condition on the full-text index, or null when it holds no words. Every word
  *  is quoted, so nothing typed can be read as index syntax. */
