@@ -4,6 +4,8 @@
 // emitted diff signals are recorded in the signals table attributed to this check (check_id).
 // Mirrors runAccountCheck's harness: dedup+normalize → bounded concurrency → incremental progress →
 // cooperative stop. Producers are individually fail-soft — one failing never sinks the run.
+import { scaleWithPool } from "./proxy.ts";
+import { envNum } from "./envNum.ts";
 import { Semaphore } from "./sources/browser.ts";
 import { normalizeOrgDomain, isDomainShaped } from "./normalize.ts";
 import { dbInsertSignal, dbSetDomainFlag, dbSignalsForCheckDomain } from "./db.ts";
@@ -11,7 +13,7 @@ import { producerByKey } from "./signals/index.ts";
 import { resolveCompanyIdentity } from "./signals/company.ts";
 import type { SignalProducer } from "./signals/types.ts";
 
-const CONCURRENCY = Math.max(1, Number(process.env.SIGNAL_CHECK_CONCURRENCY ?? 6));
+const concurrency = () => process.env.SIGNAL_CHECK_CONCURRENCY ? envNum("SIGNAL_CHECK_CONCURRENCY", 6, 1) : scaleWithPool(6, 32);
 
 export interface SignalCheckDomainResult {
   domain: string;
@@ -64,7 +66,7 @@ export async function runSignalCheck(
   for (const r of rejected) { checked++; opts.onProgress?.({ checked, total, found, totalHits, newResults: [r] }); }
 
   const needsCompany = producers.some((p) => p.needsCompany);
-  const sem = new Semaphore(CONCURRENCY);
+  const sem = new Semaphore(concurrency());
   await Promise.all(items.map((domain) => sem.run(async () => {
     if (control?.stopped) return;
     const r: SignalCheckDomainResult = { domain, facts: {}, signals: 0, types: [] };

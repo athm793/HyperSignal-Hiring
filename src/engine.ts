@@ -6,6 +6,8 @@ import { startSchedules, stopSchedules } from "./scheduler.ts";
 import { backfillMatchesSteps } from "./ingest.ts";
 import { dbPurgeOrphans, dbBackfillDomains, dbSweepClosed, dbGetSettings, dbGetSetting, dbSetSetting } from "./db.ts";
 import { setGateProfile } from "./sources/hcGate.ts";
+import { loadProxies } from "./proxyStore.ts";
+import { envNum } from "./envNum.ts";
 import type { ClientConfig } from "./types.ts";
 
 let clients: ClientConfig[] = [];
@@ -59,7 +61,7 @@ export async function reloadAsync(opts: { backfill?: boolean; force?: boolean } 
   clients = loadClients();
   // Anything blocking longer than this gets named in the log, so a regression is visible rather than
   // just felt. Lower it via RECONCILE_LOG_MS when hunting a stall.
-  const limit = Number(process.env.RECONCILE_LOG_MS ?? 250);
+  const limit = envNum("RECONCILE_LOG_MS", 250);
   let worst = 0, worstName = "";
   const note = (name: string, ms: number, kind: string) => {
     if (ms > worst) { worst = ms; worstName = name; }
@@ -124,6 +126,7 @@ function* reconcileMatches(opts: { backfill?: boolean; force?: boolean }): Gener
 /** First boot: seed YAML → DB (for new clients), then reload. */
 export function init(): ClientConfig[] {
   seedFromYaml();
+  loadProxies();
   setGateProfile(dbGetSettings().fetchSpeed); // apply the saved speed dial before schedules start
   return reload();
 }

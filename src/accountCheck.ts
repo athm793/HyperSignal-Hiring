@@ -6,6 +6,10 @@
 // description is scraped from its hiring.cafe detail page.
 import { createHash } from "node:crypto";
 import { Semaphore } from "./sources/browser.ts";
+import { scaleWithPool } from "./proxy.ts";
+import { envNum } from "./envNum.ts";
+import { withStop } from "./fetchContext.ts";
+import { collectDegraded } from "./sources/degraded.ts";
 import { hcCooldownWait, gateDescConcurrency } from "./sources/hcGate.ts";
 import { scrapeHiringCafeOrg, scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { discoverAndCacheAts, atsAdapter } from "./sources/ats.ts";
@@ -14,21 +18,22 @@ import { dbGetAccountCache, dbSetAccountCache, upsertJob, dbTagJobOrigin, dbTran
 import { evaluate, specNeedsDescription } from "./matcher.ts";
 import type { ClientConfig, RawJob, SearchSpec } from "./types.ts";
 
-const CONCURRENCY = Math.max(1, Number(process.env.ACCOUNT_CONCURRENCY ?? 8));  // parallel browser sessions
-const MAX_RETRIES = Math.max(0, Number(process.env.ACCOUNT_RETRIES ?? 3));      // retries for a blocked fetch
+// Companies checked at once. Grows with the proxy pool unless the variable sets it.
+const concurrency = () => process.env.ACCOUNT_CONCURRENCY ? envNum("ACCOUNT_CONCURRENCY", 8, 1) : scaleWithPool(8, 64);
+const MAX_RETRIES = envNum("ACCOUNT_RETRIES", 3);      // retries for a blocked fetch
 // Description fetches per run. DEFAULT UNLIMITED — scrape every matched role's JD (the gate bounds
 // load). Set ACCOUNT_DESC_MAX=<n> to cap.
 const _adm = process.env.ACCOUNT_DESC_MAX;
-const DESC_MAX = (_adm == null || _adm === "") ? Infinity : Math.max(0, Number(_adm));
+const DESC_MAX = (_adm == null || _adm === "") ? Infinity : envNum("ACCOUNT_DESC_MAX", Infinity);
 // Parallel description fetches: env override, else the speed-dial profile (gentle 4 / normal 8 / aggressive 12).
 // Same batch size ingest.ts uses, for the same reason — see record() below.
 const CHUNK = 50;
 const descConcurrency = () => process.env.ACCOUNT_DESC_CONCURRENCY
-  ? Math.max(1, Number(process.env.ACCOUNT_DESC_CONCURRENCY)) : gateDescConcurrency();
+  ? envNum("ACCOUNT_DESC_CONCURRENCY", 8, 1) : gateDescConcurrency();
 /** Read-side freshness for account_cache. Exported so the daily maintenance evicts on exactly
  *  the same clock it reads on — an eviction window shorter than this would throw away rows still in
  *  use, and one longer leaves rows nothing can ever read. */
-export const CACHE_TTL_HOURS = Math.max(1, Number(process.env.ACCOUNT_CACHE_HOURS ?? 12));
+export const CACHE_TTL_HOURS = envNum("ACCOUNT_CACHE_HOURS", 12, 1);
 
 /** Fetch ALL of one company's jobs: hiring.cafe /org/<domain> PLUS any direct ATS boards
  *  (Greenhouse/Lever/Ashby) the domain publishes (full descriptions, free). Deterministic — no name
@@ -44,7 +49,7 @@ async function fetchOrgJobs(
   domain: string, maxPages: number, shouldStop?: () => boolean,
 ): Promise<{ jobs: RawJob[]; errors: string[] }> {
   const errors: string[] = [];
-  const hc = (async () => {
+  const hc = async () => {
     for (let attempt = 0; ; attempt++) {
       if (shouldStop?.()) return [] as RawJob[];
       try {
@@ -59,6 +64,7 @@ async function fetchOrgJobs(
       }
       catch (e) {
         const msg = String((e as Error)?.message ?? e);
+        if (shouldStop?.()) return [] as RawJob[];   // cut short by Stop, not a failure
         const blocked = msg.includes("blocked");
         if (blocked && attempt < MAX_RETRIES) { await hcCooldownWait(); continue; }
         console.warn(`[account] ${domain} hiring.cafe lookup failed: ${msg}`);
@@ -66,12 +72,12 @@ async function fetchOrgJobs(
         return [] as RawJob[];
       }
     }
-  })();
-  const ats = (async () => {
+  };
+  const ats = async () => {
     if (shouldStop?.()) return [] as RawJob[];
     try {
       const boards = await discoverAndCacheAts(domain);
-      const lists = await Promise.all(boards.map((b) => atsAdapter({ type: "ats", interval: "", vendor: b.vendor, slug: b.slug, domain, maxPages })));
+      const lists = await Promise.all(boards.filter((b) => !b.gone).map((b) => atsAdapter({ type: "ats", interval: "", vendor: b.vendor, slug: b.slug, domain, maxPages })));
       return lists.flat();
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
@@ -79,8 +85,12 @@ async function fetchOrgJobs(
       errors.push(`ATS: ${msg.slice(0, 120)}`);
       return [] as RawJob[];
     }
-  })();
-  const [a, b] = await Promise.all([hc, ats]);
+  };
+  // What an adapter kept quiet about: later pages that failed, a board that did not answer. Without this
+  // the short list was shown as the whole answer and cached for 12 hours. The page limit already has its
+  // own line above, and a missing description is not a missing posting.
+  const { result: [a, b], warnings } = await collectDegraded(async () => Promise.all([hc(), ats()]));
+  errors.push(...warnings.filter((w) => !/page limit reached|got a description/.test(w)));
   return { jobs: [...a, ...b], errors };
 }
 
@@ -134,9 +144,10 @@ interface AcItem { name: string; key: string; norm: string }
  * Per-domain cached (any filter change → different key → fresh fetch). Optionally scrapes each matched
  * job's full description. Cooperatively cancellable via opts.control.stopped (in-flight work finishes).
  */
-export async function runAccountCheck(
-  domains: string[], search: SearchSpec, opts: RunOptions = {},
-): Promise<CompanyResult[]> {
+export function runAccountCheck(domains: string[], search: SearchSpec, opts: RunOptions = {}): Promise<CompanyResult[]> {
+  return withStop(() => !!opts.control?.stopped, () => runCheck(domains, search, opts));   // so Stop also reaches the queue for hiring.cafe
+}
+async function runCheck(domains: string[], search: SearchSpec, opts: RunOptions): Promise<CompanyResult[]> {
   const maxPages = opts.maxPages ?? 8;
   const control = opts.control;
   const onProgress = opts.onProgress;
@@ -294,7 +305,7 @@ export async function runAccountCheck(
   if (done) onProgress?.({ checked: done, total, found, totalHits, newHits: cachedHits });
 
   // one deterministic /org/<domain> fetch per company, run concurrently through the adaptive gate
-  const sem = new Semaphore(CONCURRENCY);
+  const sem = new Semaphore(concurrency());
   await Promise.all(toFetch.map((it) => sem.run(async () => {
     if (control?.stopped) return;
     const { jobs, errors } = await fetchOrgJobs(it.norm, maxPages, () => !!control?.stopped);

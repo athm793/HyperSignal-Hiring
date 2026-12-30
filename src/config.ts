@@ -1,3 +1,4 @@
+import { envNum } from "./envNum.ts";
 import { readdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import yaml from "js-yaml";
@@ -24,7 +25,7 @@ export const SOURCE_TYPES = ["hiringcafe", "craigslist", "simplyhired"] as const
  *
  * Matches ACCOUNT_MAX, the Account Check upload ceiling, so the two surfaces agree on one number.
  */
-export const DOMAIN_CAP = Math.max(1, Number(process.env.ACCOUNT_MAX ?? 10000));
+export const DOMAIN_CAP = envNum("ACCOUNT_MAX", 10000, 1);
 
 const num = z.number().nullish();
 const strArr = z.array(z.string()).optional();

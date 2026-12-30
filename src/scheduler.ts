@@ -3,7 +3,7 @@ import { runClientSources } from "./ingest.ts";
 import { deliver, deliverSignals, isRealtime } from "./delivery.ts";
 import { runClientSignals } from "./signals/index.ts";
 import { autoResolveAfterFetch } from "./domainResolver.ts";
-import { dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns, dbPurgeAccountCache } from "./db.ts";
+import { dbLastFetchStart, dbGetSettings, dbPurgeOldJobs, dbSweepClosed, dbPurgeRuns, dbPurgeAccountCache } from "./db.ts";
 import { CACHE_TTL_HOURS } from "./accountCheck.ts";
 import type { ClientConfig } from "./types.ts";
 
@@ -13,7 +13,7 @@ import type { ClientConfig } from "./types.ts";
  *  "task:stopped", so a stopped-but-undestroyed task stays in that map for the life of the process,
  *  pinning the clients array it closed over. Stopped tasks provably cannot fire, so this leaked
  *  memory rather than misfiring — but every config reload stranded another generation. */
-type Stoppable = { stop: () => void; destroy?: () => void };
+type Stoppable = { stop: () => void; destroy?: () => void; next?: () => number | null };
 let tasks: Stoppable[] = [];
 
 const MAX_TIMEOUT = 2 ** 31 - 1; // setTimeout ceiling (~24.8 days) — chain for further-out one-offs
@@ -54,7 +54,15 @@ export function deliveryWarnings(client: ClientConfig): string[] {
   return out;
 }
 
-export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stoppable[] {
+const cronTimer = (expr: string, onFire: () => void): Stoppable => {
+  const t = cron.schedule(expr, onFire);
+  return { stop: () => { void t.stop(); }, destroy: () => { void t.destroy(); }, next: () => (t as unknown as { getNextRun?: () => Date | null }).getNextRun?.()?.getTime() ?? null };
+};
+
+/** `lastRunAt` (epoch ms) is when the client last fetched. An interval counts from there: counting from
+ *  "now" restarted the wait on every restart and every save, so "every 1 day" on a computer switched
+ *  off at night never fired at all. One that fell due while the app was closed runs a minute in. */
+export function buildFetchTimers(client: ClientConfig, onFire: () => void, lastRunAt: number | null = null): Stoppable[] {
   const sched = client.schedule;
   const log = (desc: string) => console.log(`[scheduler] ${client.name} ${desc}`);
 
@@ -71,13 +79,13 @@ export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stop
     }
     const use = expr || "0 * * * *";
     log(`refreshes "${use}"`);
-    return [cron.schedule(use, onFire)];
+    return [cronTimer(use, onFire)];
   }
 
   if (sched.mode === "cron") {
     if (!cron.validate(sched.expr)) { console.warn(`[scheduler] ${client.name} invalid cron "${sched.expr}" — skipped`); return []; }
     log(`cron "${sched.expr}"`);
-    return [cron.schedule(sched.expr, onFire)];
+    return [cronTimer(sched.expr, onFire)];
   }
 
   if (sched.mode === "interval") {
@@ -88,16 +96,18 @@ export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stop
     // and silently becomes a 1 ms timer that fires continuously. Both the schedule form and the
     // validator accept >= 25 days, so "every 30 days" used to hammer the engine forever. The `once`
     // branch below already chains across the same ceiling; this one now does too.
-    let handle: ReturnType<typeof setTimeout>;
+    let handle: ReturnType<typeof setTimeout>, due = 0;
     const armEvery = (remaining: number) => {
+      due = Date.now() + remaining;
       handle = setTimeout(() => {
         if (remaining > MAX_TIMEOUT) { armEvery(remaining - MAX_TIMEOUT); return; }  // still counting down
         armEvery(ms);   // re-arm BEFORE firing so the period doesn't drift by the handler's duration
         onFire();
       }, Math.min(remaining, MAX_TIMEOUT));
     };
-    armEvery(ms);
-    return [{ stop: () => clearTimeout(handle) }];
+    const since = lastRunAt === null ? 0 : Math.max(0, Date.now() - lastRunAt);
+    armEvery(Math.max(MIN_INTERVAL_MS, ms - since));
+    return [{ stop: () => clearTimeout(handle), next: () => due }];
   }
 
   if (sched.mode === "once") {
@@ -111,7 +121,7 @@ export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stop
     };
     arm(delay);
     log(`one-off at ${sched.at}`);
-    return [{ stop: () => clearTimeout(handle) }];
+    return [{ stop: () => clearTimeout(handle), next: () => at }];
   }
 
   // recurring: one cron per time-of-day; days is either a preset, specific weekdays, or days-of-month.
@@ -133,7 +143,7 @@ export function buildFetchTimers(client: ClientConfig, onFire: () => void): Stop
       console.warn(`[scheduler] ${client.name} time "${time}" produced an invalid schedule "${expr}" — skipped`);
       continue;
     }
-    out.push(cron.schedule(expr, onFire));
+    out.push(cronTimer(expr, onFire));
     log(`recurring "${expr}"`);
   }
   // Standard cron ORs day-of-month against day-of-week when BOTH are restricted, so setting specific
@@ -204,11 +214,18 @@ function startMaintenance(): void {
  */
 export interface ConfigWarning { client: string; kind: "schedule" | "delivery"; warning: string }
 let configWarnings: ConfigWarning[] = [];
+let fetchTimers = new Map<string, Stoppable[]>();
+/** When this client next fetches by itself, asked of the timers actually armed. Null when it won't. */
+export function nextFetchAt(client: string): number | null {
+  const times = (fetchTimers.get(client) ?? []).map((t) => t.next?.() ?? null).filter((t): t is number => t !== null && t > Date.now());
+  return times.length ? Math.min(...times) : null;
+}
 export function getConfigWarnings(): ConfigWarning[] { return configWarnings; }
 
 export function startSchedules(clients: ClientConfig[]): number {
   let n = 0;
   configWarnings = [];
+  fetchTimers = new Map();
   startMaintenance(); // daily retention purge (no-op unless retentionMode = delete)
   for (const client of clients) {
     if (!client.active) continue;
@@ -216,8 +233,8 @@ export function startSchedules(clients: ClientConfig[]): number {
     const fire = async () => {
       // Never let a failed scheduled fetch escape as an unhandled rejection — log and let the next
       // firing try again. (The manual route has its own .catch; this is the scheduled equivalent.)
-      let skipped = false;
-      try { skipped = !!(await runClientSources(client, clients, undefined, { scheduled: true }))?.skipped; }
+      let skipped = false, stopped = false;
+      try { const r = await runClientSources(client, clients, undefined, { scheduled: true }); skipped = !!r?.skipped; stopped = !!r?.stopped; }
       catch (e) { console.error(`[scheduler] ${client.name} fetch failed: ${(e as Error).message}`); }
       // Non-hiring signals (velocity, tech changes, …) for clients that enabled them: run the
       // producers over the client's domains, then deliver new signals through the same webhook.
@@ -228,6 +245,7 @@ export function startSchedules(clients: ClientConfig[]): number {
       // (a 50-domain watchlist can take minutes) two scans ran concurrently over the same domains,
       // both diffing against the same baseline and racing to advance it.
       if (skipped) { console.log(`[scheduler] ${client.name} still running — skipping this firing`); return; }
+      if (stopped) return;   // Stop means the whole run, the signal checks after it included
       if (client.signals?.length) {
         try {
           const fresh = await runClientSignals(client);
@@ -238,7 +256,8 @@ export function startSchedules(clients: ClientConfig[]): number {
       if (dbGetSettings().autoResolveDomains) void autoResolveAfterFetch();
     };
 
-    const timers = buildFetchTimers(client, () => { void fire(); });
+    const timers = buildFetchTimers(client, () => { void fire(); }, dbLastFetchStart(client.name));
+    fetchTimers.set(client.name, timers);
     tasks.push(...timers);
     n += timers.length;
     // An ACTIVE client with no timers will never fetch again, and until now nothing said so in one

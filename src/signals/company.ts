@@ -522,7 +522,7 @@ export async function resolveCompanyIdentity(domain: string): Promise<CompanyIde
       // onto an internal host would surface a fragment of that host's page back to the user.
       const res = await safeFetch(`https://${domain}`, {
         headers: { "User-Agent": "Mozilla/5.0 (compatible; HyperSignal/1.0)" },
-        signal: AbortSignal.timeout(6000),
+        timeoutMs: 6000,
       });
       const html = (await res.text()).slice(0, 20000);
       const t = /<title[^>]*>([^<]{2,200})<\/title>/i.exec(html)?.[1];

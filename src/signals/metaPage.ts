@@ -155,7 +155,7 @@ async function tierFetch(domain: string, timeoutMs: number): Promise<{ facebook?
     // re-validates every redirect hop, so a site cannot bounce us onto localhost or the LAN.
     const res = await safeFetch(`https://${domain}`, {
       headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml" },
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
     });
     if (!res.ok) return null;
     if (!/text\/html|application\/xhtml/i.test(res.headers.get("content-type") ?? "")) return null;

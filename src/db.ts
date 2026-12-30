@@ -184,12 +184,18 @@ db.exec(`
     -- broken scraper was a console.warn nobody reads, and the run rendered as a clean "found 0 jobs".
     warnings TEXT
   );
-  -- When each configured source last completed a fetch WITHOUT error. The job-close sweep reads
-  -- it to answer "did we actually look?" — see dbSweepClosed. Keyed by the runSource label
-  -- (type@owner), which is also what raw_jobs.origin_key stores.
+  -- When each list was last read COMPLETELY. The job-close sweep reads it to answer "did we actually
+  -- look?" — see dbSweepClosed. Keyed type@owner|unit (src/fetchContext.ts), which is also what
+  -- raw_jobs.origin_key stores.
   CREATE TABLE IF NOT EXISTS source_fetches (
     key TEXT PRIMARY KEY,
     last_ok_at TEXT NOT NULL
+  );
+  -- When each list was last read as deep as its settings allow. Scheduled runs stop early at known
+  -- postings, so once a week one of them has to go the whole way — see dbDeepReadDue.
+  CREATE TABLE IF NOT EXISTS deep_reads (
+    key TEXT PRIMARY KEY,
+    at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS ats_boards (
     domain TEXT NOT NULL,
@@ -564,6 +570,15 @@ const CHUNK = 2000;
 const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
 
 export async function dbMigrate(): Promise<void> {
+  // Lists did not always have their own keys: "ats@acme" vouched for every board of that client. Those
+  // records are dropped, and each posting moves to the list it came from where the row says which. A
+  // keyword search's cannot be told; ingest.ts retires those once all of that client's searches were read.
+  if (!getMeta("lists:v1")) {
+    db.exec(`DELETE FROM source_fetches WHERE instr(key, '|') = 0;
+      UPDATE raw_jobs SET origin_key = origin_key || '|' || domain WHERE origin_key LIKE 'hcorg@%' AND instr(origin_key, '|') = 0 AND COALESCE(domain, '') <> '';
+      UPDATE raw_jobs SET origin_key = origin_key || '|' || substr(source, 5) WHERE origin_key LIKE 'ats@%' AND instr(origin_key, '|') = 0 AND source LIKE 'ats:%:%'`);
+    setMeta("lists:v1", "1");
+  }
   repairStoredMojibake();   // deferred: it calls dbGetMeta, whose statement is prepared below this block
   // 1. description: composed from the raw blob. Chunked — reading every raw at once cost +394MB heap.
   if (getMeta("backfill:description")) {
@@ -1385,13 +1400,34 @@ export function dbBackfillDomains(): number {
   return changed;
 }
 
-/** Record that a source completed a fetch with no error. The evidence dbSweepClosed requires. */
-export function dbRecordSourceFetch(key: string): void {
+/** Record that a list was read to its end. The evidence dbSweepClosed requires. */
+export function dbRecordSourceFetch(key: string, startedAt = Date.now()): void {
   if (!key) return;
   db.prepare(
-    `INSERT INTO source_fetches (key, last_ok_at) VALUES (?, datetime('now'))
+    // When the reading STARTED. Stamped at the end, it was later than every sighting made during that
+    // same reading, and two weeks without a fetch closed postings the last reading had just confirmed.
+    `INSERT INTO source_fetches (key, last_ok_at) VALUES (?, datetime(? / 1000, 'unixepoch'))
      ON CONFLICT(key) DO UPDATE SET last_ok_at = excluded.last_ok_at`,
+  ).run(key, Math.floor(startedAt));
+}
+export function dbRecordDeepRead(key: string): void {
+  db.prepare(
+    `INSERT INTO deep_reads (key, at) VALUES (?, datetime('now')) ON CONFLICT(key) DO UPDATE SET at = excluded.at`,
   ).run(key);
+}
+/** Is it time to read this list all the way down again? Weekly, so that with a 14-day close rule one
+ *  failed deep read still leaves a second chance before anything is judged. */
+export function dbDeepReadDue(key: string, days = 7): boolean {
+  return !db.prepare("SELECT 1 FROM deep_reads WHERE key = ? AND at > datetime('now', ?)").get(key, `-${days} days`);
+}
+/** When this client's fetch last started, else when it was last saved. Epoch ms, or null. Interval
+ *  schedules count from here, so a restart does not start the wait again from zero. */
+export function dbLastFetchStart(client: string): number | null {
+  const r = db.prepare(
+    `SELECT COALESCE((SELECT MAX(started_at) FROM fetch_runs WHERE client = ? AND kind IN ('search', 'watchlist')),
+                     (SELECT updated_at FROM clients WHERE name = ?)) AS at`).get(client, client) as { at: string | null };
+  const t = r.at ? Date.parse(r.at.replace(" ", "T") + "Z") : NaN;
+  return Number.isFinite(t) ? t : null;
 }
 
 /**
@@ -1415,9 +1451,10 @@ export function dbRecordSourceFetch(key: string): void {
  * those searches happened to run again first, the app would have reported every one of those
  * companies as having stopped hiring, and the cause would have been that it stopped asking.
  *
- * The rule now: a posting closes only when the source that last saw it has since completed a fetch
- * WITHOUT error and did not find it. raw_jobs.origin_key records who saw it (stamped on every
- * sighting, see touchJob) and source_fetches records who has looked since.
+ * The rule now: a posting closes only when the LIST that last held it (one company, one board, one
+ * search) has since been read to its end and did not hold it. raw_jobs.origin_key records which list
+ * that was (stamped on every sighting) and source_fetches when each was last read completely. A page
+ * cap, an early stop, a failure or a date filter all mean the list was NOT read to its end.
  *
  * A job with no origin_key — every row written before this existed, plus anything imported by a
  * script — is never closed by staleness. That is the conservative side on purpose: leaving a dead
@@ -1446,15 +1483,17 @@ export function dbSweepClosed(staleDays = 14): { expired: number; stale: number 
  *  System panel so "we have not checked in a while" is visible rather than silently indistinguishable
  *  from "nothing has changed". */
 export function dbUnverifiedStale(staleDays = 14): Array<{ originKey: string | null; jobs: number; lastSeen: string }> {
-  return db.prepare(
-    `SELECT COALESCE(origin_key, '(unknown source)') AS originKey, COUNT(*) AS jobs, MAX(last_seen_at) AS lastSeen
+  return (db.prepare(
+    // Grouped by source, not by list: a watchlist is thousands of lists and this is one card.
+    `SELECT CASE WHEN origin_key IS NULL THEN '(unknown source)' WHEN instr(origin_key, '|') > 0 THEN substr(origin_key, 1, instr(origin_key, '|') - 1)
+                 ELSE origin_key END AS source, COUNT(*) AS jobs, MAX(last_seen_at) AS lastSeen
        FROM raw_jobs
       WHERE status='open' AND last_seen_at IS NOT NULL AND last_seen_at < datetime('now', ?)
         AND (origin_key IS NULL
              OR NOT EXISTS (SELECT 1 FROM source_fetches f
                              WHERE f.key = raw_jobs.origin_key AND f.last_ok_at > raw_jobs.last_seen_at))
-      GROUP BY originKey ORDER BY jobs DESC`,
-  ).all(`-${staleDays} days`) as Array<{ originKey: string | null; jobs: number; lastSeen: string }>;
+      GROUP BY source ORDER BY jobs DESC`,
+  ).all(`-${staleDays} days`) as Array<{ source: string; jobs: number; lastSeen: string }>).map(({ source, ...r }) => ({ originKey: source, ...r }));
 }
 
 /** Counts for the dashboard status filter (open vs closed across visible matches in scope). */
@@ -1475,27 +1514,33 @@ export function dbRenameClient(oldName: string, newName: string, configJson: str
     db.prepare("INSERT INTO clients (name, config, updated_at) VALUES (?, ?, datetime('now'))").run(newName, configJson);
     db.prepare("DELETE FROM clients WHERE name = ?").run(oldName);
     db.prepare("UPDATE matches SET client = ? WHERE client = ?").run(newName, oldName);
+    // The lists it reads are keyed type@client|unit. Left on the old name, nothing would ever read
+    // them again and their postings would stay open for good.
+    const from = `@${oldName}|`, to = `@${newName}|`;
+    db.prepare("UPDATE raw_jobs SET origin_key = replace(origin_key, ?, ?) WHERE instr(origin_key, ?) > 0").run(from, to, from);
+    db.prepare("UPDATE raw_jobs SET origin_key = substr(origin_key, 1, instr(origin_key, '@')) || ? WHERE instr(origin_key, '|') = 0 AND substr(origin_key, instr(origin_key, '@') + 1) = ?").run(newName, oldName);
+    for (const t of ["source_fetches", "deep_reads"]) db.prepare(`UPDATE OR REPLACE ${t} SET key = replace(key, ?, ?) WHERE instr(key, ?) > 0`).run(from, to, from);
+    db.prepare("UPDATE fetch_runs SET client = ? WHERE client = ?").run(newName, oldName);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO raw_jobs
-    (id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description, comp_max, currency)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, json_extract(?, '$.comp_max'), json_extract(?, '$.currency'))
+    (id, source, external_id, title, company, location, state, country, remote, url, posted_at, domain, expires_at, last_seen_at, status, raw, dedup_key, description, comp_max, currency, origin_key)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, json_extract(?, '$.comp_max'), json_extract(?, '$.currency'), ?)
 `);
 // Is the same posting already stored under a DIFFERENT row (another source/board with the same
 // canonical key)? If so we refresh that row instead of inserting a duplicate.
 const findByDedup = db.prepare("SELECT id, status FROM raw_jobs WHERE dedup_key = ? AND id <> ? LIMIT 1");
 // Re-sighting an existing job: bump last_seen_at and re-open it (it's still listed).
-// origin_key rides along on the re-sighting, and the WHERE gains a clause for it: without that, the
-// one-hour throttle below would skip the update entirely and a job re-seen by a DIFFERENT source
-// would keep pointing at the old one — so the sweep would ask the wrong source whether it looked.
+// The one-hour throttle is for sightings outside a fetch only. During one, every sighting is written:
+// skipping it left last_seen_at older than the reading that had just seen the job.
 const touchJob = db.prepare(`
-  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'open', closed_at = NULL,
+  UPDATE raw_jobs SET last_seen_at = datetime('now'), status = 'open', closed_at = NULL, expires_at = ?,
                       origin_key = COALESCE(?, origin_key)
   WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-1 hour')
-                    OR status = 'closed' OR (? IS NOT NULL AND origin_key IS NOT ?))
+                    OR status = 'closed' OR expires_at IS NOT ? OR ? IS NOT NULL)
 `);
 // Re-sighting a job the source still reports as CLOSED (e.g. hiring.cafe is_expired): keep it closed.
 const touchClosed = db.prepare(`
@@ -1514,7 +1559,7 @@ const atsRows = db.prepare(
   `SELECT domain, vendor, slug, found, checked_at AS checkedAt FROM ats_boards WHERE domain = ?`);
 const atsUpsert = db.prepare(
   `INSERT INTO ats_boards (domain, vendor, slug, found, checked_at) VALUES (?, ?, ?, ?, datetime('now'))
-   ON CONFLICT(domain, vendor) DO UPDATE SET slug = excluded.slug, found = excluded.found, checked_at = excluded.checked_at`);
+   ON CONFLICT(domain, vendor) DO UPDATE SET slug = COALESCE(excluded.slug, slug), found = excluded.found, checked_at = excluded.checked_at`);
 /** Cached board rows for a domain that are still within TTL (empty → needs a fresh probe).
  *
  *  Freshness is a property of the DOMAIN, not of each row, because dbSaveAtsProbe writes the whole
@@ -1549,6 +1594,11 @@ export function dbGetAtsBoards(domain: string): AtsBoardRow[] {
  *  autocommits it was an fsync per row (measured 3.7x slower over 500 domains), against this
  *  file's own pattern everywhere else. It also makes the probe atomic: a half-written probe used
  *  to leave some vendors recorded and others not, which reads as "we checked and it wasn't there". */
+/** Boards this domain has ever had. A row that is no longer found keeps its slug, because every monitor
+ *  watching the company has to hear that it is gone, not only the first one to notice. */
+export function dbKnownAtsBoards(domain: string): Array<{ vendor: string; slug: string }> {
+  return (atsRows.all(domain) as unknown as AtsBoardRow[]).filter((r) => r.slug).map((r) => ({ vendor: r.vendor, slug: r.slug! }));
+}
 export function dbSaveAtsProbe(domain: string, found: Array<{ vendor: string; slug: string }>, probed: readonly string[]): void {
   const hitV = new Set(found.map((f) => f.vendor));
   db.exec("BEGIN");
@@ -1631,7 +1681,9 @@ export function dbListRuns(limit = 15, offset = 0, sort = "started_at", dir: "as
 }
 /** Prune run history older than N days (daily maintenance). */
 export function dbPurgeRuns(days: number): number {
-  return Number(db.prepare("DELETE FROM fetch_runs WHERE started_at < datetime('now', ?)").run(`-${days} days`).changes);
+  // The newest run of each monitor that still exists is kept whatever its age: "every 60 days" counts from it.
+  return Number(db.prepare(`DELETE FROM fetch_runs WHERE started_at < datetime('now', ?)
+    AND id NOT IN (SELECT MAX(id) FROM fetch_runs WHERE client IN (SELECT name FROM clients) GROUP BY client, kind)`).run(`-${days} days`).changes);
 }
 /** DB + content stats for the System health strip. */
 export function dbHealth(): Record<string, unknown> {
@@ -2476,10 +2528,10 @@ export function upsertJob(j: RawJob): boolean {
   const dk = (j.dedupKey ?? "").trim().toLowerCase() || `${j.source}:${j.externalId}`.toLowerCase();
   const rawStr = JSON.stringify(j.raw ?? null);
   const desc = rawDescription(rawStr);
+  const seenBy = currentSourceKey(j.scanUnit);
   const canon = findByDedup.get(dk, j.id) as { id: string } | undefined;
   if (canon) { // dupe of an existing posting → touch it, and let it learn what it lacked
-    const ok = currentSourceKey();
-    if (j.status === "closed") touchClosed.run(ok, canon.id); else touchJob.run(ok, canon.id, ok, ok);
+    if (j.status === "closed") touchClosed.run(seenBy, canon.id); else touchJob.run(j.expiresAt ?? null, seenBy, canon.id, j.expiresAt ?? null, seenBy);
     learnDomain.run(j.domain ?? "", canon.id, j.domain ?? "");
     const co = (j.company ?? "").trim();
     // company is an INDEXED field, so learning one has to reindex or the job stays unfindable by the
@@ -2495,11 +2547,10 @@ export function upsertJob(j: RawJob): boolean {
   }
   const res = insertJob.run(
     j.id, j.source, j.externalId, j.title, j.company, j.location, j.state,
-    j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc, rawStr, rawStr,
+    j.country ?? deriveCountry(j.location, j.state), j.remote ? 1 : 0, j.url, j.postedAt, j.domain ?? "", j.expiresAt ?? null, j.status ?? "open", rawStr, dk, desc, rawStr, rawStr, seenBy,
   );
   if (res.changes === 0) { // same (source,external_id) → refresh
-    const ok2 = currentSourceKey();
-    if (j.status === "closed") touchClosed.run(ok2, j.id); else touchJob.run(ok2, j.id, ok2, ok2);
+    if (j.status === "closed") touchClosed.run(seenBy, j.id); else touchJob.run(j.expiresAt ?? null, seenBy, j.id, j.expiresAt ?? null, seenBy);
     learnDomain.run(j.domain ?? "", j.id, j.domain ?? "");   // an /org/ re-scan knows the domain a keyword hit didn't
     const co = (j.company ?? "").trim();
     learnCompany.run(co, j.id, co);                          // ...and a naming source knows the employer an ATS API doesn't

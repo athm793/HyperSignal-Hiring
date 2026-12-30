@@ -4,6 +4,7 @@
 // on the per-client schedules + the manual button — never synchronously on boot — so a scraper error
 // can't take down the dashboard.
 import "./env.ts";   // MUST be first: populates process.env from .env before any module reads it
+import { envNum } from "./envNum.ts";
 import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
@@ -24,7 +25,7 @@ const onSignal = (sig: string) => { if (signalled) { process.exit(1); } signalle
 process.on("SIGINT", () => onSignal("SIGINT"));
 process.on("SIGTERM", () => onSignal("SIGTERM"));
 
-const port = Number(process.env.PORT ?? 4000);
+const port = envNum("PORT", 4000);
 startServer(port); // listens immediately; the dashboard shows a loading screen until /api/ready is ready
 
 // Heavy init runs after the server is listening. Deferred a tick so the first page load + readiness

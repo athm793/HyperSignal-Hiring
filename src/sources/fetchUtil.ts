@@ -1,3 +1,6 @@
+import { netFetch } from "../proxy.ts";
+import { readText } from "../readText.ts";
+
 export const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
@@ -22,23 +25,16 @@ export function pageCap(value: unknown, fallback: number): number {
 }
 
 export async function getText(url: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT): Promise<{ status: number; text: string }> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      redirect: "follow",
-      ...init,
-      headers: {
-        "User-Agent": BROWSER_UA,
-        "Accept-Language": "en-US,en;q=0.9",
-        ...(init.headers ?? {}),
-      },
-    });
-    return { status: res.status, text: await res.text() };
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await netFetch(url, {
+    redirect: "follow",
+    ...init,
+    headers: {
+      "User-Agent": BROWSER_UA,
+      "Accept-Language": "en-US,en;q=0.9",
+      ...(init.headers ?? {}),
+    },
+  }, { timeoutMs });
+  return { status: res.status, text: await readText(res) };
 }
 
 export async function getJson<T = unknown>(url: string, init: RequestInit = {}): Promise<T> {

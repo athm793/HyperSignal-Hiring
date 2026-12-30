@@ -28,6 +28,7 @@
     "node-cron": "^4.6.0",
     "playwright": "^1.49.1",
     "rss-parser": "^3.13.0",
+    "undici": "^7.30.5",
     "zod": "^3.24.1"
   },
   "devDependencies": {

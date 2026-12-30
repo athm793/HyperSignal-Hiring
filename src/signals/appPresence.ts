@@ -3,6 +3,7 @@
 //   • Android via a public Google Play search-page probe (best-effort; fail-soft).
 // Facts = current apps + freshness; diffs → app-published (a new app appearing after baseline) and
 // app-stale (>18 months without an update — a dying app is a signal too, month-bucketed dedup).
+import { netFetch } from "../proxy.ts";
 import { dbGetDomainState, dbReplaceDomainState, dbDomainCountries } from "../db.ts";
 import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
@@ -119,9 +120,9 @@ export const appPresenceProducer: SignalProducer = {
       let hit: ItunesApp | undefined;
       let anyOk = false;
       for (const cc of fronts) {
-        const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(company)}&entity=software&country=${cc}&limit=10`, {
-          headers: { "User-Agent": UA }, signal: AbortSignal.timeout(10000),
-        });
+        const res = await netFetch(`https://itunes.apple.com/search?term=${encodeURIComponent(company)}&entity=software&country=${cc}&limit=10`, {
+          headers: { "User-Agent": UA },
+        }, { timeoutMs: 10000 });
         if (!res.ok) continue;
         anyOk = true;
         const data = await res.json() as { results?: ItunesApp[] };
@@ -170,9 +171,9 @@ export const appPresenceProducer: SignalProducer = {
     // the company name counts. Pure best-effort: any failure is silence, never an error.
     try {
       // gl = the storefront to search, same reasoning as the App Store above.
-      const res = await fetch(`https://play.google.com/store/search?q=${encodeURIComponent(company)}&c=apps&hl=en&gl=${fronts[0]}`, {
-        headers: { "User-Agent": UA, "Accept-Language": "en" }, signal: AbortSignal.timeout(10000),
-      });
+      const res = await netFetch(`https://play.google.com/store/search?q=${encodeURIComponent(company)}&c=apps&hl=en&gl=${fronts[0]}`, {
+        headers: { "User-Agent": UA, "Accept-Language": "en" },
+      }, { timeoutMs: 10000 });
       if (res.ok) {
         const html = await res.text();
         // The search page echoes the query back (input value, title), so "name appears in HTML" is

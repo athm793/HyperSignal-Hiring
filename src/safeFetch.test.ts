@@ -63,3 +63,10 @@ test("assertPublicUrl rejects non-http protocols and private literals", async ()
   await assert.rejects(assertPublicUrl("http://169.254.169.254/latest/meta-data/"), /blocked private ip/);
   await assert.rejects(assertPublicUrl("not a url"), /invalid url/);
 });
+
+test("blocks the hex spelling of a smuggled IPv4 address, which is the one a link arrives in", async () => {
+  for (const u of ["http://[::ffff:127.0.0.1]:4000/", "http://[::ffff:169.254.169.254]/", "http://[::127.0.0.1]/", "http://[::ffff:10.0.0.1]/"])
+    await assert.rejects(assertPublicUrl(u), /private/, `${u} → ${new URL(u).hostname}`);
+  await assertPublicUrl("http://[::ffff:8.8.8.8]/");
+  assert.equal(ipIsPrivate("2001:db8::7f00:1"), false, "an ordinary address that merely ends like one");
+});

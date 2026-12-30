@@ -1,7 +1,8 @@
 import { getAdapter } from "./sources/index.ts";
 import { collectDegraded } from "./sources/degraded.ts";
-import { withSourceKey } from "./fetchContext.ts";
-import { dbRecordSourceFetch } from "./db.ts";
+import { createHash } from "node:crypto";
+import { withScan, scannedLists, reportScan } from "./fetchContext.ts";
+import { dbRecordSourceFetch, dbRecordDeepRead } from "./db.ts";
 import { db, upsertJob, upsertMatch, markMatchDeliveredByJobClient, dbUpdateJobRaw, rawDescription, dbStartRun, dbFinishRun } from "./db.ts";
 import { evaluate } from "./matcher.ts";
 import { materializeSources } from "./materialize.ts";
@@ -10,6 +11,8 @@ import { scrapeJobDescription } from "./sources/hiringcafe.ts";
 import { gateDescConcurrency } from "./sources/hcGate.ts";
 import { atsSourcesForDomains } from "./sources/ats.ts";
 import { Semaphore } from "./sources/browser.ts";
+import { scaleWithPool } from "./proxy.ts";
+import { envNum } from "./envNum.ts";
 import { fetchStarted, fetchSetTotal, fetchNote, fetchProgress, fetchDone, isFetching, isStopRequested, clientKey } from "./fetchBus.ts";
 import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 
@@ -17,7 +20,7 @@ import type { ClientConfig, RawJob, SourceConfig } from "./types.ts";
 // job that carries a detail URL (the adaptive hiring.cafe gate bounds real load). Set FETCH_DESC_MAX=<n>
 // to cap, or FETCH_DESC_MAX=0 to disable JD scraping entirely.
 const _fdm = process.env.FETCH_DESC_MAX;
-const FETCH_DESC_MAX = (_fdm == null || _fdm === "") ? Infinity : Math.max(0, Number(_fdm));
+const FETCH_DESC_MAX = (_fdm == null || _fdm === "") ? Infinity : envNum("FETCH_DESC_MAX", Infinity);
 
 /** Scrape the full hiring.cafe job description for newly-matched jobs that carry a detail URL
  *  (raw.hc_url), store it in raw.description, and persist it — so the dashboard and webhook carry the
@@ -202,30 +205,35 @@ export interface SourceStats {
   /** This run worked but was INCOMPLETE — a board rejected, a feed dead, a cap hit. See
    *  src/sources/degraded.ts for why "zero jobs" must not be the only thing a broken scraper says. */
   warnings?: string[];
+  /** Every list this source reads was read to its end. */
+  complete?: boolean;
 }
 
 /**
  * Run one source once. New jobs are matched against EVERY active client
  * (multi-tenant: a single posting can match several clients).
  */
-export async function runSource(owner: string, source: SourceConfig, clients: ClientConfig[], scheduled = false): Promise<SourceStats> {
+export async function runSource(owner: string, source: SourceConfig, clients: ClientConfig[], scheduled = false, shouldStop: () => boolean = () => false): Promise<SourceStats> {
   const label = `${source.type}@${owner}`;
   if (source.enabled === false) return { type: source.type, owner, fetched: 0, fresh: 0, matched: 0, error: "disabled" };
   const adapter = getAdapter(source.type);
   if (!adapter) return { type: source.type, owner, fetched: 0, fresh: 0, matched: 0, error: "no adapter" };
 
   let fetched = 0, fresh = 0, matched = 0;
+  const startedAt = Date.now();
   let degraded: string[] = [];
   try {
-    // Everything stored below is attributed to THIS source, and a clean finish records that this
-    // source looked. Together those are what let dbSweepClosed tell "the posting is gone" from
-    // "nobody fetched" — see that function for what the old date-only rule was about to do.
-    return await withSourceKey(label, async () => {
+    // Everything stored below is attributed to the list it came from, and a list read to its end is
+    // recorded as such. Together those let dbSweepClosed tell "the posting is gone" from "nobody
+    // looked" — see src/fetchContext.ts.
+    return await withScan({ source: label, unit: scanUnit(source), shouldStop }, async () => {
       // Scheduled runs fetch incrementally (newest-first + stop at the first fully-stored page);
       // manual fetches keep full depth.
       const { result: jobs, warnings } = await collectDegraded(() =>
         adapter(scheduled ? { ...source, incremental: true } : source));
       degraded = warnings;
+      // An adapter that reads one list and says nothing special: complete unless it complained.
+      if (!scannedLists().length) reportScan({ complete: !warnings.length && !shouldStop() });
       fetched = jobs.length;
       const matchedNew: RawJob[] = [];
       // Process in CHUNKS: each chunk runs inside one transaction (one fsync instead of one per job —
@@ -261,15 +269,22 @@ export async function runSource(owner: string, source: SourceConfig, clients: Cl
         if (c + CHUNK < jobs.length) await new Promise((r) => setImmediate(r)); // let the dashboard breathe
       }
       await enrichJobDescriptions(matchedNew); // full JDs for new matches → dashboard + webhook
-      // Recorded ONLY on the success path. A run that threw proves nothing about what is still listed,
-      // and recording it would license the sweep to close everything that run failed to see.
-      dbRecordSourceFetch(label);
+      // After the jobs are stored, and only for lists that earned it. A record here licenses the sweep
+      // to close whatever the list no longer holds.
+      for (const l of scannedLists()) { if (l.complete) dbRecordSourceFetch(l.key, startedAt); if (l.full) dbRecordDeepRead(l.key); }
       console.log(`[ingest] ${label.padEnd(24)} fetched=${fetched} new=${fresh} matched=${matched}${degraded.length ? ` DEGRADED: ${degraded.length}` : ""}`);
-      return { type: source.type, owner, fetched, fresh, matched, ...(degraded.length ? { warnings: degraded } : {}) };
+      return { type: source.type, owner, fetched, fresh, matched, complete: scannedLists().every((l) => l.complete), ...(degraded.length ? { warnings: degraded } : {}) };
     });
   } catch (e) {
     return { type: source.type, owner, fetched, fresh, matched, error: (e as Error).message, ...(degraded.length ? { warnings: degraded } : {}) };
   }
+}
+
+/** The name of the list a single-list source reads: a digest of everything that changes what comes
+ *  back. Editing a search makes it a different list, so postings from the old one are not judged by it. */
+function scanUnit(source: SourceConfig): string {
+  const { interval: _i, maxPages: _m, incremental: _n, ...what } = source;
+  return createHash("sha1").update(JSON.stringify(what)).digest("hex").slice(0, 12);
 }
 
 export interface FetchProgress {
@@ -302,6 +317,7 @@ export async function runClientSources(
   // guard stayed defeated for further starts. The real unit total is set once discovery is done.
   fetchStarted(key, { client: client.name, kind: client.kind ?? "search", total: 0 });
   let enabled: SourceConfig[];
+  const early: string[] = [];   // what went wrong before any source ran
   try {
     enabled = materializeSources(client); // standardized search → concrete adapter configs
     // Direct ATS boards (Greenhouse/Lever/Ashby) for the client's watched domains — discovered once and
@@ -318,7 +334,8 @@ export async function runClientSources(
         fetchNote(key, `Looking for job boards at ${fmt(orgDomains.length)} companies — no jobs are fetched until this finishes`);
         const ats = await atsSourcesForDomains(orgDomains, maxPages, "0 * * * *",
           (done, total) => fetchNote(key, `Looking for job boards: ${fmt(done)} of ${fmt(total)} companies checked — no jobs are fetched until this finishes`),
-          () => isStopRequested(key)); // graceful stop can interrupt discovery — the longest phase
+          () => isStopRequested(key),
+          (n, vendors) => early.push(`Job boards: ${vendors.join(", ")} did not answer for ${fmt(n)} ${n === 1 ? "company" : "companies"}. They are asked again next time.`)); // graceful stop can interrupt discovery — the longest phase
         if (ats.length) { enabled.push(...ats); console.log(`[ats] +${ats.length} board(s) for ${client.name}`); }
       } catch (e) { console.warn(`[ats] discovery failed for ${client.name}: ${(e as Error).message}`); }
     }
@@ -338,6 +355,7 @@ export async function runClientSources(
   // worse than none, because it keeps claiming nothing is being fetched while jobs are arriving.
   fetchNote(key, null);
   fetchSetTotal(key, totalUnits); // real unit count now that discovery is done (claim was taken above)
+  const startedAt = Date.now();
   const runId = dbStartRun(key, client.name, client.kind ?? "search"); // run-history row (System panel)
   try {
     // Sources run through a bounded worker pool, not an unbounded Promise.all. A keyword search has a
@@ -345,7 +363,7 @@ export async function runClientSources(
     // firing every chunk simultaneously floods the adaptive gate into cascading cooldowns and makes the
     // progress bar jump only at the very end. The pool keeps a steady few chunks in flight, so progress
     // advances smoothly and matches persist incrementally. Tunable via FETCH_SOURCE_CONCURRENCY.
-    const POOL = Math.max(1, Number(process.env.FETCH_SOURCE_CONCURRENCY) || 8);
+    const POOL = process.env.FETCH_SOURCE_CONCURRENCY ? envNum("FETCH_SOURCE_CONCURRENCY", 8, 1) : scaleWithPool(8, 32);
     let next = 0;
     const worker = async () => {
       for (let i = next++; i < total; i = next++) {
@@ -354,7 +372,7 @@ export async function runClientSources(
         if (isStopRequested(key)) break;
         const source = enabled[i]!;
         onProgress?.({ index: i, total, source: source.type, phase: "start" });
-        const st = await runSource(client.name, source, allClients, opts.scheduled === true);
+        const st = await runSource(client.name, source, allClients, opts.scheduled === true, () => isStopRequested(key));
         sources[i] = st; // keep input order; completion order is nondeterministic
         fetched += st.fetched; fresh += st.fresh; matched += st.matched; completed++; doneUnits += unitsOf(source);
         onProgress?.({ index: i, total, completed, source: source.type, phase: "done", fetched: st.fetched, fresh: st.fresh, matched: st.matched, error: st.error });
@@ -372,11 +390,21 @@ export async function runClientSources(
     }
     // Every source's degradation notes roll up onto the run, so 'this fetch was incomplete' is
     // visible in the Fetch history rather than only in a console line nobody reads.
-    const warnings = sources.flatMap((s) => s?.warnings ?? []);
+    // A source that THREW counts too: it was dropped here, so a search that was refused outright
+    // showed as "0 fetched, ok".
+    const ran = sources.filter(Boolean), broken = ran.filter((s) => s.error);
+    const warnings = [...early, ...broken.map((s) => `${s.type}: ${s.error}`), ...ran.flatMap((s) => s.warnings ?? [])];
     const stopped = isStopRequested(key);
-    if (stopped) warnings.push("Stopped by request — queued sources were skipped; partial results kept");
-    fetchDone(key, { fetched, fresh, matched }, undefined, stopped);
-    dbFinishRun(runId, { fetched, fresh, matched, warnings });
+    if (stopped) warnings.push("Stopped by request. What was found so far is kept; the rest was not read.");
+    // Postings stored before each search had its own key are known only by type and client. Once every
+    // search of that type was read to its end in one run, that is proof enough for them too.
+    if (!stopped) for (const type of ["hiringcafe", "craigslist", "simplyhired"]) {
+      const all = ran.filter((s) => s.type === type);
+      if (all.length && all.every((s) => s.complete)) dbRecordSourceFetch(`${type}@${client.name}`, startedAt);
+    }
+    const error = ran.length && broken.length === ran.length && !stopped ? `Nothing could be read: ${broken[0]!.error}` : undefined;
+    fetchDone(key, { fetched, fresh, matched }, error, stopped);
+    dbFinishRun(runId, { fetched, fresh, matched, error, warnings });
     return { fetched, fresh, matched, sources, stopped };
   } catch (e) {
     fetchDone(key, { fetched, fresh, matched }, (e as Error).message);

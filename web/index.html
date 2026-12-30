@@ -613,20 +613,55 @@
 </section>
 
 <section class="view" id="viewSystem" hidden>
-  <div class="view-head"><h2>System</h2><p class="view-sub">Live health, fetch speed, and the history of every fetch and account check.</p></div>
+  <div class="view-head"><h2>System</h2><p class="view-sub">Live health, proxies, and the history of every fetch and account check.</p></div>
+  <div class="wrap">
   <div id="sysHealth" class="sys-strip"></div>
-  <div class="panel" style="margin-top:16px">
+  <div class="seg2 sys-tabs" id="sysTabs" role="tablist" aria-label="System">
+    <button type="button" role="tab" id="sysTabRuns" data-tab="runs" class="active" aria-selected="true" aria-controls="runsPanel">Fetch history</button>
+    <button type="button" role="tab" id="sysTabProxies" data-tab="proxies" aria-selected="false" aria-controls="pxPanel" tabindex="-1">Proxies</button>
+  </div>
+  <div class="panel px-panel" id="pxPanel" role="tabpanel" aria-labelledby="sysTabProxies" hidden>
     <div class="panel-head">
-      <h2>Top technologies</h2>
-      <div class="seg2" id="techLbScope">
-        <button type="button" data-v="search" class="active">Client monitoring</button>
-        <button type="button" data-v="watchlist">Account monitoring</button>
+      <h2>Proxies <span class="meta" id="pxMeta"></span></h2>
+      <div class="px-actions">
+        <label class="check" id="pxOnWrap" hidden><input type="checkbox" id="pxOn" /> Use proxies</label>
+        <button class="btn" id="pxTest" type="button" hidden>Test all</button>
+        <button class="btn" id="pxAddOpen" type="button" aria-expanded="false" aria-controls="pxAdd" hidden>Add proxies</button>
       </div>
     </div>
-    <div class="guide" style="margin:0 14px 10px">Which technologies appear most across matched postings in scope — a read on demand and hiring intent. Detected from each job's title and description against the technology dictionary.</div>
-    <div id="techLb" class="tech-lb"><div class="skel" style="padding:14px">Loading…</div></div>
+    <p class="px-intro" id="pxIntro">Watching a lot of companies? Job sites limit how many pages one internet address may read. Add your own proxies and HyperSignal reads through all of them at once. You don't need any for a normal list.</p>
+    <form class="px-add" id="pxAdd" hidden>
+      <label for="pxText">One proxy per line</label>
+      <textarea id="pxText" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" data-lpignore="true" data-1p-ignore
+        placeholder="host:port&#10;host:port:user:password&#10;http://user:password@host:port&#10;socks5://host:port"></textarea>
+      <div class="inline">
+        <button class="btn primary" id="pxAddBtn" type="submit">Add</button>
+        <button class="btn ghost" id="pxAddCancel" type="button">Cancel</button>
+        <span class="msg" id="pxMsg" role="status"></span>
+      </div>
+    </form>
+    <div id="pxList" hidden>
+      <div class="px-opts">
+        <label for="pxPer">Pages at once per proxy <button type="button" class="tip" aria-label="More information" data-tip="Each proxy starts at this many and slows down by itself when a site pushes back. If your provider gave you one address that changes its exit on every request, raise this to the number of connections your plan allows. The Fetch speed setting halves or doubles it.">i</button></label>
+        <input type="number" id="pxPer" min="1" max="200" />
+        <label class="check"><input type="checkbox" id="pxFallback" /> Use my own connection when every proxy fails <button type="button" class="tip" aria-label="More information" data-tip="Off: fetches stop with an error until a proxy works again, and your own address is never used for these pages. On: they carry on, slower, from your own address.">i</button></label>
+      </div>
+      <div class="tbl-scroll">
+        <table class="fixed-cols px-table">
+          <colgroup><col><col style="width:90px"><col style="width:120px"><col style="width:96px"><col style="width:96px"><col style="width:96px"><col style="width:96px"><col style="width:92px"></colgroup>
+          <thead><tr>
+            <th scope="col" data-pxsort="address">Address</th><th scope="col" data-pxsort="scheme">Type</th><th scope="col" data-pxsort="state">Status</th><th scope="col" data-pxsort="speed">Speed</th><th scope="col" data-pxsort="ok">Pages read</th><th scope="col" data-pxsort="refused">Refused</th><th scope="col" data-pxsort="failed">Failed</th><th scope="col"><span class="sr-only">Remove</span></th>
+          </tr></thead>
+          <tbody id="pxRows"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span class="info"><span id="pxPageInfo"></span> <button type="button" class="linklike" id="pxDropFailing" hidden></button></span>
+        <div class="ctrls"><button id="pxPrev" type="button">‹ Prev</button><span class="page" id="pxPageNum"></span><button id="pxNext" type="button">Next ›</button></div>
+      </div>
+    </div>
   </div>
-  <div class="panel" style="margin-top:16px">
+  <div class="panel" id="runsPanel" role="tabpanel" aria-labelledby="sysTabRuns">
     <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
     <div class="tbl-scroll">
       <table class="fixed-cols">
@@ -645,6 +680,7 @@
       <span class="info" id="runsPageInfo"></span>
       <div class="ctrls"><button id="runsPrev">‹ Prev</button><span class="page" id="runsPageNum"></span><button id="runsNext">Next ›</button></div>
     </div>
+  </div>
   </div>
 </section>
 
@@ -912,7 +948,7 @@
   <div class="body">
     <div class="sec">Fetch speed</div>
     <div class="field">
-      <label>How fast to pull jobs <button type="button" class="tip" aria-label="More information" data-tip="Scales how many pages HyperSignal fetches at once from your own IP. It always adapts down automatically if the source pushes back — 'Aggressive' just aims higher. No proxies, no cost, ever.">i</button></label>
+      <label>How fast to pull jobs <button type="button" class="tip" aria-label="More information" data-tip="Scales how many pages HyperSignal fetches at once. It always slows down by itself if a site pushes back; 'Aggressive' just aims higher. To go faster than one internet address allows, add proxies on the System screen.">i</button></label>
       <div class="seg2" id="setSpeed">
         <button type="button" data-v="gentle">Gentle</button>
         <button type="button" data-v="normal" class="active">Normal</button>

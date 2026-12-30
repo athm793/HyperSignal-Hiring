@@ -76,7 +76,7 @@ export const techStackProducer: SignalProducer = {
       // watchlist config, and a site we do not control can 30x us onto localhost or the LAN — whose
       // response body would then be fingerprinted and shown back in the dashboard as "Detected".
       const res = await safeFetch(`https://${domain}`, {
-        headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(10000),
+        headers: { "User-Agent": UA, Accept: "text/html" }, timeoutMs: 10000,
       });
       // fetch only rejects on a network error, NOT on a non-2xx. A 403/429/5xx (WAF challenge,
       // rate-limit, transient outage) serves an error/parking body, not the real homepage — detecting

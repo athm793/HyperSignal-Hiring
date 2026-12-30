@@ -1,6 +1,7 @@
 // Maps the ONE hiring.cafe-modeled search onto concrete adapter configs.
 //   Corporate           → hiring.cafe only (1:1 server-side filtering)
 //   Corporate + Local   → hiring.cafe + Craigslist + SimplyHired (local-SMB reach; best-effort filters)
+import { envNum } from "./envNum.ts";
 import type { ClientConfig, SourceConfig } from "./types.ts";
 import { buildSearchState, locationLabel, locationLabels } from "./hiringcafeFilters.ts";
 import { countryFromLocation, usStateFromLocation, placeFromLocation } from "./geo.ts";
@@ -145,7 +146,7 @@ export function materializeSources(client: ClientConfig): SourceConfig[] {
     // chunk instead of going dark (0/1, nothing saved) until all domains finish. The adapter fetches a
     // chunk's domains in parallel through the adaptive gate; runClientSources bounds how many chunks run
     // at once. Tunable via HCORG_CHUNK.
-    const CHUNK = Math.max(1, Number(process.env.HCORG_CHUNK) || 25);
+    const CHUNK = envNum("HCORG_CHUNK", 25, 1);
     const chunks: SourceConfig[] = [];
     for (let i = 0; i < orgDomains.length; i += CHUNK) {
       chunks.push({ type: "hcorg", interval: DUMMY_INTERVAL, domains: orgDomains.slice(i, i + CHUNK), maxPages: d.hc } as SourceConfig);

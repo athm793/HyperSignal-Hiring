@@ -3,6 +3,7 @@
 // Recall comes from funding-intent terms in the API query; PRECISION comes from our own two-part
 // filter: the title must (a) mention the company as a whole word and (b) match a funding-keyword /
 // currency-amount pattern. Same baseline-diff contract as the news producer.
+import { envNum } from "../envNum.ts";
 import { createHash } from "node:crypto";
 import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
 import { companyNameMatches } from "./company.ts";
@@ -27,7 +28,7 @@ const hash = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 
 // Never lower the real gap against the live API: GDELT answers with a 200 HTML limiter page, not a
 // 429, so over-calling looks like success and quietly returns no articles.
 const PACE_MS = 5200;
-const GAP_MS = Number(process.env.GDELT_GAP_MS ?? PACE_MS);
+const GAP_MS = envNum("GDELT_GAP_MS", PACE_MS);
 let gdeltQueue: Promise<unknown> = Promise.resolve();
 let gdeltLastCall = 0;
 function gdeltSerial<T>(task: () => Promise<T>): Promise<T> {

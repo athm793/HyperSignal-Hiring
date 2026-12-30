@@ -2,6 +2,7 @@
 // into GTM-relevant classes — leadership change, expansion, layoffs, partnership, launch, funding.
 // Facts = the recent news picture; signals = NEW post-baseline items of a classified type (the
 // "other" bucket stays in facts but never signals — headline noise isn't a sales trigger).
+import { netFetch } from "../proxy.ts";
 import { createHash } from "node:crypto";
 import { dbGetDomainState, dbReplaceDomainState, dbDomainCountries } from "../db.ts";
 import { companyNameMatches } from "./company.ts";
@@ -120,9 +121,9 @@ export const newsProducer: SignalProducer = {
     const editions = [...EDITIONS, ...local];
     // All editions in parallel; tolerate individual failures — only bail when EVERY edition fails.
     const fetchEdition = async (ed: (typeof EDITIONS)[number]): Promise<NewsItem[]> => {
-      const res = await fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(`"${company}"`)}&hl=${ed.hl}&gl=${ed.gl}&ceid=${ed.ceid}`, {
-        headers: { "User-Agent": UA }, signal: AbortSignal.timeout(9000),
-      });
+      const res = await netFetch(`https://news.google.com/rss/search?q=${encodeURIComponent(`"${company}"`)}&hl=${ed.hl}&gl=${ed.gl}&ceid=${ed.ceid}`, {
+        headers: { "User-Agent": UA },
+      }, { timeoutMs: 9000 });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return parseRss(await res.text());
     };

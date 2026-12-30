@@ -190,7 +190,7 @@ export async function resolveCompanyDomain(company: string): Promise<string | nu
   const wanted = bare !== name ? [name, bare] : [name];
   const verify = async (domain: string): Promise<string | null> => {
     try {
-      const res = await safeFetch(`https://${domain}`, { headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(6000) });
+      const res = await safeFetch(`https://${domain}`, { headers: { "User-Agent": UA, Accept: "text/html" }, timeoutMs: 6000 });
       if (!res.ok) return null;
       const html = (await res.text()).slice(0, 40000);
       return pageProvesCompany({ domain, finalUrl: res.url, siteNames: siteNames(html), wanted }) ? domain : null;

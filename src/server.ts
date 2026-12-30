@@ -1,3 +1,7 @@
+import { scaleWithPool, proxyConfig, proxyRows, poolSummary, isFailing, parseProxyList, allExits, netFetch, MAX_PROXIES, MAX_PER_PROXY } from "./proxy.ts";
+import { saveProxies } from "./proxyStore.ts";
+import { startProxyTest, proxyTestProgress } from "./proxyTest.ts";
+import { envNum } from "./envNum.ts";
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -28,7 +32,7 @@ import { getClientRaw, saveClient, deleteClient, renameClient, DOMAIN_CAP } from
 import { getClients, reload, reloadAsync } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, isAnyFetching, requestFetchStop, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
-import { stopSchedules, getConfigWarnings } from "./scheduler.ts";
+import { stopSchedules, getConfigWarnings, nextFetchAt } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
 import { closeTypeahead } from "./signals/metaPage.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
@@ -43,22 +47,6 @@ import type { SearchSpec } from "./types.ts";
 const FETCH_COOLDOWN_MS = 5 * 60 * 1000; // 5 min between manual fetches
 const lastManualFetch = new Map<string, number>();
 const cooldownRemaining = (name: string) => Math.max(0, FETCH_COOLDOWN_MS - (Date.now() - (lastManualFetch.get(name) ?? 0)));
-
-/** Epoch ms of the next time a cron fires. Handles the minute + hour fields (others assumed "*", which
- *  covers every cadence preset the UI offers). Drives the per-client "next auto-fetch in …" countdown. */
-function nextCronRun(cron: string, from = new Date()): number | null {
-  const parts = (cron || "").trim().split(/\s+/);
-  if (parts.length < 5) return null;
-  const hit = (field: string, val: number) => field === "*" ? true
-    : field.startsWith("*/") ? (Number(field.slice(2)) > 0 && val % Number(field.slice(2)) === 0)
-    : field.split(",").some((x) => Number(x) === val);
-  const d = new Date(from); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
-  for (let i = 0; i < 60 * 24 * 8; i++) { // search up to 8 days out
-    if (hit(parts[0]!, d.getMinutes()) && hit(parts[1]!, d.getHours())) return d.getTime();
-    d.setMinutes(d.getMinutes() + 1);
-  }
-  return null;
-}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -216,6 +204,7 @@ export function startServer(port: number): import("node:http").Server {
   app.use("/api/account/searches", bigBody);   // pasted company list
   app.use("/api/signal-checks", bigBody);      // pasted domain list
   app.use("/api/technologies/import", bigBody); // technology CSV
+  app.use("/api/proxies", express.json({ limit: "2mb" })); // 5,000 lines with long passwords
   app.use(express.json({ limit: "1mb" }));
   // Tightening the default limit to 1mb made 413 reachable on ~60 routes. Express's built-in
   // handler answers those with an HTML page carrying a Node stack trace — which every caller here
@@ -625,7 +614,7 @@ export function startServer(port: number): import("node:http").Server {
     // posting whose source has not looked since, which is correct — and silent. Without a number on
     // screen, "this source has not been fetched in three weeks and 12,000 of its postings are
     // unverified" is indistinguishable from "everything is fine and nothing changed".
-    res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()),
+    res.json({ ...dbHealth(), gate: hcGateStats(), proxies: poolSummary(), uptimeSec: Math.round(process.uptime()),
       deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok),
       // deliveryBacklog is the third silence. A queued row is not "waiting for a webhook to be
       // configured" — delivery retires anything with no sink — it is work no pass has ever run over.
@@ -976,6 +965,67 @@ export function startServer(port: number): import("node:http").Server {
     res.status(result.ok ? 200 : 502).json(result);
   });
 
+  // ---- Proxies ----
+  // Addresses and health only. The user names and passwords go in and never come back out, the same
+  // rule as the Companies House key: this is a no-login API.
+  const proxyState = () => {
+    const { enabled, perProxy, fallback } = proxyConfig();
+    return { enabled, perProxy, fallback, max: MAX_PROXIES, summary: poolSummary(), testing: proxyTestProgress() };
+  };
+  app.get("/api/proxies", (req, res) => {
+    const rows = proxyRows();
+    const key = ["address", "scheme", "state", "ok", "refused", "failed", "speed"].includes(String(req.query.sort)) ? String(req.query.sort) : null;
+    const sign = req.query.dir === "desc" ? -1 : 1;
+    if (key) {
+      const order = { working: 0, untested: 1, refused: 2, resting: 3 };
+      const val = (r: (typeof rows)[number]): string | number =>
+        key === "speed" ? (r.test?.ok ? r.test.ms : Infinity)
+        : key === "state" ? order[r.state] : r[key as "address" | "scheme" | "ok" | "refused" | "failed"];
+      rows.sort((a, b) => { const x = val(a), y = val(b); return x === y ? 0 : (x < y ? -1 : 1) * sign; });
+    }
+    const limit = numParam(req.query.limit, 15, 1, 100), offset = numParam(req.query.offset, 0, 0, MAX_PROXIES);
+    res.json({ ...proxyState(), total: rows.length, items: rows.slice(offset, offset + limit) });
+  });
+  app.post("/api/proxies", (req, res) => {
+    const { urls, invalid } = parseProxyList(String(req.body?.text ?? ""));
+    const have = proxyConfig().urls, known = new Set(have);
+    const fresh = urls.filter((u) => !known.has(u));
+    if (!urls.length) return res.status(400).json({ error: invalid.length ? `Line ${invalid[0]!.line}: ${invalid[0]!.error}` : "Paste at least one proxy.", invalid: invalid.slice(0, 20), invalidCount: invalid.length });
+    // Refused whole, never trimmed: the owner decides which ones to leave out.
+    if (have.length + fresh.length > MAX_PROXIES) return res.status(400).json({ error: `That would make ${have.length + fresh.length} proxies. The limit is ${MAX_PROXIES}.` });
+    // The first list turns the pool on: pasting proxies and having them sit unused is not what anyone means.
+    saveProxies({ urls: [...have, ...fresh], ...(have.length ? {} : { enabled: true }) });
+    res.json({ ok: true, added: fresh.length, already: urls.length - fresh.length, invalid: invalid.slice(0, 20), invalidCount: invalid.length, ...proxyState() });
+  });
+  app.put("/api/proxies", (req, res) => {
+    const b = req.body ?? {};
+    const change: { enabled?: boolean; fallback?: boolean; perProxy?: number } = {};
+    if (typeof b.enabled === "boolean") change.enabled = b.enabled;
+    if (typeof b.fallback === "boolean") change.fallback = b.fallback;
+    if (b.perProxy !== undefined) {
+      const n = Number(b.perProxy);
+      if (!Number.isInteger(n) || n < 1 || n > MAX_PER_PROXY) return res.status(400).json({ error: `Pages at once per proxy must be a whole number from 1 to ${MAX_PER_PROXY}.` });
+      change.perProxy = n;
+    }
+    saveProxies(change);
+    res.json({ ok: true, ...proxyState() });
+  });
+  app.post("/api/proxies/test", (req, res) => {
+    if (!proxyConfig().urls.length) return res.status(400).json({ error: "Add a proxy first." });
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as unknown[]).map(String) : undefined;
+    if (!startProxyTest(ids)) return res.status(409).json({ error: "A test is already running." });
+    res.json({ ok: true, ...proxyState() });
+  });
+  // `failing: true` removes every proxy that is resting or failed its last test; `all: true` empties the list.
+  app.post("/api/proxies/remove", (req, res) => {
+    const b = req.body ?? {};
+    const ids = new Set(Array.isArray(b.ids) ? (b.ids as unknown[]).map(String) : []);
+    const keep = allExits().filter((e) => !(b.all === true || ids.has(e.id) || (b.failing === true && isFailing(e))));
+    const removed = allExits().length - keep.length;
+    saveProxies({ urls: keep.map((e) => e.url) });
+    res.json({ ok: true, removed, ...proxyState() });
+  });
+
   // Live count of jobs older than ?days (for the settings preview, before saving).
   app.get("/api/jobs/old-count", (req, res) => {
     const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
@@ -1010,7 +1060,7 @@ export function startServer(port: number): import("node:http").Server {
   // On-demand "verify": re-check EVERY open posting's URL in scope and close ones that 404/410 (gone).
   // Streams progress over SSE because it checks ALL open postings (no cap) — for a large scope this is
   // one request per posting and can take a few minutes, so the UI shows a live checked/total count.
-  const VERIFY_CONCURRENCY = Math.max(1, Number(process.env.VERIFY_CONCURRENCY ?? 12));
+  const verifyConcurrency = () => process.env.VERIFY_CONCURRENCY ? envNum("VERIFY_CONCURRENCY", 12, 1) : scaleWithPool(12, 64);
   app.get("/api/jobs/verify-stream", async (req, res) => {
     const scope = scopeOf(req.query as Record<string, unknown>);
     let scl = "", sp: string[] = [];
@@ -1039,15 +1089,14 @@ export function startServer(port: number): import("node:http").Server {
         try {
           // safeFetch: SSRF-guarded (public host only, redirects re-validated per hop). A blocked or
           // unreachable URL throws → caught below → job left open (unknown), never closed on a guard error.
-          const ctl = AbortSignal.timeout(8000);
-          let resp = await safeFetch(r.url, { method: "HEAD", signal: ctl }).catch(() => null);
-          if (!resp || resp.status === 405) resp = await safeFetch(r.url, { method: "GET", signal: ctl }).catch(() => null);
+          let resp = await safeFetch(r.url, { method: "HEAD", timeoutMs: 8000 }).catch(() => null);
+          if (!resp || resp.status === 405) resp = await safeFetch(r.url, { method: "GET", timeoutMs: 8000 }).catch(() => null);
           if (resp && (resp.status === 404 || resp.status === 410)) { close.run(r.id); closed++; } // only hard-gone; 403/bot-walls left open
         } catch { /* network error → leave open (unknown) */ }
         if (checked % 10 === 0) send("progress", { checked, closed, total: rows.length });
       }
     }
-    await Promise.all(Array.from({ length: VERIFY_CONCURRENCY }, worker));
+    await Promise.all(Array.from({ length: verifyConcurrency() }, worker));
     if (!aborted) {
       send("progress", { checked, closed, total: rows.length });
       send("done", { checked, closed, total: rows.length, scope: scope.client ?? String(req.query.kind ?? "all") });
@@ -1245,8 +1294,8 @@ export function startServer(port: number): import("node:http").Server {
   app.get("/api/clients/:name/fetch-status", (req, res) => {
     const name = req.params.name;
     const client = getClients().find((c) => c.name === name);
-    const nextFetchAt = client?.active ? nextCronRun(client.refreshCron ?? "0 * * * *") : null;
-    res.json({ inProgress: isFetching(clientKey(name)), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS, nextFetchAt });
+    const nextAt = client?.active ? nextFetchAt(name) : null;
+    res.json({ inProgress: isFetching(clientKey(name)), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS, nextFetchAt: nextAt });
   });
 
   // Trigger a manual fetch. Runs in the BACKGROUND; progress streams to every open dashboard over
@@ -1260,7 +1309,8 @@ export function startServer(port: number): import("node:http").Server {
     if (rem > 0 && req.query.override !== "1") return res.json({ started: false, cooldown: true, cooldownMs: rem });
     lastManualFetch.set(name, Date.now());
     runClientSources(client, getClients())
-      .then(async () => {
+      .then(async (r) => {
+        if (r.stopped) return;   // Stop means the whole run, the signal checks after it included
         // Non-hiring signals after a manual fetch too (same as the scheduled path) — fail-soft.
         if (client.signals?.length) {
           try { await trackBg(async () => { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }); }
@@ -1309,9 +1359,9 @@ export function startServer(port: number): import("node:http").Server {
     const q = String(req.query.q ?? req.query.query ?? "").trim();
     if (!q) return res.json({ items: [] });
     try {
-      const r = await fetch(`https://hiring.cafe/api/searchLocation?query=${encodeURIComponent(q)}`, {
-        headers: { "user-agent": "Mozilla/5.0", accept: "application/json" }, signal: AbortSignal.timeout(8000),
-      });
+      const r = await netFetch(`https://hiring.cafe/api/searchLocation?query=${encodeURIComponent(q)}`, {
+        headers: { "user-agent": "Mozilla/5.0", accept: "application/json" },
+      }, { timeoutMs: 8000 });
       if (!r.ok) return res.status(502).json({ items: [], error: `upstream ${r.status}` });
       const data = (await r.json()) as Array<{ label: string; placeDetail: unknown }>;
       res.json({ items: (Array.isArray(data) ? data : []).map((d) => ({ label: d.label, place: d.placeDetail })) });

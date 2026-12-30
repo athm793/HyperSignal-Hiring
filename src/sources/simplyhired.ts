@@ -8,6 +8,7 @@ import { makeJob } from "../normalize.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 import { pageCap } from "./fetchUtil.ts";
 import { reportDegraded } from "./degraded.ts";
+import { reportScan, scanStopRequested } from "../fetchContext.ts";
 
 const BASE = "https://www.simplyhired.com";
 
@@ -49,9 +50,18 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
     let url = `${BASE}/search?q=${encodeURIComponent(query)}${location ? `&l=${encodeURIComponent(location)}` : ""}${datePostedDays ? `&t=${datePostedDays}` : ""}`;
     const all: RawJob[] = [];
     const seen = new Set<string>();
+    let ended = false;
 
     for (let pageN = 1; pageN <= maxPages; pageN++) {
-      const resp = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => null);
+      let problem = "";
+      const resp = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch((e: Error) => { problem = /timeout/i.test(e.message) ? "the page did not load in time" : "the page could not be opened"; return null; });
+      if (!problem && (resp?.status() ?? 0) >= 400 && ![403, 429].includes(resp!.status())) problem = `HTTP ${resp!.status()}`;
+      if (problem) {   // an unread page is not an empty one
+        if (pageN === 1) throw new Error(`simplyhired "${query}": ${problem}`);
+        const m = `simplyhired "${query}" stopped at page ${pageN}: ${problem}. Kept the ${all.length} found before it`;
+        console.warn(`[simplyhired] ${m}`); reportDegraded(m);
+        break;
+      }
       await page.waitForTimeout(2500);
       const html = await page.content();
       if (looksBlocked(html, resp?.status())) {
@@ -96,7 +106,8 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
         }));
       }
 
-      if (!next) break;
+      if (!next) { ended = true; break; }
+      if (scanStopRequested()) break;
       // The href comes from the page we just scraped, and page.goto is the one outbound navigation
       // in the codebase that does not go through safeFetch. A hostile or compromised upstream page
       // could point it anywhere — including a file:// path or an internal host. Resolve it against
@@ -112,6 +123,7 @@ export async function simplyHiredAdapter(cfg: SourceConfig): Promise<RawJob[]> {
       await jitter(2500, 5000); // human-like pause between pages
     }
 
+    reportScan({ complete: ended && !datePostedDays, full: ended });
     console.log(`[simplyhired] "${query}" → ${all.length} cards`);
     return all.filter((j) => j.title && j.title !== "(untitled)");
   });

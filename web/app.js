@@ -318,7 +318,7 @@ function applyKindChrome() {
 let hashApplying = false;
 function syncHash() {
   if (hashApplying) return;
-  const want = "#/" + state.view + (state.view === "signals" && sigTab !== "feed" ? "/" + sigTab : "");
+  const want = "#/" + state.view + (state.view === "signals" && sigTab !== "feed" ? "/" + sigTab : state.view === "system" && sysTab !== "runs" ? "/" + sysTab : "");
   if (location.hash === want) return;
   history.pushState(null, "", want);
 }
@@ -337,6 +337,7 @@ function applyHash(force = false) {
     // No sub-segment means the DEFAULT sub-tab, not "leave whatever is showing" — otherwise going
     // Feed → Checks and pressing Back restored the URL but left Checks on screen.
     if (view === "signals") { const want = sub || "feed"; if (want !== sigTab) sigShowTab(want); }
+    if (view === "system") { const want = sub === "proxies" ? sub : "runs"; if (want !== sysTab) sysShowTab(want); }
   } finally { hashApplying = false; }
 }
 window.addEventListener("popstate", applyHash);
@@ -936,9 +937,122 @@ async function loadSystem(opts) {
       }
     $("sysHealth").innerHTML = cards.map(([l, v, s]) => `<div class="sys-card"><div class="sys-l">${esc(l)}</div><div class="sys-v">${esc(String(v))}</div><div class="sys-s">${esc(s)}</div></div>`).join("");
   } catch { $("sysHealth").innerHTML = '<div class="sys-card"><div class="sys-s">Couldn\'t load health — restart the app to update it.</div></div>'; }
-  loadRuns(opts);          // a background System refresh must not blank the run history either
-  loadTechLeaderboard();
+  if (sysTab === "proxies") loadProxies(opts);
+  else loadRuns(opts);     // a background System refresh must not blank the run history either
 }
+// Two tabs, because stacked they had to share one screen height and both were cut off.
+let sysTab = "runs";
+function sysShowTab(tab, opts) {
+  sysTab = tab;
+  $("sysTabs").querySelectorAll("[role=tab]").forEach((b) => { const on = b.dataset.tab === tab;
+    b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; });
+  $("runsPanel").hidden = tab !== "runs"; $("pxPanel").hidden = tab !== "proxies";
+  if (tab === "proxies") loadProxies(opts); else { clearTimeout(pxTimer); loadRuns(opts); }
+  syncHash();
+}
+$("sysTabs").querySelectorAll("[role=tab]").forEach((b) => b.onclick = () => sysShowTab(b.dataset.tab));
+$("sysTabs").onkeydown = (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault(); sysShowTab(sysTab === "runs" ? "proxies" : "runs"); $(sysTab === "runs" ? "sysTabRuns" : "sysTabProxies").focus();
+};
+
+// ---- Proxies (System view) ----
+const px = { offset: 0, limit: 15, total: 0, sort: "", dir: "asc", adding: false };
+let pxTimer;
+const pxSend = async (method, path, body) => {
+  const res = await fetch("/api/proxies" + path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.error || "The server didn't accept that.");
+  return d;
+};
+const PX_STATE = {
+  working: ["open", "Working"], untested: ["state", "Not used yet"],
+  refused: ["px-warn", "Refused"], resting: ["px-bad", "Not working"],
+};
+function pxStateTip(r) {
+  if (r.state === "refused") return "It connects, but hiring.cafe refused the test page. HyperSignal will still try it with a real browser, and other sites may accept it.";
+  if (r.state === "resting") return `${r.lastError || (r.test && r.test.message) || "It stopped answering"}.${r.restSec ? ` Left alone for now; tried again in ${fmtDur(r.restSec)}.` : ""}`;
+  if (r.state === "untested") return "No page has been read through it yet. Press Test all to check it now.";
+  return r.browserOk ? "Pages are being read through it." : "Works for ordinary pages. The few sites that need a browser skip it, because browsers can't log in to a SOCKS5 proxy.";
+}
+async function loadProxies(opts) {
+  clearTimeout(pxTimer);
+  const bg = opts && opts.background;
+  if (!bg && !$("pxList").hidden) maybeSkeleton(opts, "pxRows", 8, Math.min(px.limit, px.total || px.limit));
+  const tok = loadToken("proxies");
+  let d;
+  try { d = await fjson("/api/proxies?" + new URLSearchParams({ limit: px.limit, offset: px.offset, ...(px.sort ? { sort: px.sort, dir: px.dir } : {}) })); }
+  catch { $("pxMeta").textContent = ""; if (!$("pxList").hidden) $("pxRows").innerHTML = `<tr><td colspan="8" class="skel">${BUSY_MSG}</td></tr>`; retrySoon("proxies", loadProxies); return; }
+  if (loadStale("proxies", tok)) return;
+  if (d.total && !d.items.length) { px.offset = Math.max(0, Math.floor((d.total - 1) / px.limit) * px.limit); return loadProxies(opts); }   // the last page emptied
+  px.total = d.total;
+  const any = d.total > 0, bad = d.summary.failing;
+  $("pxList").hidden = !any; $("pxIntro").hidden = any;
+  $("pxOnWrap").hidden = !any; $("pxTest").hidden = !any; $("pxAddOpen").hidden = !any && px.adding;
+  $("pxAddOpen").classList.toggle("primary", !any);
+  $("pxAdd").hidden = !px.adding; $("pxAddOpen").setAttribute("aria-expanded", String(px.adding));
+  $("pxMeta").textContent = any ? `${fmtNum(d.total)} added${d.enabled ? (bad ? `, ${fmtNum(bad)} failing` : "") : ", switched off"}` : "";
+  $("pxOn").checked = d.enabled;
+  $("pxFallback").checked = d.fallback;
+  if (document.activeElement !== $("pxPer")) $("pxPer").value = d.perProxy;
+  $("pxTest").disabled = !!d.testing;
+  $("pxTest").textContent = d.testing ? `Testing ${fmtNum(d.testing.done)} of ${fmtNum(d.testing.total)}` : "Test all";
+  $("pxDropFailing").hidden = !bad; $("pxDropFailing").textContent = `Remove ${fmtNum(bad)} failing`;
+  $("pxRows").innerHTML = d.items.map((r) => { const [cls, label] = PX_STATE[r.state]; return `
+    <tr>
+      <td class="px-addr" data-tip="${esc(r.address)}${r.hasLogin ? ", with a login" : ""}">${esc(r.address)}</td>
+      <td>${esc(r.scheme.toUpperCase())}</td>
+      <td><span class="chip ${cls}" tabindex="0" data-tip="${esc(pxStateTip(r))}">${label}</span></td>
+      <td>${r.test && r.test.ok ? `${(r.test.ms / 1000).toFixed(1)} s` : "—"}</td>
+      <td>${fmtNum(r.ok)}</td><td>${fmtNum(r.refused)}</td><td>${fmtNum(r.failed)}</td>
+      <td><button type="button" class="linklike px-rm" data-id="${r.id}" aria-label="Remove ${esc(r.address)}">Remove</button></td>
+    </tr>`; }).join("");
+  $("pxRows").querySelectorAll(".px-rm").forEach((b) => b.onclick = () => pxRemove({ ids: [b.dataset.id] }, `Remove the proxy ${b.closest("tr").querySelector(".px-addr").textContent}?`, "Remove proxy"));
+  wireSortHeaders("#pxPanel thead", "data-pxsort", () => px.sort, () => px.dir, (k, dir) => { px.dir = px.sort !== k && ["address", "scheme", "state", "speed"].includes(k) ? "asc" : dir; px.sort = k; px.offset = 0; loadProxies({ background: true }); });
+  const start = d.total ? px.offset + 1 : 0, end = Math.min(px.offset + px.limit, d.total);
+  $("pxPageInfo").textContent = `Showing ${fmtNum(start)}–${fmtNum(end)} of ${fmtNum(d.total)}`;
+  $("pxPageNum").textContent = `Page ${Math.floor(px.offset / px.limit) + 1} of ${Math.max(1, Math.ceil(d.total / px.limit))}`;
+  $("pxPrev").disabled = px.offset === 0; $("pxNext").disabled = end >= d.total;
+  if (state.view === "system" && sysTab === "proxies" && (d.testing || (d.enabled && any))) pxTimer = setTimeout(() => { if (state.view === "system" && sysTab === "proxies") loadProxies({ background: true }); }, d.testing ? 1200 : 10000);
+}
+async function pxRemove(body, question, title) {
+  if (!await uiConfirm(`${question} Its address and login are deleted from this computer.`, { title, confirmLabel: "Remove", danger: true })) return;
+  try { const d = await pxSend("POST", "/remove", body); toast(`${fmtNum(d.removed)} prox${d.removed === 1 ? "y" : "ies"} removed`); }
+  catch (e) { toast(e.message, true); }
+  loadProxies({ background: true });
+}
+function pxShowAdd(on) {
+  px.adding = on; $("pxAdd").hidden = !on; $("pxAddOpen").hidden = on && !px.total; $("pxAddOpen").setAttribute("aria-expanded", String(on));
+  $("pxMsg").textContent = ""; if (on) $("pxText").focus(); else { $("pxText").value = ""; $("pxAddOpen").focus(); }
+}
+$("pxAddOpen").onclick = () => pxShowAdd(!px.adding);
+$("pxAddCancel").onclick = () => pxShowAdd(false);
+$("pxAdd").onsubmit = async (e) => {
+  e.preventDefault();
+  const msg = $("pxMsg"), btn = $("pxAddBtn"), text = $("pxText").value;
+  btn.disabled = true; msg.className = "msg"; msg.textContent = "";
+  try {
+    const d = await pxSend("POST", "", { text });
+    const bits = [`${fmtNum(d.added)} added`]; if (d.already) bits.push(`${fmtNum(d.already)} already there`);
+    if (d.invalidCount) {   // keep the box open, holding only the lines that need fixing
+      const lines = text.split(/\r?\n/), bad = new Set(d.invalid.map((i) => i.line));
+      if (d.invalidCount === d.invalid.length) $("pxText").value = lines.filter((_, i) => bad.has(i + 1)).join("\n");
+      msg.className = "msg err"; msg.textContent = `${bits.join(", ")}. ${fmtNum(d.invalidCount)} line${d.invalidCount === 1 ? "" : "s"} couldn't be read: ${d.invalid[0].error}.`;
+    } else { pxShowAdd(false); toast(bits.join(", ")); }
+    if (d.added) { px.offset = 0; await pxSend("POST", "/test").catch(() => {}); }   // say at once whether they work
+    loadProxies({ background: true });
+  } catch (err) { msg.className = "msg err"; msg.textContent = err.message; }
+  finally { btn.disabled = false; }
+};
+$("pxTest").onclick = async () => { try { await pxSend("POST", "/test"); } catch (e) { toast(e.message, true); } loadProxies({ background: true }); };
+$("pxDropFailing").onclick = () => pxRemove({ failing: true }, "Remove every proxy that isn't working?", "Remove failing proxies");
+const pxSave = async (body, said) => { try { await pxSend("PUT", "", body); toast(said); } catch (e) { toast(e.message, true); } loadProxies({ background: true }); };
+$("pxOn").onchange = () => pxSave({ enabled: $("pxOn").checked }, $("pxOn").checked ? "Fetching through your proxies" : "Proxies are off. Fetching from your own connection");
+$("pxFallback").onchange = () => pxSave({ fallback: $("pxFallback").checked }, "Saved");
+$("pxPer").onchange = () => pxSave({ perProxy: Number($("pxPer").value) }, "Saved");
+$("pxPrev").onclick = () => { px.offset = Math.max(0, px.offset - px.limit); loadProxies({ background: true }); };
+$("pxNext").onclick = () => { px.offset += px.limit; loadProxies({ background: true }); };
+
 // A run has THREE outcomes, not two. "ok" and "error" were the only ones rendered, so a fetch where a
 // board was rejected, a feed was dead or a page cap was hit looked identical to a clean run that
 // genuinely found nothing — and the adapters swallow their own failures, so "found 0 jobs" was the
@@ -989,19 +1103,6 @@ async function loadRuns(opts) {
 $("runsPrev").onclick = () => { runs.offset = Math.max(0, runs.offset - runs.limit); loadRuns(); };
 $("runsNext").onclick = () => { runs.offset += runs.limit; loadRuns(); };
 
-// ---- Top-technologies leaderboard (System view) ----
-let techLbScope = "search";
-async function loadTechLeaderboard() {
-  const box = $("techLb"); if (!box) return;
-  let d; try { d = await fjson("/api/technologies/leaderboard?kind=" + encodeURIComponent(techLbScope)); } catch { box.innerHTML = `<div class="skel" style="padding:14px">${BUSY_MSG}</div>`; retrySoon("techLb", loadTechLeaderboard); return; }
-  box.innerHTML = techLbRows(d.items || []); wireTechLbClicks(box);
-}
-$("techLbScope").querySelectorAll("button").forEach((b) => b.onclick = () => {
-  techLbScope = b.dataset.v;
-  $("techLbScope").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
-  loadTechLeaderboard();
-});
-
 // ---- Technologies view (dedicated tab): dictionary search + in-scope leaderboard → drill into Jobs ----
 // Drill-in: select a technology in the Jobs-database quick filter and jump there. Mutate techSel IN PLACE
 // (the pill closure holds this exact array reference), then rebuild the pill so its label/chips repaint.
@@ -1015,7 +1116,7 @@ function openTechInJobs(name) {
   showView("admin"); // loads the Jobs database with the technology filter applied
   toast(`Showing jobs that mention ${name}`);
 }
-// One clickable leaderboard-row renderer, shared by the System panel and the Technologies view.
+// One clickable leaderboard row.
 function techLbRows(items) {
   if (!items.length) return '<div class="empty" style="padding:18px">No technologies detected in matched postings yet. Run a fetch, or widen the scope.</div>';
   const max = items[0].jobs || 1;

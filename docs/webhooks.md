@@ -1,7 +1,6 @@
 # Webhook payloads
 
 Every monitor can POST what it finds to a URL you provide. This is the exact shape of what arrives.
-Extracted verbatim from the README so the reference stays complete without the README carrying it.
 
 
 There are **two** payloads, versioned independently. Branch on the `event` field (also sent as the
