@@ -226,6 +226,7 @@ test("WARN: a New York notice is told once, however the two lists name it", asyn
   const now = Date.now; Date.now = () => now() + clock;
   const scan = async (s: string[], n: string[] | null) => { state = s; national = n; clock += 7 * 3600e3 * 4; return recordSignals("m", DOM, "warn", (await check("warn")).signals).fresh; };
   const fresh = () => db.exec("DELETE FROM signals");
+  const count = () => (db.prepare("SELECT COUNT(*) c FROM signals").get() as { c: number }).c;
   try {
     assert.equal(await scan(["Albany"], null), 1);
     assert.equal(await scan(["Buffalo", "Albany"], null), 1, "the second one, and not the first again");
@@ -235,7 +236,12 @@ test("WARN: a New York notice is told once, however the two lists name it", asyn
     fresh(); await scan(["Albany"], null);
     assert.equal(await scan(["Albany", "Buffalo"], ["Albany County"]), 1, "the new one, though the national list has only the old one");
     assert.match((db.prepare("SELECT title FROM signals ORDER BY id DESC LIMIT 1").get() as { title: string }).title, /Buffalo/);
-    fresh(); await scan(["A", "B", "C", "D"], null); assert.equal(await scan([], ["E", "F", "G", "H"]), 0, "four on one day, three told");
+    fresh(); await scan(["A", "B", "C", "D"], null); assert.equal(await scan([], ["E", "F", "G", "H"]), 0, "four, under other names");
+    assert.equal(count(), 4);
+    fresh(); const each: number[] = [];
+    for (const n of [1, 2, 3, 4, 5, 5]) each.push(await scan(["E", "D", "C", "B", "A"].slice(5 - n), null));
+    assert.deepEqual(each, [1, 1, 1, 1, 1, 0], "one more each time");
+    for (const n of [["A", "B", "C"], null]) { fresh(); await scan(["A", "B", "C"], n); assert.equal(await scan(["D", "A", "B", "C"], n), 1); assert.equal(await scan(["D", "A", "B", "C"], ["A", "B", "C", "D"]), 0); }
     fresh(); await scan(["Albany"], ["Albany County"]);
     assert.match((db.prepare("SELECT title FROM signals").get() as { title: string }).title, /120 jobs.*Albany,/, "the national list's number is kept");
     fresh(); assert.equal(await scan([], ["Albany", "Albany"]), 2, "two sites in one city");

@@ -17,7 +17,8 @@ import { CLIENT_UA as UA } from "../clientName.ts";
 const CACHE_MS = 12 * 3600e3;
 const RECENT_DAYS = 200;                 // ignore notices older than this (WARN effective dates are often future)
 const AGG_URL = "https://raw.githubusercontent.com/biglocalnews/warn-github-flow/transformer/data/warn-transformer/processed/integrated.csv";
-const MOST_TOLD = 3;   // notices reported per company and scan
+const MOST_TOLD = 3;       // the latest notices reported per company…
+const MOST_PER_DAY = 25;   // …and the others of the same days, so that a day is told whole
 const NY_URL = "https://dol.ny.gov/warn-notices";
 
 export interface WarnRow {
@@ -93,7 +94,7 @@ function mergeNewYork(national: WarnRow[], state: WarnRow[]): WarnRow[] {
     });
     for (const r of rows) {
       const place = squash(r.city), n = (used.get(place) ?? 0) + 1; used.set(place, n);
-      out.push({ ...r, id: `${day}:${place}${n > 1 ? `:${n}` : ""}`, several: { prefix: day, count: Math.min(rows.length, MOST_TOLD) } });
+      out.push({ ...r, id: `${day}:${place}${n > 1 ? `:${n}` : ""}`, several: { prefix: day, count: Math.min(rows.length, MOST_PER_DAY) } });
     }
   }
   return out;
@@ -202,14 +203,16 @@ export const warnProducer: SignalProducer = {
     // "<Something> Notion <Something>" filing could be filed under notion.so. "meta" not hitting
     // "Metabolic Labs" and "apple" not hitting "Applebee's" still hold — a prefix is stricter.
     const hits = rows.filter((r) => squash(r.company) === cq || companyEntityMatches(company, r.company))
-      .sort((a, b) => (a.date < b.date ? 1 : -1));
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
     const facts: Record<string, string> = {
       WARN: hits.length
         ? `${hits.length} notice${hits.length === 1 ? "" : "s"} — latest: ${summarize(hits[0]!)} (${hits[0]!.state}, ${dateLabel(hits[0]!)})`
         : complete ? "no notices on the current lists (43 states + DC)" : "nothing in New York; the national list did not answer and will be tried again",
     };
-    const signals: SignalDraft[] = hits.slice(0, MOST_TOLD).map((h) => ({
+    const days = new Set(hits.slice(0, MOST_TOLD).map((h) => h.date));
+    const told = hits.filter((h) => days.has(h.date)).slice(0, MOST_PER_DAY);
+    const signals: SignalDraft[] = told.map((h) => ({
       dedupKey: `warn-layoff:${_domain}:${h.id}`, type: "warn-layoff",
       ...(h.otherIds ? { otherKeys: h.otherIds.map((k) => `warn-layoff:${_domain}:${k}`) } : {}),
       ...(h.several ? { several: { ...h.several, prefix: `warn-layoff:${_domain}:${h.several.prefix}` } } : {}),
