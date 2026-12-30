@@ -1,3 +1,7 @@
+import { scaleWithPool, proxyConfig, proxyRows, poolSummary, isFailing, parseProxyList, allExits, netFetch, MAX_PROXIES, MAX_PER_PROXY } from "./proxy.ts";
+import { saveProxies } from "./proxyStore.ts";
+import { startProxyTest, proxyTestProgress } from "./proxyTest.ts";
+import { envNum } from "./envNum.ts";
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -10,25 +14,26 @@ import { db, queryMatches, countMatches, dbGetSettings, dbSaveSettings, dbCountO
   dbAdminJobs, dbAdminJobsCount, dbAdminJobsForExport, dbAdminJob, dbUpdateJob, dbDeleteJob, dbBulkDeleteJobs, dbBulkSetStatus,
   dbCheckpoint, dbDeliveryHealth, dbDeliveryBacklog, dbIndustries, dbSetStar, dbCompanies, dbCompaniesPage, dbCompaniesForExport, dbSetCompanyDomain, dbGetCompanyDomain,
   dbListRuns, dbHealth, dbPurgeRuns, dbStartRun, dbFinishRun, dbSlowQueueStats,
-  dbTechSearch, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
-  dbListSignals, dbListCurrentSignals, dbDismissSignal, dbSignalStats, dbGetDomainFlags,
+  dbSignalExists, dbLastJobRow, dbTechSearch, dbTechSearchCount, hiddenByAgeSql, dbTechList, dbJobTechnologies, dbTechLeaderboard, dbTechCount,
+  dbListSignals, dbListCurrentSignals, dbDismissSignals, dbSignalStats, dbGetDomainFlags,
   dbCheckCounters, dbCreateSignalCheck, dbSignalCheckProgress, dbFinishSignalCheck, dbListSignalChecks, dbGetSignalCheck, dbDeleteSignalCheck,
   DEFAULT_SETTINGS, type MatchFilter, type AppSettings, type AdminJobFilter, type QueryGroup } from "./db.ts";
-import { SIGNAL_PRODUCERS, producerByKey, runClientSignals, checkDomainNow } from "./signals/index.ts";
+import { SIGNAL_PRODUCERS, producerByKey, checkDomainNow, isScanning } from "./signals/index.ts";
 import { dbUnverifiedStale } from "./db.ts";
 import { stopSlowQueue, slowWorkInFlight, pacedProducers } from "./signals/slowQueue.ts";
 import { testCompaniesHouseKey, companiesHouseKeyProblem } from "./signals/companiesHouse.ts";
 import { AD_REGIONS, normalizeAdRegion } from "./signals/adActivity.ts";
 import { SIGNAL_CATEGORIES, SIGNAL_TYPE_META, isCategory, attributionOf } from "./signals/taxonomy.ts";
 import { runSignalCheck, type SignalCheckDomainResult, type SignalCheckProgress } from "./signalCheck.ts";
-import { deliverSignals, deliverCheckSignals, isRealtime } from "./delivery.ts";
+import { trackBg, bgWorkRunning } from "./bgWork.ts";
+import { toSignal, deliverCheckSignals, scanAndDeliver } from "./delivery.ts";
 import { importTechnologies, parseImport } from "./techSeed.ts";
 import { backfillTech } from "./techDetect.ts";
-import { getClientRaw, saveClient, deleteClient, renameClient, DOMAIN_CAP } from "./config.ts";
+import { getClientRaw, saveClient, createClient, NameTakenError, fillEnv, missingEnv, checkWebhooks, deleteClient, renameClient, DOMAIN_CAP } from "./config.ts";
 import { getClients, reload, reloadAsync } from "./engine.ts";
 import { runClientSources } from "./ingest.ts";
 import { subscribeFetch, activeFetches, isFetching, isAnyFetching, requestFetchStop, fetchStarted, fetchProgress, fetchDone, clientKey, accountKey } from "./fetchBus.ts";
-import { stopSchedules, getConfigWarnings } from "./scheduler.ts";
+import { stopSchedules, getConfigWarnings, nextFetchAt } from "./scheduler.ts";
 import { closeBrowsers } from "./sources/browser.ts";
 import { closeTypeahead } from "./signals/metaPage.ts";
 import { setGateProfile, hcGateStats } from "./sources/hcGate.ts";
@@ -43,22 +48,6 @@ import type { SearchSpec } from "./types.ts";
 const FETCH_COOLDOWN_MS = 5 * 60 * 1000; // 5 min between manual fetches
 const lastManualFetch = new Map<string, number>();
 const cooldownRemaining = (name: string) => Math.max(0, FETCH_COOLDOWN_MS - (Date.now() - (lastManualFetch.get(name) ?? 0)));
-
-/** Epoch ms of the next time a cron fires. Handles the minute + hour fields (others assumed "*", which
- *  covers every cadence preset the UI offers). Drives the per-client "next auto-fetch in …" countdown. */
-function nextCronRun(cron: string, from = new Date()): number | null {
-  const parts = (cron || "").trim().split(/\s+/);
-  if (parts.length < 5) return null;
-  const hit = (field: string, val: number) => field === "*" ? true
-    : field.startsWith("*/") ? (Number(field.slice(2)) > 0 && val % Number(field.slice(2)) === 0)
-    : field.split(",").some((x) => Number(x) === val);
-  const d = new Date(from); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
-  for (let i = 0; i < 60 * 24 * 8; i++) { // search up to 8 days out
-    if (hit(parts[0]!, d.getMinutes()) && hit(parts[1]!, d.getHours())) return d.getTime();
-    d.setMinutes(d.getMinutes() + 1);
-  }
-  return null;
-}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -216,6 +205,7 @@ export function startServer(port: number): import("node:http").Server {
   app.use("/api/account/searches", bigBody);   // pasted company list
   app.use("/api/signal-checks", bigBody);      // pasted domain list
   app.use("/api/technologies/import", bigBody); // technology CSV
+  app.use("/api/proxies", express.json({ limit: "2mb" })); // 5,000 lines with long passwords
   app.use(express.json({ limit: "1mb" }));
   // Tightening the default limit to 1mb made 413 reachable on ~60 routes. Express's built-in
   // handler answers those with an HTML page carrying a Node stack trace — which every caller here
@@ -401,7 +391,7 @@ export function startServer(port: number): import("node:http").Server {
   // Technologies: typeahead for the filter picker, per-job detections, leaderboard, and list import.
   app.get("/api/technologies", (req, res) => {
     const q = req.query.q ? String(req.query.q) : "";
-    if (q) return res.json({ count: dbTechCount(), total: dbTechCount(), items: dbTechSearch(q, 40) });
+    if (q) return res.json({ count: dbTechCount(), total: dbTechSearchCount(q), items: dbTechSearch(q, numParam(req.query.limit, 40, 1, 200), numParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER)) });
     // No query → browse the dictionary, most-adopted first (the Technologies view's default listing).
     const limit = Math.min(Number(req.query.limit) || 100, 500);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
@@ -593,19 +583,23 @@ export function startServer(port: number): import("node:http").Server {
   app.post("/api/signals/:id/dismiss", (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) return res.status(400).json({ error: "invalid id" }); // NaN would throw in the SQL bind → 500
-    const ok = dbDismissSignal(id, req.body?.dismissed !== false);
-    if (!ok) return res.status(404).json({ error: "signal not found" });
-    res.json({ ok: true });
+    // A grouped row stands for several reports of one event, and is handled as a whole.
+    const also = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n: number) => Number.isInteger(n)).slice(0, 1000);
+    const ids = dbDismissSignals([...new Set([id, ...also])] as number[], req.body?.dismissed !== false, req.body?.everywhere === true);
+    if (!ids.length && !dbSignalExists(id)) return res.status(404).json({ error: "signal not found" });
+    res.json({ ok: true, ids });
   });
   // Run a client's enabled producers NOW (the Feed's "Scan now" button) — responds immediately,
   // runs in the background, and delivers new signals through the client's webhook.
+  // Is a scan of this monitor still going? The dashboard waits for it before reading the feed again.
+  app.get("/api/signals/run/:client", (req, res) => { res.json({ running: isScanning(req.params.client) }); });
   app.post("/api/signals/run/:client", (req, res) => {
     const client = getClients().find((c) => c.name === req.params.client);
     if (!client) return res.status(404).json({ error: "client not found" });
     if (!client.signals?.length) return res.status(400).json({ error: "no signals enabled on this monitor" });
     res.json({ started: true });
     setImmediate(async () => {
-      try { await trackBg(async () => { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }); }
+      try { await trackBg(() => scanAndDeliver(client)); }
       catch (e) { console.warn(`[signals:${client.name}] manual run failed: ${(e as Error).message}`); }
     });
   });
@@ -625,7 +619,7 @@ export function startServer(port: number): import("node:http").Server {
     // posting whose source has not looked since, which is correct — and silent. Without a number on
     // screen, "this source has not been fetched in three weeks and 12,000 of its postings are
     // unverified" is indistinguishable from "everything is fine and nothing changed".
-    res.json({ ...dbHealth(), gate: hcGateStats(), uptimeSec: Math.round(process.uptime()),
+    res.json({ ...dbHealth(), gate: hcGateStats(), proxies: poolSummary(), uptimeSec: Math.round(process.uptime()),
       deliveryFailures: dbDeliveryHealth().filter((d) => !d.ok),
       // deliveryBacklog is the third silence. A queued row is not "waiting for a webhook to be
       // configured" — delivery retires anything with no sink — it is work no pass has ever run over.
@@ -651,9 +645,10 @@ export function startServer(port: number): import("node:http").Server {
   });
 
   // Companies view: one row per hiring company in scope, with a hiring-signal score. Sorted + paginated.
-  const companyFilterOf = (q: Record<string, unknown>): { client?: string; clients?: string[]; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc" } => ({
+  const companyFilterOf = (q: Record<string, unknown>): { client?: string; clients?: string[]; hideOlderThanDays?: number; signalFlags?: string[]; q?: string; sort?: string; dir?: "asc" | "desc" } => ({
     client: q.client ? String(q.client) : undefined,
     clients: q.client ? undefined : namesOfKind(q.kind),
+    ...(dbGetSettings().retentionMode === "hide" ? { hideOlderThanDays: dbGetSettings().retentionDays } : {}),
     signalFlags: parseList(q.signals),      // "Company signal" filter
     q: q.q ? String(q.q).trim() : undefined, // search box (company name / domain)
     sort: q.sort ? String(q.sort) : undefined,
@@ -745,7 +740,7 @@ export function startServer(port: number): import("node:http").Server {
     if (!since) return res.json({ search: 0, watchlist: 0 });
     const count = (kind: "search" | "watchlist") => {
       const names = namesOfKind(kind);
-      return countMatches({ clients: names, newSince: since });
+      return countMatches({ clients: names, newSince: since, grouped: true }); // roles, as the list shows them
     };
     res.json({ search: count("search"), watchlist: count("watchlist") });
   });
@@ -758,7 +753,9 @@ export function startServer(port: number): import("node:http").Server {
     let scope = "", cp: string[] = [];
     if (client) { scope = "AND m.client = ?"; cp = [client]; }
     else if (kindNames) { scope = "AND m.client IN (" + (kindNames.length ? kindNames.map(() => "?").join(",") : "?") + ")"; cp = kindNames.length ? kindNames : [" "]; }
-    const mWhere = `WHERE m.dismissed = 0 ${scope}`;
+    const rs = dbGetSettings(), hideDays = rs.retentionMode === "hide" ? rs.retentionDays : undefined;
+    // With old jobs hidden from the lists, the totals above them leave them out too.
+    const mWhere = `WHERE m.dismissed = 0 ${scope}${hideDays ? ` AND m.job_id IN (SELECT j.id FROM raw_jobs j WHERE 1=1${hiddenByAgeSql(hideDays)})` : ""}`;
     // "Jobs found" — distinct jobs matched within the active scope (a client, or the tab's kind), NOT the
     // global raw_jobs count. So Account Monitoring's "All" tab shows what account monitoring found, etc.
     // Both totals in one statement — they scan the identical set and differ only in DISTINCT.
@@ -822,13 +819,14 @@ export function startServer(port: number): import("node:http").Server {
     const topCompanies = topRaw
       .filter((r) => Number(r.open_roles) >= 2)
       .map(({ _companies, ...rest }) => rest);   // window column is plumbing, not part of the response
-    const statusCounts = dbStatusCounts(client ?? undefined, kindNames);
+    const statusCounts = dbStatusCounts(client ?? undefined, kindNames, hideDays);
     res.json({ client, totalFound, totalMatches, bySource, byState, byCountry, byCurrency, topCompanies, companiesHiring, statusCounts });
   });
 
   // Configured clients + setup summary + live match counts (drives the view tabs).
   app.get("/api/config", (_req, res) => {
-    const counts = db.prepare("SELECT client, COUNT(*) c FROM matches WHERE dismissed = 0 GROUP BY client").all() as { client: string; c: number }[];
+    const rs = dbGetSettings(), young = rs.retentionMode === "hide" ? hiddenByAgeSql(rs.retentionDays) : "";
+    const counts = db.prepare(`SELECT m.client, COUNT(*) c FROM matches m ${young ? "JOIN raw_jobs j ON j.id = m.job_id" : ""} WHERE m.dismissed = 0${young} GROUP BY m.client`).all() as { client: string; c: number }[];
     const cmap = new Map(counts.map((r) => [r.client, r.c]));
     res.json(getClients().map((c) => {
       const s = c.search ?? { keywords: [] };
@@ -875,8 +873,9 @@ export function startServer(port: number): import("node:http").Server {
     // `Number(x) || 0` turned any unparsable value into 0, and 0 means UNLIMITED batching here — so
     // a typo silently switched the user from 100-signal batches to one giant POST. Every other field
     // in this block falls back to the current value on bad input; this one now does too.
-    const batchRaw = b.webhookBatchSize === undefined ? undefined : Number(b.webhookBatchSize);
-    const batch = batchRaw === undefined || !Number.isFinite(batchRaw)
+    // An emptied box and a negative number are bad input too: only a real 0 means "no limit".
+    const batchRaw = b.webhookBatchSize === undefined || b.webhookBatchSize === null || String(b.webhookBatchSize).trim() === "" ? NaN : Number(b.webhookBatchSize);
+    const batch = !Number.isFinite(batchRaw) || batchRaw < 0
       ? cur.webhookBatchSize
       : Math.max(0, Math.min(10000, Math.trunc(batchRaw)));
     const speed = ["gentle", "normal", "aggressive"].includes(b.fetchSpeed) ? b.fetchSpeed : cur.fetchSpeed;
@@ -917,16 +916,11 @@ export function startServer(port: number): import("node:http").Server {
   // consumes the diff and the change event is gone — not delayed, gone, because the next scan sees no
   // difference. bgWork covers the three background jobs that were invisible here: signals scans,
   // webhook deliveries and domain resolution.
-  let bgWork = 0;
-  const trackBg = async <T>(fn: () => Promise<T>): Promise<T> => {
-    bgWork++;
-    try { return await fn(); } finally { bgWork--; }
-  };
   // slowWorkInFlight covers the paced-producer worker's CURRENT item only, deliberately — not its
   // queue depth. The queue is measured in hours; treating "work is owed" as "the app is busy" would
   // mean autoShutdown never fires again. The worker's idle timer is unref'd for the same reason, and
   // the queue is on disk, so whatever is unfinished simply resumes on the next boot.
-  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0 || bgWork > 0 || slowWorkInFlight();
+  const workInFlight = (): boolean => isAnyFetching() || acRuns.size > 0 || scRuns.size > 0 || bgWorkRunning() || slowWorkInFlight();
   const maybeScheduleAutoQuit = () => {
     cancelAutoQuit();
     if (!dbGetSettings().autoShutdown || liveTabs.size > 0) return;
@@ -976,6 +970,67 @@ export function startServer(port: number): import("node:http").Server {
     res.status(result.ok ? 200 : 502).json(result);
   });
 
+  // ---- Proxies ----
+  // Addresses and health only. The user names and passwords go in and never come back out, the same
+  // rule as the Companies House key: this is a no-login API.
+  const proxyState = () => {
+    const { enabled, perProxy, fallback } = proxyConfig();
+    return { enabled, perProxy, fallback, max: MAX_PROXIES, summary: poolSummary(), testing: proxyTestProgress() };
+  };
+  app.get("/api/proxies", (req, res) => {
+    const rows = proxyRows();
+    const key = ["address", "scheme", "state", "ok", "refused", "failed", "speed"].includes(String(req.query.sort)) ? String(req.query.sort) : null;
+    const sign = req.query.dir === "desc" ? -1 : 1;
+    if (key) {
+      const order = { working: 0, untested: 1, refused: 2, resting: 3 };
+      const val = (r: (typeof rows)[number]): string | number =>
+        key === "speed" ? (r.test?.ok ? r.test.ms : Infinity)
+        : key === "state" ? order[r.state] : r[key as "address" | "scheme" | "ok" | "refused" | "failed"];
+      rows.sort((a, b) => { const x = val(a), y = val(b); return x === y ? 0 : (x < y ? -1 : 1) * sign; });
+    }
+    const limit = numParam(req.query.limit, 15, 1, 100), offset = numParam(req.query.offset, 0, 0, MAX_PROXIES);
+    res.json({ ...proxyState(), total: rows.length, items: rows.slice(offset, offset + limit) });
+  });
+  app.post("/api/proxies", (req, res) => {
+    const { urls, invalid } = parseProxyList(String(req.body?.text ?? ""));
+    const have = proxyConfig().urls, known = new Set(have);
+    const fresh = urls.filter((u) => !known.has(u));
+    if (!urls.length) return res.status(400).json({ error: invalid.length ? `Line ${invalid[0]!.line}: ${invalid[0]!.error}` : "Paste at least one proxy.", invalid: invalid.slice(0, 20), invalidCount: invalid.length });
+    // Refused whole, never trimmed: the owner decides which ones to leave out.
+    if (have.length + fresh.length > MAX_PROXIES) return res.status(400).json({ error: `That would make ${have.length + fresh.length} proxies. The limit is ${MAX_PROXIES}.` });
+    // The first list turns the pool on: pasting proxies and having them sit unused is not what anyone means.
+    saveProxies({ urls: [...have, ...fresh], ...(have.length ? {} : { enabled: true }) });
+    res.json({ ok: true, added: fresh.length, already: urls.length - fresh.length, invalid: invalid.slice(0, 20), invalidCount: invalid.length, ...proxyState() });
+  });
+  app.put("/api/proxies", (req, res) => {
+    const b = req.body ?? {};
+    const change: { enabled?: boolean; fallback?: boolean; perProxy?: number } = {};
+    if (typeof b.enabled === "boolean") change.enabled = b.enabled;
+    if (typeof b.fallback === "boolean") change.fallback = b.fallback;
+    if (b.perProxy !== undefined) {
+      const n = Number(b.perProxy);
+      if (!Number.isInteger(n) || n < 1 || n > MAX_PER_PROXY) return res.status(400).json({ error: `Pages at once per proxy must be a whole number from 1 to ${MAX_PER_PROXY}.` });
+      change.perProxy = n;
+    }
+    saveProxies(change);
+    res.json({ ok: true, ...proxyState() });
+  });
+  app.post("/api/proxies/test", (req, res) => {
+    if (!proxyConfig().urls.length) return res.status(400).json({ error: "Add a proxy first." });
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as unknown[]).map(String) : undefined;
+    if (!startProxyTest(ids)) return res.status(409).json({ error: "A test is already running." });
+    res.json({ ok: true, ...proxyState() });
+  });
+  // `failing: true` removes every proxy that is resting or failed its last test; `all: true` empties the list.
+  app.post("/api/proxies/remove", (req, res) => {
+    const b = req.body ?? {};
+    const ids = new Set(Array.isArray(b.ids) ? (b.ids as unknown[]).map(String) : []);
+    const keep = allExits().filter((e) => !(b.all === true || ids.has(e.id) || (b.failing === true && isFailing(e))));
+    const removed = allExits().length - keep.length;
+    saveProxies({ urls: keep.map((e) => e.url) });
+    res.json({ ok: true, removed, ...proxyState() });
+  });
+
   // Live count of jobs older than ?days (for the settings preview, before saving).
   app.get("/api/jobs/old-count", (req, res) => {
     const days = Math.max(1, Number(req.query.days) || dbGetSettings().retentionDays);
@@ -1010,7 +1065,7 @@ export function startServer(port: number): import("node:http").Server {
   // On-demand "verify": re-check EVERY open posting's URL in scope and close ones that 404/410 (gone).
   // Streams progress over SSE because it checks ALL open postings (no cap) — for a large scope this is
   // one request per posting and can take a few minutes, so the UI shows a live checked/total count.
-  const VERIFY_CONCURRENCY = Math.max(1, Number(process.env.VERIFY_CONCURRENCY ?? 12));
+  const verifyConcurrency = () => process.env.VERIFY_CONCURRENCY ? envNum("VERIFY_CONCURRENCY", 12, 1) : scaleWithPool(12, 64);
   app.get("/api/jobs/verify-stream", async (req, res) => {
     const scope = scopeOf(req.query as Record<string, unknown>);
     let scl = "", sp: string[] = [];
@@ -1039,15 +1094,18 @@ export function startServer(port: number): import("node:http").Server {
         try {
           // safeFetch: SSRF-guarded (public host only, redirects re-validated per hop). A blocked or
           // unreachable URL throws → caught below → job left open (unknown), never closed on a guard error.
-          const ctl = AbortSignal.timeout(8000);
-          let resp = await safeFetch(r.url, { method: "HEAD", signal: ctl }).catch(() => null);
-          if (!resp || resp.status === 405) resp = await safeFetch(r.url, { method: "GET", signal: ctl }).catch(() => null);
-          if (resp && (resp.status === 404 || resp.status === 410)) { close.run(r.id); closed++; } // only hard-gone; 403/bot-walls left open
+          const allowance = { left: 8000 };   // for both questions together
+          let resp = await safeFetch(r.url, { method: "HEAD", allowance }).catch(() => null);
+          // Some sites answer 404 to a HEAD for a page they serve perfectly well, so a "gone" has to be
+          // confirmed by asking for the page itself before the posting is closed.
+          if (!resp || resp.status === 405 || resp.status === 404 || resp.status === 410) resp = await safeFetch(r.url, { method: "GET", allowance }).catch(() => null);
+          if (resp && (resp.status === 404 || resp.status === 410)) { close.run(r.id); closed++; }
+          void resp?.body?.cancel().catch(() => {}); // only hard-gone; 403/bot-walls left open
         } catch { /* network error → leave open (unknown) */ }
         if (checked % 10 === 0) send("progress", { checked, closed, total: rows.length });
       }
     }
-    await Promise.all(Array.from({ length: VERIFY_CONCURRENCY }, worker));
+    await Promise.all(Array.from({ length: verifyConcurrency() }, worker));
     if (!aborted) {
       send("progress", { checked, closed, total: rows.length });
       send("done", { checked, closed, total: rows.length, scope: scope.client ?? String(req.query.kind ?? "all") });
@@ -1117,6 +1175,11 @@ export function startServer(port: number): import("node:http").Server {
       res.json({ total: dbAdminJobsCount(f), limit, offset, items: dbAdminJobs({ ...f, limit, offset }) });
     } catch (e) { res.status(400).json({ error: (e as Error).message }); } // bad advanced-filter tree
   });
+  // How many jobs an action on this filter would touch, and the last job there is, for the question before it.
+  app.get("/api/admin/jobs/bulk-count", (req, res) => {
+    try { const upTo = dbLastJobRow(); res.json({ expect: dbAdminJobsCount({ ...adminFilter(req.query as Record<string, unknown>), upTo }), upTo }); }
+    catch (e) { res.status(400).json({ error: (e as Error).message }); }
+  });
   // CSV export of ALL jobs matching the current filters (full set, not just the page). Registered
   // before the :id route so "/export" isn't captured as an id.
   app.get("/api/admin/jobs/export", (req, res) => {
@@ -1174,7 +1237,13 @@ export function startServer(port: number): import("node:http").Server {
     if (ids) return { ids };
     if (!body?.filter || typeof body.filter !== "object") throw new Error("provide ids or filter");
     const filter = adminFilter(body.filter as Record<string, unknown>, true); // strict: unknown keys throw
-    if (body.all !== true && filterMatchesEverything(filter)) {
+    // The dashboard sends the number it showed and the last job there was then. Jobs that came in since are
+    // left alone, and if the number no longer holds nothing happens.
+    if (body.expect !== undefined) {
+      filter.upTo = Number(body.upTo);
+      const now = dbAdminJobsCount(filter);
+      if (now !== body.expect) throw new Error(`${now.toLocaleString()} jobs match now, not ${Number(body.expect).toLocaleString()}. Nothing was changed: look at the list and try again.`);
+    } else if (body.all !== true && filterMatchesEverything(filter)) {
       throw new Error("filter matches every record — pass { all: true } to confirm acting on the whole database");
     }
     return { filter };
@@ -1215,7 +1284,15 @@ export function startServer(port: number): import("node:http").Server {
     try {
       const oldName = req.params.name;
       const body = req.body ?? {};
-      const saved = body.name && body.name !== oldName
+      if (!getClientRaw(oldName)) return res.status(404).json({ error: `There is no monitor called "${oldName}" any more. It may have been renamed or deleted in another tab.` });
+      const newName = String(body.name ?? "").trim();
+      if (newName && newName !== oldName && isFetching(clientKey(oldName)))
+        return res.status(409).json({ error: "This monitor is fetching jobs right now. Stop the fetch or wait for it to finish, then rename it." });
+      // Not when it is being switched off, or its webhooks are not what is being changed.
+      const was = getClientRaw(oldName) as { delivery?: unknown; signal_webhooks?: unknown };
+      const hooks = (c: { delivery?: any; signal_webhooks?: unknown }) => JSON.stringify([c.delivery?.webhook_url ?? "", c.signal_webhooks ?? {}]);
+      if (body.active !== false && hooks(body) !== hooks(was)) checkWebhooks(body);
+      const saved = newName && newName !== oldName
         ? renameClient(oldName, body)            // rename (keeps match history)
         : saveClient({ ...body, name: oldName });
       res.json({ ok: true, name: saved.name });
@@ -1227,17 +1304,19 @@ export function startServer(port: number): import("node:http").Server {
 
   app.post("/api/clients", (req, res) => {
     try {
-      const saved = saveClient(req.body);
+      checkWebhooks(req.body);
+      const saved = createClient(req.body);
       res.json({ ok: true, name: saved.name });
       reloadSoon();
     } catch (e) {
-      res.status(400).json({ error: (e as Error).message });
+      res.status(e instanceof NameTakenError ? 409 : 400).json({ error: (e as Error).message });
     }
   });
 
   app.delete("/api/clients/:name", (req, res) => {
+    requestFetchStop(clientKey(req.params.name));
     deleteClient(req.params.name);
-    reload({ backfill: false });
+    reloadSoon();
     res.json({ ok: true });
   });
 
@@ -1245,8 +1324,8 @@ export function startServer(port: number): import("node:http").Server {
   app.get("/api/clients/:name/fetch-status", (req, res) => {
     const name = req.params.name;
     const client = getClients().find((c) => c.name === name);
-    const nextFetchAt = client?.active ? nextCronRun(client.refreshCron ?? "0 * * * *") : null;
-    res.json({ inProgress: isFetching(clientKey(name)), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS, nextFetchAt });
+    const nextAt = client?.active ? nextFetchAt(name) : null;
+    res.json({ inProgress: isFetching(clientKey(name)), cooldownMs: cooldownRemaining(name), cooldownTotalMs: FETCH_COOLDOWN_MS, nextFetchAt: nextAt });
   });
 
   // Trigger a manual fetch. Runs in the BACKGROUND; progress streams to every open dashboard over
@@ -1260,10 +1339,11 @@ export function startServer(port: number): import("node:http").Server {
     if (rem > 0 && req.query.override !== "1") return res.json({ started: false, cooldown: true, cooldownMs: rem });
     lastManualFetch.set(name, Date.now());
     runClientSources(client, getClients())
-      .then(async () => {
+      .then(async (r) => {
+        if (r.stopped) return;   // Stop means the whole run, the signal checks after it included
         // Non-hiring signals after a manual fetch too (same as the scheduled path) — fail-soft.
         if (client.signals?.length) {
-          try { await trackBg(async () => { if (await runClientSignals(client) && isRealtime(client)) await deliverSignals(client); }); }
+          try { await trackBg(() => scanAndDeliver(client)); }
           catch (e) { console.warn(`[signals:${name}] ${(e as Error).message}`); }
         }
         // Auto-find websites for newly-seen companies missing one (Settings toggle; bounded batch).
@@ -1309,9 +1389,9 @@ export function startServer(port: number): import("node:http").Server {
     const q = String(req.query.q ?? req.query.query ?? "").trim();
     if (!q) return res.json({ items: [] });
     try {
-      const r = await fetch(`https://hiring.cafe/api/searchLocation?query=${encodeURIComponent(q)}`, {
-        headers: { "user-agent": "Mozilla/5.0", accept: "application/json" }, signal: AbortSignal.timeout(8000),
-      });
+      const r = await netFetch(`https://hiring.cafe/api/searchLocation?query=${encodeURIComponent(q)}`, {
+        headers: { "user-agent": "Mozilla/5.0", accept: "application/json" },
+      }, { timeoutMs: 8000 });
       if (!r.ok) return res.status(502).json({ items: [], error: `upstream ${r.status}` });
       const data = (await r.json()) as Array<{ label: string; placeDetail: unknown }>;
       res.json({ items: (Array.isArray(data) ? data : []).map((d) => ({ label: d.label, place: d.placeDetail })) });
@@ -1329,7 +1409,7 @@ export function startServer(port: number): import("node:http").Server {
   const ACCOUNT_CAP = DOMAIN_CAP;
   // No cumulative hits array: the reconnect snapshot is served from the DB (GET .../stream reads
   // dbGetAccountSearch), and holding a second copy of a 9,588-domain run in memory bought nothing.
-  interface AcRun { control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
+  interface AcRun { deleted?: boolean; control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
   const acRuns = new Map<string, AcRun>();
 
   function startAccountRun(id: string, name: string, domains: string[], search: SearchSpec, maxPages: number, scrapeDescriptions = false, resume = false) {
@@ -1361,7 +1441,7 @@ export function startServer(port: number): import("node:http").Server {
             // Append the DELTA. This used to hand over the whole cumulative array, which the DB layer
             // re-serialised into one column on every callback — 25.8 GB of writes on a real 9,588-domain
             // run. It also meant a resumed run's empty starting array overwrote everything found before.
-            dbAccountProgress(id, { checked: p.checked, found: p.found, newHits: p.newHits });
+            if (!run.deleted) dbAccountProgress(id, { checked: p.checked, found: p.found, newHits: p.newHits });
             broadcast("progress", p); // newHits delta + cumulative counters
             fetchProgress(acKey, { completed: p.checked, fetched: p.totalHits, fresh: p.totalHits, matched: p.found });
           },
@@ -1373,10 +1453,11 @@ export function startServer(port: number): import("node:http").Server {
         const failed = results.filter((r) => (r.errors?.length ?? 0) > 0);
         const first = failed[0];
         const note = first
-          ? `${failed.length} of ${results.length} companies could not be checked (e.g. ${first.input}: ${first.errors?.[0] ?? "lookup failed"}) — they are NOT reported as "not hiring".`
+          ? `${failed.length} of ${results.length} ${results.length === 1 ? "company" : "companies"} could not be checked in full, so ${failed.length === 1 ? "its openings" : "their openings"} may be missing here.`
           : null;
-        dbFinishAccountSearch(id, status, note);
-        broadcast("done", { status, unchecked: failed.length });
+        const unchecked = failed.map((r) => ({ input: r.input, why: r.errors!.join("; ") }));
+        dbFinishAccountSearch(id, status, note, unchecked);
+        broadcast("done", { status, error: note, unchecked });
         fetchDone(acKey, acTotals());
         dbFinishRun(runId, { fetched: acTotals().fetched, fresh: acTotals().fresh, matched: acTotals().matched });
       } catch (e) {
@@ -1387,13 +1468,14 @@ export function startServer(port: number): import("node:http").Server {
         fetchDone(acKey, acTotals(), status === "error" ? (e as Error).message : undefined);
         dbFinishRun(runId, { fetched: acTotals().fetched, fresh: acTotals().fresh, matched: acTotals().matched, error: status === "error" ? (e as Error).message : null });
       } finally {
+        if (run.deleted) dbDeleteAccountSearch(id);   // what was still in flight wrote rows after the delete
         acRuns.delete(id);
       }
     })();
   }
 
   // ---- Signal checks: multi-signal runs over an uploaded domain list (mirrors the account-check harness) ----
-  interface ScRun { control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
+  interface ScRun { deleted?: boolean; control: { stopped: boolean; paused?: boolean }; listeners: Set<(e: string, d: unknown) => void> }
   const scRuns = new Map<string, ScRun>();
 
   function startSignalCheckRun(id: string, name: string, domains: string[], signalKeys: string[], resume = false, webhook?: string, adCountry?: string) {
@@ -1415,7 +1497,7 @@ export function startServer(port: number): import("node:http").Server {
           checkId: id, control: run.control, adCountry,
           onProgress: (p) => {
             lastP = p;
-            dbSignalCheckProgress(id, { newResults: p.newResults }); // delta only — see dbSignalCheckProgress
+            if (!run.deleted) dbSignalCheckProgress(id, { newResults: p.newResults }); // delta only — see dbSignalCheckProgress
             broadcast("progress", p);
             fetchProgress(scKey, { completed: p.checked, fetched: p.totalHits, fresh: p.totalHits, matched: p.found });
           },
@@ -1426,7 +1508,7 @@ export function startServer(port: number): import("node:http").Server {
         fetchDone(scKey, totals());
         dbFinishRun(runId, totals());
         // "One-off checks can POST too": deliver this check's new signals to its webhook (resume reads it back).
-        if (status === "done") {
+        if (status !== "paused" && !run.deleted) {
           // On resume, `webhook` arg is undefined — read it off the stored params, which dbGetSignalCheck
           // returns ALREADY PARSED (an object), so index it directly (a JSON.parse(String(obj)) would break).
           const hook = webhook ?? ((dbGetSignalCheck(id)?.params as { webhook?: string } | undefined)?.webhook ?? "");
@@ -1446,6 +1528,7 @@ export function startServer(port: number): import("node:http").Server {
         fetchDone(scKey, totals(), status === "error" ? (e as Error).message : undefined);
         dbFinishRun(runId, { ...totals(), error: status === "error" ? (e as Error).message : null });
       } finally {
+        if (run.deleted) dbDeleteSignalCheck(id);   // what was still in flight wrote rows after the delete
         scRuns.delete(id);
       }
     })();
@@ -1526,15 +1609,36 @@ export function startServer(port: number): import("node:http").Server {
 
   app.delete("/api/account/searches/:id", (req, res) => {
     const run = acRuns.get(req.params.id);
-    if (run) run.control.stopped = true; // halt an in-flight run before removing its row
+    if (run) { run.control.stopped = true; run.deleted = true; } // halt an in-flight run before removing its row
     dbDeleteAccountSearch(req.params.id);
     res.json({ ok: true });
   });
 
   // Server-side CSV export of a saved search's results.
   app.get("/api/account/searches/:id/export", (req, res) => {
+    sendCheckCsv(res, req.params.id);
+  });
+  // The same file, holding only the openings the page is showing (its filter runs in the browser).
+  app.post("/api/account/searches/:id/export", (req, res) => {
+    sendCheckCsv(res, req.params.id, new Set((Array.isArray(req.body?.rows) ? req.body.rows : []).map((r: unknown) => JSON.stringify(r))));
+  });
+  // Carry on with a check that was stopped or failed: what it already looked up comes from the cache.
+  app.post("/api/account/searches/:id/resume", (req, res) => {
     const s = dbGetAccountSearch(req.params.id);
-    if (!s) return res.status(404).send("not found");
+    if (!s) return res.status(404).json({ error: "That check does not exist any more." });
+    if (acRuns.has(s.id)) return res.json({ ok: true, id: s.id });
+    const p = s.params as { domains?: string[]; companies?: string[]; search?: SearchSpec; maxPages?: number; scrapeDescriptions?: boolean };
+    const domains = (p.domains ?? p.companies ?? []).map(String).filter(Boolean);
+    if (!domains.length) return res.status(400).json({ error: "This check did not keep its list of companies, so it cannot be run again." });
+    const again = req.body?.fresh === true;   // a finished one runs as a new check and keeps the old results
+    const id = again ? randomUUID() : s.id;
+    startAccountRun(id, s.name, domains, (p.search ?? { keywords: [] }) as SearchSpec, p.maxPages ?? 90, !!p.scrapeDescriptions, !again);
+    res.json({ ok: true, id });
+  });
+  const sendCheckCsv = (res: express.Response, id: string, only?: Set<string>): void => {
+    const s = dbGetAccountSearch(id);
+    if (!s) { res.status(404).send("not found"); return; }
+    if (only) s.hits = (s.hits as Record<string, unknown>[]).filter((h) => only.has(JSON.stringify([h.input_company, h.url])));
     const cols = ["input_company", "matched_company", "title", "location", "state", "remote", "status", "posted_at", "url", "description"];
     const rows = (s.hits as Record<string, unknown>[]).map((h) => cols.map((c) => cell(h[c])).join(","));
     const csv = [cols.join(","), ...rows].join("\n");
@@ -1542,7 +1646,7 @@ export function startServer(port: number): import("node:http").Server {
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${fname}.csv"`);
     res.send(csv);
-  });
+  };
 
   // ---- Signal-check endpoints (create/list/detail/stream/stop/delete/export) ----
   app.post("/api/signal-checks", (req, res) => {
@@ -1582,7 +1686,7 @@ export function startServer(port: number): import("node:http").Server {
   });
   app.delete("/api/signal-checks/:id", (req, res) => {
     const run = scRuns.get(req.params.id);
-    if (run) run.control.stopped = true;
+    if (run) { run.control.stopped = true; run.deleted = true; }
     dbDeleteSignalCheck(req.params.id); // removes the check AND its recorded signals
     res.json({ ok: true });
   });
@@ -1650,7 +1754,9 @@ export function startServer(port: number): import("node:http").Server {
 
   // Send a sample payload to a webhook URL to verify it works.
   app.post("/api/test-webhook", async (req, res) => {
-    const url = String(req.body?.url ?? "").trim();
+    const typed = String(req.body?.url ?? "").trim(), unset = missingEnv(typed);
+    if (unset) return res.status(400).json({ error: unset });
+    const url = fillEnv(typed);   // ${NAME} is filled in here exactly as it is for a real delivery
     if (!/^https?:\/\//.test(url)) return res.status(400).json({ error: "Provide a valid http(s) URL" });
     try {
       const client = req.body?.client ?? "test";
@@ -1670,17 +1776,17 @@ export function startServer(port: number): import("node:http").Server {
         body: JSON.stringify({
           event: "matches.new", schema_version: 2, client, delivery_id: "test-delivery", test: true,
           batch: { index: 1, total: 1, size: 1 }, count: 1, total_count: 1,
-          signals: [{
-            id: "test", title: "Customer Support Specialist", company: "Acme Co",
-            company_domain: "acme.com", location: "Austin, TX, United States", state: "TX", remote: false,
-            status: "open", url: "https://jobs.acme.com/cs-specialist", source: "hiringcafe",
-            posted_at: new Date(Date.now() - 86400e3).toISOString(), first_seen_at: new Date().toISOString(),
-            match_reason: "corporate · geo:TX",
-            seniority: "Entry Level", years_experience_min: 0, job_category: "Customer Service",
-            commitment: "Full Time", workplace_type: "Onsite", visa_sponsorship: false, security_clearance: "None",
-            compensation: { min: 45000, max: 55000, currency: "USD", period: "yearly" },
-            company_info: { industry: "Software", employees: 320, founded: 2014, org_type: "private", funding_type: "series b", funding_year: 2022 },
-          }],
+          // Shaped by the same function as a real delivery, so what you map in Zapier or Make is what arrives.
+          signals: [toSignal({
+            id: "test", title: "Customer Support Specialist", company: "Acme Co", domain: "acme.com",
+            location: "Austin, TX, United States", state: "TX", remote: 0, status: "open",
+            url: "https://jobs.acme.com/cs-specialist", source: "hiringcafe", matchReason: "corporate · geo:TX",
+            posted_at: new Date(Date.now() - 86400e3).toISOString(), seen_at: new Date().toISOString(), matched_at: new Date().toISOString(),
+            technologies: "Zendesk; Salesforce",
+            raw: JSON.stringify({ description: "Help our customers by phone, email and chat.", requirements_summary: "1+ year in a support role", role_activities: ["Answer customer questions", "Record issues in Zendesk"],
+              seniority: "Entry Level", yoe: 1, job_category: "Customer Service", commitment: "Full Time", workplace_type: "Onsite", visa_sponsorship: false, security_clearance: "None",
+              comp_min: 45000, comp_max: 55000, currency: "USD", industry: "Software", employees: 320, founded: 2014, org_type: "private", funding_type: "series b", funding_year: 2022 }),
+          })],
         }),
       });
       res.json({ ok: r.ok, status: r.status });
@@ -1690,7 +1796,7 @@ export function startServer(port: number): import("node:http").Server {
   });
 
   // ---- Lifecycle: readiness (gates the dashboard's startup loading screen) + graceful shutdown ----
-  app.get("/api/ready", (_req, res) => res.json({ ready: _ready, shuttingDown: _shuttingDown }));
+  app.get("/api/ready", (_req, res) => res.json({ ready: _ready, shuttingDown: _shuttingDown, pid: process.pid }));
   app.post("/api/shutdown", (_req, res) => {
     if (_shuttingDown) return res.json({ ok: true, already: true });
     res.json({ ok: true });                                    // flush the response first…

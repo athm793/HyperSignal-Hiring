@@ -16,6 +16,8 @@ export interface RawJob {
   postedAt: string | null; // ISO
   domain?: string | null;    // company domain, when the job URL points at the company's own site
   dedupKey?: string | null;  // canonical identity across sources/boards (collapse_key ▸ url ▸ source:id)
+  /** Which list this came from (a company, a board), when its source reads several. See fetchContext.ts. */
+  scanUnit?: string | null;
   expiresAt?: string | null; // explicit close date where a source provides one (Himalayas, ATS)
   status?: "open" | "closed"; // explicit lifecycle when a source tells us (hiring.cafe is_expired)
   raw: unknown;          // original payload (stored as JSON)

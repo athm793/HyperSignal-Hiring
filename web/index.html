@@ -200,7 +200,7 @@
         <li><b>Fetch New Jobs</b> pulls fresh postings now for the selected tab. It searches across all results, so it can take a few minutes. A 5-minute cooldown prevents over-running — you can override with a warning.</li>
         <li><b>Posted</b> shows the age when it's available; some listings don't include one, shown as “—”. Use <b>Posted within</b> to filter by freshness.</li>
         <li><b>Editing</b> a monitor and saving re-checks stored jobs against the new rules. <b>Deleting</b> one removes it and its matches; jobs other monitors still match are kept.</li>
-        <li><b>Webhook</b> (set per monitor) POSTs new matches to your URL in batches — never old/historical jobs, and never duplicates.</li>
+        <li><b>Webhook</b> (set per monitor) POSTs new matches to your URL in batches. Jobs already stored when you create the monitor are not sent.</li>
         <li><b>Settings</b> lets you auto-hide or delete jobs once they're old, and cap webhook batch size.</li>
       </ul>
     </div>
@@ -253,7 +253,7 @@
           <!-- Same reasoning as the Jobs database: without explicit widths the browser sized columns to
                content, so Role and Location wrapped and rows ranged 54px to 93px on one page. -->
           <colgroup>
-            <col style="width:62px"><col style="width:120px"><col style="width:150px"><col style="width:170px">
+            <col class="c-triage"><col style="width:120px"><col style="width:150px"><col style="width:170px">
             <col style="width:200px"><col style="width:86px"><col style="width:130px"><col style="width:56px">
             <col style="width:70px"><col style="width:74px"><col style="width:70px"><col style="width:64px">
           </colgroup>
@@ -267,7 +267,7 @@
       <div class="tbl-scroll" id="coScroll" role="tabpanel" aria-labelledby="postTabCompanies" style="display:none">
         <table class="fixed-cols">
           <colgroup>
-            <col style="width:200px"><col style="width:170px"><col style="width:86px"><col style="width:106px">
+            <col style="width:200px"><col style="width:250px"><col style="width:86px"><col style="width:106px">
             <col><col style="width:96px"><col style="width:88px">
           </colgroup>
           <thead><tr id="coHead">
@@ -378,8 +378,8 @@
     <div class="sec">Signals to monitor <span class="hint">beyond job posts — checked after every fetch</span> <button type="button" class="tip" aria-label="More information" data-tip="Extra sales signals detected per watched company (hiring velocity, tech changes, …). New signals appear in the Signals view and POST to your webhook as event 'signals.new'. All free and local.">i</button></div>
     <div class="field"><div class="chkrow" id="fSignals"><span class="hint">Loading signal types…</span></div></div>
     <div class="field" id="fWebhookField">
-      <label>Notify me <span class="hint">webhook (Slack/Zapier) — blank = dashboard only</span> <button type="button" class="tip" aria-label="More information" data-tip="With a URL, new matches POST there in batches as they're found (never old/historical jobs, never duplicates). Use Test to send a sample.">i</button></label>
-      <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.slack.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
+      <label>Notify me <span class="hint">webhook (Zapier, Make, your own) — blank = dashboard only</span> <button type="button" class="tip" aria-label="More information" data-tip="With a URL, new matches POST there in batches as they're found (never jobs that were stored before the monitor existed). Use Test to send a sample.">i</button></label>
+      <div class="inline"><input type="url" id="fWebhook" placeholder="https://hooks.zapier.com/…" /><button class="btn" id="testWebhook" type="button">Test</button></div>
       <details class="wl-routes"><summary>Route specific signals elsewhere <span class="hint">optional — send some signal types to a different webhook</span></summary>
         <div id="fSigRoutes"></div></details>
     </div>
@@ -473,11 +473,13 @@
         <div><h3 id="acDName"></h3><span id="acDStatus"></span></div>
         <div class="ac-detail-actions">
           <button class="btn danger" id="acStop" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
-          <button class="btn" id="acDownload" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> Export CSV</button>
+          <button class="btn" id="acAgain" type="button" style="display:none">Run again</button>
+          <button class="btn" id="acDownload" type="button" style="display:none"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M7 11l5 5 5-5"/><path d="M12 16V4"/></svg> <span id="acDownloadLbl">Export CSV</span></button>
           <button class="btn danger" id="acDelete" type="button">Delete</button>
         </div>
       </div>
 
+      <div id="acWarn" class="ac-warn" hidden></div>
       <div class="sec">Search parameters</div>
       <div id="acParams" class="ac-params"></div>
 
@@ -536,7 +538,7 @@
     <div class="g-note">The builder shows a live <b>"Next run"</b> so you always know when it'll fire next.</div>
 
     <div class="g-sec-title">Webhooks &amp; delivery</div>
-    <div class="g-note">A monitor can POST new matches and signals to a URL you set (Zapier, Make, your own endpoint). <b>Realtime</b> sends each batch as it's found; <b>scheduled</b> batches them into a digest. You can also route specific signal families to different webhooks. Only <b>new</b> events are sent — never old jobs, never duplicates.</div>
+    <div class="g-note">A monitor can POST new matches and signals to a URL you set (Zapier, Make, your own endpoint). <b>Realtime</b> sends each batch as it's found; <b>scheduled</b> batches them into a digest. You can also route specific signal families to different webhooks. Only <b>new</b> events are sent. After a crash one batch can arrive twice, so use <code>id</code> or <code>signal_id</code> to skip repeats.</div>
 
     <div class="g-sec-title">Glossary</div>
     <div class="g-gloss" id="guideGlossary"></div>
@@ -613,20 +615,55 @@
 </section>
 
 <section class="view" id="viewSystem" hidden>
-  <div class="view-head"><h2>System</h2><p class="view-sub">Live health, fetch speed, and the history of every fetch and account check.</p></div>
+  <div class="view-head"><h2>System</h2><p class="view-sub">Live health, proxies, and the history of every fetch and account check.</p></div>
+  <div class="wrap">
   <div id="sysHealth" class="sys-strip"></div>
-  <div class="panel" style="margin-top:16px">
+  <div class="seg2 sys-tabs" id="sysTabs" role="tablist" aria-label="System">
+    <button type="button" role="tab" id="sysTabRuns" data-tab="runs" class="active" aria-selected="true" aria-controls="runsPanel">Fetch history</button>
+    <button type="button" role="tab" id="sysTabProxies" data-tab="proxies" aria-selected="false" aria-controls="pxPanel" tabindex="-1">Proxies</button>
+  </div>
+  <div class="panel px-panel" id="pxPanel" role="tabpanel" aria-labelledby="sysTabProxies" hidden>
     <div class="panel-head">
-      <h2>Top technologies</h2>
-      <div class="seg2" id="techLbScope">
-        <button type="button" data-v="search" class="active">Client monitoring</button>
-        <button type="button" data-v="watchlist">Account monitoring</button>
+      <h2>Proxies <span class="meta" id="pxMeta"></span></h2>
+      <div class="px-actions">
+        <label class="check" id="pxOnWrap" hidden><input type="checkbox" id="pxOn" /> Use proxies</label>
+        <button class="btn" id="pxTest" type="button" hidden>Test all</button>
+        <button class="btn" id="pxAddOpen" type="button" aria-expanded="false" aria-controls="pxAdd" hidden>Add proxies</button>
       </div>
     </div>
-    <div class="guide" style="margin:0 14px 10px">Which technologies appear most across matched postings in scope — a read on demand and hiring intent. Detected from each job's title and description against the technology dictionary.</div>
-    <div id="techLb" class="tech-lb"><div class="skel" style="padding:14px">Loading…</div></div>
+    <p class="px-intro" id="pxIntro">Watching a lot of companies? Job sites limit how many pages one internet address may read. Add your own proxies and HyperSignal reads through all of them at once. You don't need any for a normal list.</p>
+    <form class="px-add" id="pxAdd" hidden>
+      <label for="pxText">One proxy per line</label>
+      <textarea id="pxText" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" data-lpignore="true" data-1p-ignore
+        placeholder="host:port&#10;host:port:user:password&#10;http://user:password@host:port&#10;socks5://host:port"></textarea>
+      <div class="inline">
+        <button class="btn primary" id="pxAddBtn" type="submit">Add</button>
+        <button class="btn ghost" id="pxAddCancel" type="button">Cancel</button>
+        <span class="msg" id="pxMsg" role="status"></span>
+      </div>
+    </form>
+    <div id="pxList" hidden>
+      <div class="px-opts">
+        <label for="pxPer">Pages at once per proxy <button type="button" class="tip" aria-label="More information" data-tip="Each proxy starts at this many and slows down by itself when a site pushes back. If your provider gave you one address that changes its exit on every request, raise this to the number of connections your plan allows. The Fetch speed setting halves or doubles it.">i</button></label>
+        <input type="number" id="pxPer" min="1" max="200" />
+        <label class="check"><input type="checkbox" id="pxFallback" /> Use my own connection when every proxy fails <button type="button" class="tip" aria-label="More information" data-tip="Off: fetches stop with an error until a proxy works again, and your own address is never used for these pages. On: they carry on, slower, from your own address.">i</button></label>
+      </div>
+      <div class="tbl-scroll">
+        <table class="fixed-cols px-table">
+          <colgroup><col><col style="width:90px"><col style="width:120px"><col style="width:96px"><col style="width:96px"><col style="width:96px"><col style="width:96px"><col style="width:92px"></colgroup>
+          <thead><tr>
+            <th scope="col" data-pxsort="address">Address</th><th scope="col" data-pxsort="scheme">Type</th><th scope="col" data-pxsort="state">Status</th><th scope="col" data-pxsort="speed">Speed</th><th scope="col" data-pxsort="ok">Pages read</th><th scope="col" data-pxsort="refused">Refused</th><th scope="col" data-pxsort="failed">Failed</th><th scope="col"><span class="sr-only">Remove</span></th>
+          </tr></thead>
+          <tbody id="pxRows"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span class="info"><span id="pxPageInfo"></span> <button type="button" class="linklike" id="pxDropFailing" hidden></button></span>
+        <div class="ctrls"><button id="pxPrev" type="button">‹ Prev</button><span class="page" id="pxPageNum"></span><button id="pxNext" type="button">Next ›</button></div>
+      </div>
+    </div>
   </div>
-  <div class="panel" style="margin-top:16px">
+  <div class="panel" id="runsPanel" role="tabpanel" aria-labelledby="sysTabRuns">
     <div class="panel-head"><h2>Fetch history</h2><span class="meta" id="runsMeta"></span></div>
     <div class="tbl-scroll">
       <table class="fixed-cols">
@@ -645,6 +682,7 @@
       <span class="info" id="runsPageInfo"></span>
       <div class="ctrls"><button id="runsPrev">‹ Prev</button><span class="page" id="runsPageNum"></span><button id="runsNext">Next ›</button></div>
     </div>
+  </div>
   </div>
 </section>
 
@@ -755,7 +793,7 @@
              activity" is ticked. Sits with the signal it belongs to; Settings holds the default. -->
         <div class="field sc-adregion" id="scAdRegion" style="display:none"></div>
 
-        <div class="sec">Deliver <span class="hint">optional — POST every signal found to a webhook (Slack/Zapier/CRM)</span></div>
+        <div class="sec">Deliver <span class="hint">optional — POST every signal found to a webhook (Zapier, Make, your CRM)</span></div>
         <div class="field"><input type="url" id="scWebhook" aria-label="Webhook URL for this signal check" placeholder="https://hooks.example.com/… (blank = dashboard + CSV only)" style="width:100%" /></div>
 
         <div style="display:flex; gap:10px; align-items:center; margin-top:18px">
@@ -912,7 +950,7 @@
   <div class="body">
     <div class="sec">Fetch speed</div>
     <div class="field">
-      <label>How fast to pull jobs <button type="button" class="tip" aria-label="More information" data-tip="Scales how many pages HyperSignal fetches at once from your own IP. It always adapts down automatically if the source pushes back — 'Aggressive' just aims higher. No proxies, no cost, ever.">i</button></label>
+      <label>How fast to pull jobs <button type="button" class="tip" aria-label="More information" data-tip="Scales how many pages HyperSignal fetches at once. It always slows down by itself if a site pushes back; 'Aggressive' just aims higher. To go faster than one internet address allows, add proxies on the System screen.">i</button></label>
       <div class="seg2" id="setSpeed">
         <button type="button" data-v="gentle">Gentle</button>
         <button type="button" data-v="normal" class="active">Normal</button>
@@ -997,7 +1035,7 @@
     <div class="field">
       <label>Max jobs per webhook POST <button type="button" class="tip" aria-label="More information" data-tip="When new matches are sent to a search's webhook, they're split into requests of at most this many jobs.">i</button></label>
       <input type="number" id="setBatch" min="0" max="10000" style="max-width:120px"/>
-      <div class="guide">New matches POST to a search's webhook in batches of this size, so a big backlog never lands as one giant request. <b>0 = no limit</b> (everything in one POST). Each request carries <code>X-HyperSignal-Event</code>, <code>-Client</code>, <code>-Batch</code> (e.g. 2/5) and <code>-Count</code> headers, plus a per-job <code>first_seen_at</code> timestamp (reliable even when <code>posted_at</code> is missing). A failed batch stops delivery and retries next cycle — so no duplicates.</div>
+      <div class="guide">New matches POST to a search's webhook in batches of this size, so a big backlog never lands as one giant request. <b>0 = no limit</b> (everything in one POST). Each request carries <code>X-HyperSignal-Event</code>, <code>-Client</code>, <code>-Batch</code> (e.g. 2/5) and <code>-Count</code> headers, plus a per-job <code>first_seen_at</code> timestamp (reliable even when <code>posted_at</code> is missing). A batch that fails is sent again within the hour. If the app is cut off right after sending, that batch can arrive twice, so use each job's <code>id</code> to skip repeats.</div>
     </div>
   </div>
   <footer>

@@ -13,19 +13,27 @@ export const atsSwitchProducer: SignalProducer = {
   flagged: true,
   async check(domain, ctx): Promise<ProducerResult> {
     if (ctx.stop?.()) return { facts: {}, signals: [] };
-    const boards = await discoverAndCacheAts(domain); // cached probe (positive 24h / negative 7d TTL)
+    let silent: string[] = [];   // vendors that did not answer: unknown, which is not "not used"
+    const boards = (await discoverAndCacheAts(domain, (v) => { silent = v; })).filter((b) => !b.gone); // cached probe (positive 24h / negative 7d TTL)
     const state: Record<string, string> = {};
     for (const b of boards) state[b.vendor] = b.slug;
     const facts: Record<string, string> = {
-      "ATS": boards.length ? boards.map((b) => `${b.vendor} (${b.slug})`).join(", ") : "none detected",
+      "ATS": boards.length ? boards.map((b) => `${b.vendor} (${b.slug})`).join(", ")
+        : silent.length ? `none found, but ${silent.join(", ")} did not answer` : "none detected",
     };
     const prior = dbGetDomainState(domain, "ats");
-    const priorVendors = [...prior.keys()].filter((k) => k !== "none");
+    const priorVendors = [...prior.keys()].filter((k) => k !== "none" && k !== "_silent");
+    const unknownBefore = (prior.get("_silent") ?? "").split(",").filter(Boolean);
+    // One that did not answer now but was there before is still there, as far as anyone knows.
+    for (const v of silent) if (priorVendors.includes(v)) state[v] ??= prior.get(v)!;
+    // Only a vendor never read is unknown. One already read as "not used" stays known through a bad day.
+    const unread = silent.filter((v) => prior.size === 0 || unknownBefore.includes(v));
     const haveNow = Object.keys(state).length > 0;
     const signals: SignalDraft[] = [];
     if (prior.size > 0) { // baseline exists → diff the vendor set ("none" sentinel = a probed empty state)
       const before = priorVendors.sort().join(",");
-      const after = Object.keys(state).sort().join(",");
+      // A vendor that gave no answer last time may have been there all along, so finding it now is not news.
+      const after = Object.keys(state).filter((v) => priorVendors.includes(v) || !unknownBefore.includes(v)).sort().join(",");
       // Only a change TO a detected vendor set signals (real switch or adoption). A drop to "none" is
       // NOT signalled: an empty board (hiring freeze), a wrong-slug miss, and a transient outage are
       // indistinguishable, so "vendor → none" would fabricate a switch from a benign state.
@@ -36,7 +44,7 @@ export const atsSwitchProducer: SignalProducer = {
           lever: (s) => `https://jobs.lever.co/${encodeURIComponent(s)}`,
           ashby: (s) => `https://jobs.ashbyhq.com/${encodeURIComponent(s)}`,
         };
-        const newVendor = Object.keys(state).find((v) => !priorVendors.includes(v)) ?? Object.keys(state)[0]!;
+        const newVendor = after.split(",").find((v) => !priorVendors.includes(v)) ?? Object.keys(state)[0]!;
         const url = BOARD_URL[newVendor]?.(state[newVendor]!) ?? null;
         signals.push({
           // The key needs the ORIGIN too. Keyed on the destination alone, a company that goes
@@ -55,13 +63,13 @@ export const atsSwitchProducer: SignalProducer = {
     // baseline and later fabricate a "none → vendor" adoption on recovery. Write "none" only as a real
     // baseline (first probe, or previously-empty) so a genuine later adoption still diffs.
     if (!ctx.readonly) { // readonly probe: don't consume the diff baseline
-      if (haveNow) dbReplaceDomainState(domain, "ats", state);
-      else if (!priorVendors.length) dbReplaceDomainState(domain, "ats", { none: "1" });
+      if (haveNow) dbReplaceDomainState(domain, "ats", unread.length ? { ...state, _silent: unread.join(",") } : state);
+      else if (!priorVendors.length && !silent.length) dbReplaceDomainState(domain, "ats", { none: "1" });
     }
     // Flag mirrors the persist logic: a definite vendor set → hit; a definite empty baseline → no hit;
     // an ambiguous empty probe over a known vendor (freeze/outage) → no flag (leave the prior flag).
     const flag = haveNow ? { hit: true, summary: `Uses ${Object.keys(state).join(", ")}` }
-      : !priorVendors.length ? { hit: false, summary: "No ATS detected" } : undefined;
+      : !priorVendors.length && !silent.length ? { hit: false, summary: "No ATS detected" } : undefined;
     return { facts, signals, flag };
   },
 };

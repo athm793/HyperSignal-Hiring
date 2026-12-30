@@ -1,7 +1,6 @@
 # Webhook payloads
 
 Every monitor can POST what it finds to a URL you provide. This is the exact shape of what arrives.
-Extracted verbatim from the README so the reference stays complete without the README carrying it.
 
 
 There are **two** payloads, versioned independently. Branch on the `event` field (also sent as the
@@ -9,7 +8,7 @@ There are **two** payloads, versioned independently. Branch on the `event` field
 
 | Event | Schema | What it is |
 |---|---|---|
-| `matches.new` | `schema_version: 2` | new job matches from a client search / watchlist / account check |
+| `matches.new` | `schema_version: 2` | new job matches from a search or a watchlist |
 | `signals.new` | `schema_version: 1` | new company signals from the 13 producers |
 
 ### `matches.new` — new job matches
@@ -17,7 +16,7 @@ There are **two** payloads, versioned independently. Branch on the `event` field
 Payload **schema v2** (`schema_version: 2`, also sent as the `X-HyperSignal-Schema` header).
 Each signal carries the rich hiring.cafe data when available — company domain, salary, seniority,
 company firmographics, and job-description content — so it's an actionable signal, not just a title +
-link. The full scraped `description` is present for org/watchlist + account-check matches; every
+link. The full scraped `description` is present for watchlist and company-board matches; every
 hiring.cafe signal also carries the structured `requirements_summary` + `role_activities` (free, from
 the results payload). Enrichment fields are `null` for local-source (Craigslist/SimplyHired) jobs.
 
@@ -40,7 +39,7 @@ the results payload). Enrichment fields are `null` for local-source (Craigslist/
       "matched_at": "2026-06-25T09:55:34.001Z",
       "match_reason": "corporate · geo:TX",
       "technologies": ["React", "Kubernetes"],
-      "description": "Full scraped JD text — present for org/watchlist + account-check matches…",
+      "description": "Full scraped JD text — present for watchlist and company-board matches…",
       "requirements_summary": "…", "role_activities": "…",
       "seniority": "Entry Level", "years_experience_min": 0, "job_category": "Customer Service",
       "commitment": "Full Time", "workplace_type": "Onsite",
@@ -100,6 +99,7 @@ producers emit, delivered per client/watchlist and batched the same way as `matc
   "total_count": 3,
   "signals": [
     {
+      "signal_id": 4821,
       "signal_type": "funding-form-d",
       "signal_category": "funding",
       "evidence_rank": 100,
@@ -159,5 +159,13 @@ producers emit, delivered per client/watchlist and batched the same way as `matc
   requires `schema_version: 2`. The feed's on-screen grouping of duplicate reports is a *display*
   feature only — webhooks always deliver every signal individually.
 
-Point `delivery.webhook_url` at a Slack incoming webhook, an LGM/Sendkit inbox
-webhook, or Zapier/Make — no code change.
+Point `delivery.webhook_url` at Zapier, Make or an endpoint of your own. A chat app such as Slack
+expects its own message format, so put Zapier or Make in between.
+
+**Repeats.** A batch counts as delivered only once your endpoint answers with a 2xx status. Anything
+else is sent again within the hour. If the app stops between your answer and its own note of it, that
+batch arrives a second time, so store `id` (matches) or `signal_id` (signals) and skip the ones you
+already have.
+
+**Keeping the address out of the settings.** Write it as `${NAME}` and set `NAME` in `.env`. While
+`NAME` is missing nothing is sent, everything waits, and the System screen says so.

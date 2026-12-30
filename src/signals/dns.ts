@@ -96,6 +96,13 @@ export const dnsProducer: SignalProducer = {
       const c = (e as NodeJS.ErrnoException)?.code;
       return c === "ENODATA" || c === "ENOTFOUND";
     };
+    // Whether each record was ever really read. A lookup that failed on the first scan leaves nothing to
+    // compare with, and calling that "they had none" reported every tool they had always used as new.
+    // Snapshots from before these marks existed were compared whole, so they count as read.
+    const legacy = prior.size > 0 && ![...prior.keys()].some((k) => k.startsWith("_ck:"));
+    if (legacy) { state["_ck:mx"] = "1"; state["_ck:spf"] = "1"; }
+    const spfKnown = legacy || prior.has("_ck:spf");
+    let spfRead = false;
     const carryForward = (pred: (k: string) => boolean): void => {
       for (const k of prior.keys()) if (pred(k)) { state[k] = prior.get(k) ?? ""; resolvedAnything = true; }
     };
@@ -105,12 +112,17 @@ export const dnsProducer: SignalProducer = {
       const mx = await resolveMx(domain);
       if (mx.length) {
         resolvedAnything = true;
-        const primary = mx.sort((a, b) => a.priority - b.priority)[0]!.exchange;
-        const provider = mxProvider(primary);
+        // Several servers can share first place, and DNS lists them in any order. While the provider we
+        // know is still one of them, nothing has changed.
+        const top = Math.min(...mx.map((m) => m.priority));
+        const providers = [...new Set(mx.filter((m) => m.priority === top).map((m) => mxProvider(m.exchange)))].sort();
+        const known = prior.get("mx");
+        const provider = known && providers.includes(known) ? known : providers[0]!;
         facts["Email provider"] = provider;
         state["mx"] = provider;
       }
-    } catch (e) { if (!isNoRecords(e)) carryForward((k) => k === "mx"); } // transient → keep prior MX
+      state["_ck:mx"] = "1";
+    } catch (e) { if (isNoRecords(e)) state["_ck:mx"] = "1"; else carryForward((k) => k === "mx" || k === "_ck:mx"); } // transient → keep prior MX
 
     // TXT → SPF includes → tools; also raw include hosts for state (so unknown tools still diff)
     try {
@@ -128,7 +140,10 @@ export const dnsProducer: SignalProducer = {
         if (tools.size) facts["SPF tools"] = [...tools].join(", ");
         facts["SPF includes"] = String(includes.length);
       }
-    } catch (e) { if (!isNoRecords(e)) carryForward((k) => k.startsWith("spf:")); } // transient → keep prior tools
+      spfRead = true;
+    } catch (e) { if (isNoRecords(e)) spfRead = true; else carryForward((k) => k.startsWith("spf:") || k === "_ck:spf"); } // transient → keep prior tools
+
+    if (spfRead) state["_ck:spf"] = "1";
 
     // DMARC policy
     try {
@@ -140,7 +155,7 @@ export const dnsProducer: SignalProducer = {
       }
     } catch { /* none */ }
 
-    if (!resolvedAnything && !Object.keys(state).length) {
+    if (!resolvedAnything && !Object.keys(state).some((k) => !k.startsWith("_ck:"))) {
       // Total DNS failure (or a parked/no-mail domain): report, and DON'T touch stored state —
       // a transient resolver hiccup must never fabricate "tool removed" diffs. And no-flag: for the
       // same reason: a resolver that answered nothing has not established that they run no tools.
@@ -158,7 +173,7 @@ export const dnsProducer: SignalProducer = {
         });
       }
       for (const key of Object.keys(state)) {
-        if (key.startsWith("spf:") && !prior.has(key)) {
+        if (spfKnown && key.startsWith("spf:") && !prior.has(key)) {
           const tool = key.slice(4);
           signals.push({
             // Month suffix so a RE-AUTHORIZED tool fires again — a company that drops Outreach and
@@ -193,6 +208,8 @@ export const dnsProducer: SignalProducer = {
     // would be true everywhere and useless as a filter. A third-party sending tool in SPF is the
     // discriminating fact and the one a seller acts on.
     const tools = Object.keys(state).filter((k) => k.startsWith("spf:")).map((k) => k.slice(4));
+    // no-flag: an SPF record that could not be read is not a company without tools: keep the last real answer.
+    if (!tools.length && !spfRead) return { facts, signals };
     return { facts, signals,
       flag: { hit: tools.length > 0,
         summary: tools.length

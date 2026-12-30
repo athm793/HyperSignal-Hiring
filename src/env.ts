@@ -29,7 +29,7 @@ if (existsSync(FILE)) {
       let val = line.slice(eq + 1).trim();
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
-      }
+      } else val = val.replace(/\s+#.*$/, "");   // KEY=24   # a note: the note is not part of the value
       process.env[key] = val;
       loaded++;
     }

@@ -1,6 +1,8 @@
 // Craigslist — local backbone. RSS is hard-blocked (403), but the STATIC HTML
 // search page returns `li.cl-static-search-result` rows with plain fetch + browser
 // headers (probed June 2026). Parsed with cheerio; no browser automation needed.
+import { looksBlocked } from "./browser.ts";
+import { reportScan, scanStopRequested } from "../fetchContext.ts";
 import * as cheerio from "cheerio";
 import { getText, BROWSER_UA, pageCap } from "./fetchUtil.ts";
 import { reportDegraded } from "./degraded.ts";
@@ -27,6 +29,7 @@ async function searchCity(city: string, category: string, query: string, offset 
   const { status, text } = await getText(url, { headers: { ...clHeaders, Referer: `https://${city}.craigslist.org/` } });
   // A non-200 here used to return [] silently, which the run then recorded as "this city has no
   // matching posts". Craigslist 403s under load; a blocked search and an empty one must not look alike.
+  if (looksBlocked(text, status)) throw new Error("a bot check was shown instead of the results");
   if (status !== 200) {
     const m = `craigslist/${city}: HTTP ${status} for "${query}"`;
     console.warn(`[craigslist:${city}] HTTP ${status} for "${query}"`); reportDegraded(m);
@@ -72,8 +75,10 @@ export async function craigslistAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   if (cfg.search_distance) ep.set("search_distance", String(cfg.search_distance));
   const extra = ep.toString() ? `&${ep}` : "";
   const out: RawJob[] = [];
+  let capped = false;
   for (const city of cities) {
     for (const query of queries) {
+      if (scanStopRequested()) { capped = true; break; }
       const seen = new Set<string>();
       let offset = 0;
       for (let page = 0; page < maxPages; page++) {
@@ -87,10 +92,13 @@ export async function craigslistAdapter(cfg: SourceConfig): Promise<RawJob[]> {
         for (const j of fresh) seen.add(j.externalId);
         out.push(...fresh);
         if (fresh.length === 0) break;          // no new posts → end of results
+        if (page === maxPages - 1) capped = true;
+        if (scanStopRequested()) { capped = true; break; }
         offset += pageJobs.length;              // craigslist &s = result index to start from
         await new Promise((r) => setTimeout(r, 800 + Math.random() * 700)); // politeness jitter
       }
     }
   }
+  if (capped) reportScan({ complete: false, full: true });
   return out;
 }

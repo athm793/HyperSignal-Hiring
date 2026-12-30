@@ -62,6 +62,8 @@ export function detectFromPage(html: string, headers: Record<string, string>): A
   return found;
 }
 
+const GONE_AFTER_MS = 20 * 3600e3;   // a little under a day, so a once-a-day scan confirms on the next one
+
 export const techStackProducer: SignalProducer = {
   key: "tech",
   label: "Website tech stack",
@@ -76,7 +78,7 @@ export const techStackProducer: SignalProducer = {
       // watchlist config, and a site we do not control can 30x us onto localhost or the LAN — whose
       // response body would then be fingerprinted and shown back in the dashboard as "Detected".
       const res = await safeFetch(`https://${domain}`, {
-        headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(10000),
+        headers: { "User-Agent": UA, Accept: "text/html" }, timeoutMs: 10000,
       });
       // fetch only rejects on a network error, NOT on a non-2xx. A 403/429/5xx (WAF challenge,
       // rate-limit, transient outage) serves an error/parking body, not the real homepage — detecting
@@ -142,7 +144,15 @@ export const techStackProducer: SignalProducer = {
       for (const key of prior.keys()) {
         if (!key.startsWith("tech:") || key in state) continue;
         const name = key.slice(5);
-        if (++removed > MAX_REMOVED_SIGNALS) { deferred.push(key); continue; } // site redesign — don't flood
+        // Gone for a day before it counts. A maintenance page or a consent wall served as a normal page
+        // hides every tool at once, and used to be reported as the company dropping all of them.
+        const missingSince = prior.get(`miss:${name}`);
+        if (!missingSince || Date.now() - Date.parse(missingSince) < GONE_AFTER_MS) {
+          state[key] = prior.get(key) ?? "1";
+          state[`miss:${name}`] = missingSince || new Date().toISOString();
+          continue;
+        }
+        if (++removed > MAX_REMOVED_SIGNALS) { deferred.push(key); state[`miss:${name}`] = missingSince; continue; } // site redesign — don't flood
         signals.push({
           dedupKey: `tech-removed:${domain}:${name}:${new Date().toISOString().slice(0, 7)}`, type: "tech-removed",
           title: `Removed from their site: ${name} — possible churn`, detail: { technology: name },

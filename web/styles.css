@@ -309,8 +309,8 @@
   table.adm-tbl :where(th, td):nth-child(1),
   table.post-tbl :where(th, td):nth-child(1) { position: sticky; left: 0; z-index: 2; }
   table.adm-tbl :where(th, td):nth-child(2) { position: sticky; left: 34px; z-index: 2; }
-  table.post-tbl :where(th, td):nth-child(2) { position: sticky; left: 62px; z-index: 2; }
-  table.post-tbl :where(th, td):nth-child(3) { position: sticky; left: 182px; z-index: 2; }
+  table.post-tbl :where(th, td):nth-child(2) { position: sticky; left: var(--triage-w); z-index: 2; }
+  table.post-tbl :where(th, td):nth-child(3) { position: sticky; left: calc(var(--triage-w) + 120px); z-index: 2; }
   table.adm-tbl tbody :where(td:nth-child(1), td:nth-child(2)),
   table.post-tbl tbody :where(td:nth-child(1), td:nth-child(2), td:nth-child(3)) { background: var(--canvas, #fff); }
   table.adm-tbl tbody tr:hover :where(td:nth-child(1), td:nth-child(2)),
@@ -322,15 +322,16 @@
   table.adm-tbl :where(th, td):nth-child(2),
   table.post-tbl :where(th, td):nth-child(3) { border-right: 1px solid var(--line2); }
   /* When a single watchlist is open, #tablePanel gets .hide-client and the 120px Client column
-     (nth-child 2) is display:none. Company (nth-child 3) then flows right after triage at 62px, but
-     its pinned offset above still reads 182px — the running total that assumed Client was present —
+     (nth-child 2) is display:none. Company (nth-child 3) then flows right after triage, but
+     its pinned offset above still includes Client's width — the running total that assumed Client was present —
      so it freezes 120px to the right of its own column and lands on top of Role. Re-point the pin to
-     62px (and slide the hidden Client stub to 0) whenever the Client column is out. */
-  .hide-client table.post-tbl :where(th, td):nth-child(3) { left: 62px; }
+     triage's edge (and slide the hidden Client stub to 0) whenever the Client column is out. */
+  .hide-client table.post-tbl :where(th, td):nth-child(3) { left: var(--triage-w); }
   .hide-client table.post-tbl :where(th, td):nth-child(2) { left: 0; }
   .src { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; text-transform: capitalize; }
 
   .pager { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; border-top: 1px solid var(--line2); gap: 12px; }
+  @media (max-width: 480px) { .pager, .pager .ctrls { flex-wrap: wrap; } }
   .pager .info { font-size: 12.5px; color: var(--muted); }
   .pager .ctrls { display: flex; align-items: center; gap: 8px; }
   .pager button { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 7px 13px; font-size: 13px; font-family: inherit; cursor: pointer; color: var(--ink); transition: all .12s; }
@@ -478,6 +479,7 @@
      control here (hairline border, card background, --elev-2 because it genuinely floats), with the
      brand green carried only by the glyph, which is the part that has to be recognisable at a glance.
      What it is for is carried by the tooltip and the aria-label, not by a word on screen. */
+  .main .pager { padding-right: 76px; }   /* the support button floats over this corner and was covering Next */
   .wa-support {
     /* Above .app-overlay (500), not just the toasts. The boot/shutdown overlay covers the whole
        screen, and an app that is stuck starting is the single most likely moment someone reaches for
@@ -571,13 +573,23 @@
   :where(th[data-sort], th[data-msort], th[data-rsort], th[data-asort], th[data-sigsort], th[data-techsort], th[data-scsort], th[data-acsort])[aria-sort="ascending"]::after { content: " ▴"; }
 
   /* Triage: star / hide / NEW */
-  .col-triage { width: 52px; white-space: nowrap; }
+  /* Two buttons and the cell's own padding. Wide enough that neither is cut off: at 62px the second
+     one, Hide, showed only as "…". Touch gets bigger buttons, so the column grows with them. */
+  table.post-tbl { --triage-w: 78px; }
+  @media (pointer: coarse) { table.post-tbl { --triage-w: 98px; } }
+  .c-triage { width: var(--triage-w); }
+  table.fixed-cols tbody td.col-triage { white-space: nowrap; text-overflow: clip; }
+  /* A list of companies keeps only the filters that apply to a company. */
+  .ctrlbar.co-mode :is(#msRemote, .od:has(> :is(#status, #state, #since)), #msSeniority, #msTech, .ftschk, #starFilter, #advBtn) { display: none; }
+  .ctrlbar.co-mode #q { flex: 0 1 auto; width: 260px; }
+  /* The chips cut themselves short; an ellipsis from the cell as well left stray dots beside them. */
+  table:is(.post-tbl, .adm-tbl) tbody td:is(.col-client, :has(> .chip.state, > .chip.remote, > .chip.open, > .chip.closed)) { text-overflow: clip; }
   .tri-btn { border: none; background: none; cursor: pointer; padding: 3px; border-radius: 6px; color: var(--faint);
-    display: inline-flex; opacity: 0; transition: opacity .12s ease, color .12s ease, background .12s ease; }
+    display: inline-flex; opacity: .45; transition: opacity .12s ease, color .12s ease, background .12s ease; }
   .tri-btn .ic { width: 15px; height: 15px; }
   .job-row:hover .tri-btn, .job-row:focus-within .tri-btn, .tri-btn:focus-visible { opacity: 1; }
   .tri-btn:hover { background: var(--line2); color: var(--ink); }
-  @media (pointer: coarse) { .tri-btn { opacity: .55; padding: 8px; } } /* touch users can't hover to reveal — keep it visible */
+  @media (pointer: coarse) { .tri-btn { opacity: .7; padding: 8px; } } /* touch users can't hover to reveal — keep it visible */
   .tri-star.on { opacity: 1; color: #f5a623; }
   .tri-hide:hover { color: var(--danger); }
   .chip.new { background: var(--accent); color: #fff; font-weight: 700; font-size: 9.5px; letter-spacing: .03em; padding: 1px 6px; }
@@ -594,13 +606,14 @@
   .jd-co { font-size: 13.5px; color: var(--muted); }
   .jd-loc { font-size: 12.5px; color: var(--faint); margin-top: 2px; }
   .jd-monitors { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 14px; }
-  .jd-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line);
+  .jd-facts { display: flex; flex-wrap: wrap; gap: 1px; background: var(--line); border: 1px solid var(--line);
     border-radius: 10px; overflow: hidden; margin-bottom: 6px; }
-  .jd-fact { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--card); padding: 8px 11px; }
+  .jd-fact { flex: 1 1 calc(50% - 1px); min-width: min(100%, 210px); display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--card); padding: 8px 11px; }
   .jd-fk { font-size: 11.5px; color: var(--muted); }
   .jd-fv { font-size: 12.5px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; text-align: right;
     /* truncate, do not wrap: a longer value used to add a second line and change the row height */
     min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .jd-fact.wide { flex-basis: 100%; } .jd-fact.wide .jd-fk { flex: none; } .jd-fact.wide .jd-fv { white-space: normal; }
   .jd-sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); margin: 16px 0 8px; }
   .jd-tools { display: flex; flex-wrap: wrap; gap: 5px; }
   .chip.tool { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -681,6 +694,10 @@
   .home-bar { display: flex; align-items: center; gap: 10px; margin: 12px 0 10px; }
   .home-bar #homeSearch { flex: 1 1 auto; min-width: 0; max-width: 360px; }
   .home-actions { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; flex: none; }
+  @media (max-width: 700px) {
+    .home-bar { flex-wrap: wrap; } .home-bar #homeSearch { flex: 1 0 100%; max-width: none; }
+    .home-actions { flex-wrap: wrap; margin-left: 0; flex: 1 1 100%; }
+  }
   .home-add-wrap { position: relative; }
   .home-add-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 40; min-width: 244px; background: var(--card);
     border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg, 0 8px 24px rgba(16,24,40,.12)); padding: 5px; }
@@ -1269,6 +1286,13 @@
   .ac-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 4px 0 4px; }
   .ac-detail-head h3 { margin: 0 0 5px; font-size: 16px; }
   .ac-detail-actions { display: flex; gap: 8px; flex: none; }
+  button.ac-back { background: none; border: none; padding: 4px 6px 4px 0; border-radius: 6px; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  button.ac-back:hover { text-decoration: underline; }
+  .ac-warn { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--warn); border-radius: 9px; font-size: 13px; color: var(--ink); background: var(--card); }
+  .ac-warn-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .ac-warn summary { cursor: pointer; margin-top: 6px; color: var(--muted); font-size: 12.5px; }
+  .ac-warn ul { margin: 6px 0 0; padding-left: 18px; max-height: 180px; overflow-y: auto; font-size: 12.5px; }
+  .ac-row-warn { font-size: 12px; color: var(--warn); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ac-params { display: flex; flex-wrap: wrap; gap: 7px; }
   .ac-pchip { background: var(--line2); border-radius: var(--r-sm); padding: 5px 10px; font-size: 12px; color: var(--muted); }
   .ac-pchip b { color: var(--ink); }
@@ -1453,3 +1477,35 @@
   border-radius: 999px; padding: 0 5px; vertical-align: 1px; margin-left: 4px; white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+
+  /* ---- System view ---- */
+  #viewSystem .wrap { overflow-y: auto; padding-bottom: 20px; }
+  #viewSystem .panel, #viewSystem .sys-strip { flex: none; }
+  .sys-tabs { align-self: flex-start; margin: var(--s-4) 0 var(--s-3); flex: none; }
+  .sys-tabs button { border: 1px solid transparent; }
+  /* ---- Proxies ---- */
+  .px-actions { display: flex; align-items: center; gap: var(--s-3); flex-wrap: wrap; }
+  .px-actions .check { min-height: var(--control-h); }
+  #pxTest { min-width: 92px; }
+  .px-intro { margin: 0; padding: var(--s-3) 14px; color: var(--muted); }
+  .px-add { padding: var(--s-3) 14px; border-bottom: 1px solid var(--line2); }
+  .px-add > label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; }
+  .px-add textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 10px; background: #fff; color: var(--ink);
+    font: 12px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .px-add textarea:focus, #pxPer:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .px-add .inline { margin-top: var(--s-2); flex-wrap: wrap; }
+  .px-add .msg { margin-left: 0; min-height: 19px; }
+  .px-opts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); padding: var(--s-2) 14px; border-bottom: 1px solid var(--line2); }
+  .px-opts .check { margin-left: var(--s-5); }
+  #pxPer { width: 72px; min-height: var(--control-h); border: 1px solid var(--line); border-radius: var(--r-md); padding: 0 8px; font: inherit; color: var(--ink); background: #fff; }
+  .px-table { min-width: 860px; }
+  .px-table td { white-space: nowrap; }
+  .px-addr { overflow: hidden; text-overflow: ellipsis; }
+  .px-rm { color: var(--muted); } .px-rm:hover { color: var(--danger); }
+  .chip.px-bad { background: var(--danger); color: #fff; }
+  .chip.px-warn { background: var(--warn); color: #fff; }
+  @media (max-width: 720px) { .px-opts .check { margin-left: 0; } }
+  #pxList { min-width: 0; max-width: 100%; }
+  #viewSystem .tbl-scroll { overflow-x: auto; position: relative; }
+  .px-panel .pager { flex-wrap: wrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

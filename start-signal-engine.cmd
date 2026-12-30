@@ -3,8 +3,7 @@ title HyperSignal-Hiring - Hiring Radar
 cd /d "%~dp0"
 echo ============================================================
 echo   HyperSignal-Hiring - local hiring radar
-echo   Dashboard: http://localhost:4000
-echo   (first ingest cycle runs on start - give it a few seconds)
+echo   The dashboard opens by itself in a few seconds.
 echo   Keep this window open. Close it or press Ctrl+C to stop.
 echo ============================================================
 echo.

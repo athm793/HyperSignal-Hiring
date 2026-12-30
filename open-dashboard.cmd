@@ -1,5 +1,4 @@
 @echo off
-REM Wait for the server to bind, then open the dashboard.
-timeout /t 8 /nobreak >nul
-start "" http://localhost:4000
+REM Wait for the app to answer, then open the dashboard.
+node "%~dp0scripts\app.mjs" open
 exit

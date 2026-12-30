@@ -9,11 +9,12 @@
 //     saved and attributed — they evaluate to a no-op (always pass), never silently reject.
 //   • `tech` uses the real detection dictionary (detectedTechNames), shared with the matcher's tech
 //     gate via the optional detectTech thunk so detection runs at most once per job.
-//   • `anytext` and `matches`/`nmatches` are plain substring / all-words-present, not FTS5 stemming —
-//     the same approximation the browser mirror documents.
+//   • `matches`/`nmatches` read AND, OR, NOT, "phrases" and word* exactly as the search box does
+//     (searchText.ts). Only the stemming is simpler than the index's.
 import type { QueryCond, QueryGroup, RawJob } from "./types.ts";
 import { detectedTechNames } from "./techDetect.ts";
 import { keywordHit } from "./keywordMatch.ts";
+import { searchHit } from "./searchText.ts";
 
 const NUMERIC = new Set(["salaryMin", "salaryMax", "yoe", "companySize"]);
 const LISTF = new Set(["tools"]);
@@ -66,7 +67,7 @@ function evalCond(c: QueryCond, job: RawJob, raw: Record<string, unknown>, cs: b
   }
 
   const v = fieldValue(job, raw, c.field);
-  const S = (x: unknown) => (x == null ? "" : String(x));
+  const S = (x: unknown): string => (x == null ? "" : Array.isArray(x) ? x.join(", ") : String(x));
   const norm = (x: unknown) => (cs ? S(x) : S(x).toLowerCase());
   const arr = Array.isArray(c.value) ? c.value.map(String) : c.value == null || c.value === "" ? [] : [String(c.value)];
 
@@ -77,8 +78,8 @@ function evalCond(c: QueryCond, job: RawJob, raw: Record<string, unknown>, cs: b
     case "ncontainsany": { const hay = norm(v); return arr.length ? !arr.some((x) => hay.includes(norm(x))) : true; }
     case "word": return keywordHit(S(v), String(c.value ?? ""), true);
     case "nword": return !keywordHit(S(v), String(c.value ?? ""), true);
-    case "eq": return norm(v) === norm(c.value);
-    case "neq": return norm(v) !== norm(c.value);
+    case "eq": return (Array.isArray(v) ? v : [v]).some((x) => norm(x) === norm(c.value));   // a list matches on any entry
+    case "neq": return !(Array.isArray(v) ? v : [v]).some((x) => norm(x) === norm(c.value));
     case "empty": return NUMERIC.has(c.field) ? v == null : LISTF.has(c.field) ? !(Array.isArray(v) && v.length) : S(v).trim() === "";
     case "nempty": return NUMERIC.has(c.field) ? v != null : LISTF.has(c.field) ? Array.isArray(v) && v.length > 0 : S(v).trim() !== "";
     case "is": case "anyof": return !arr.length || arr.includes(S(v));
@@ -90,12 +91,8 @@ function evalCond(c: QueryCond, job: RawJob, raw: Record<string, unknown>, cs: b
     case "between": { const [lo, hi] = Array.isArray(c.value) ? c.value : [c.value, c.value]; return v != null && Number(v) >= Number(lo) && Number(v) <= Number(hi); }
     case "has": return Array.isArray(v) && v.some((t) => norm(t) === norm(c.value));
     case "nhas": return !(Array.isArray(v) && v.some((t) => norm(t) === norm(c.value)));
-    case "matches": case "nmatches": {
-      const hay = norm(v);
-      const words = String(c.value ?? "").trim().split(/\s+/).filter((w) => !/^(and|or|not)$/i.test(w)).map((w) => norm(w.replace(/\*$/, "")));
-      const hit = words.length > 0 && words.every((w) => hay.includes(w));
-      return c.op === "matches" ? hit : !hit;
-    }
+    case "matches": return searchHit(v, c.value);
+    case "nmatches": return !searchHit(v, c.value);
     case "withindays": case "olderdays": {
       const t = Date.parse(S(v)); if (isNaN(t)) return c.op === "withindays"; // unknown date is not a failed "within"
       const days = (Date.now() - t) / 864e5;

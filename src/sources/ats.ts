@@ -7,14 +7,18 @@
 //
 // These hit the ATS hosts directly with a plain fetch (NOT the hiring.cafe gate — different hosts),
 // at low volume (a watchlist refresh), which is exactly what these public boards are built for. No
-// proxies, no keys, no cost — ever.
+// keys, no cost. They go through the proxy pool when proxies are on.
+import { netFetch, scaleWithPool } from "../proxy.ts";
+import { envNum } from "../envNum.ts";
+import { sleep } from "./browser.ts";
 import { load } from "cheerio";
 import { makeJob, normalizeOrgDomain, registrable, decodeEntities } from "../normalize.ts";
 import { foldDiacritics, stripLegalSuffix } from "../geo.ts";
-import { dbGetAtsBoards, dbSaveAtsProbe } from "../db.ts";
+import { dbGetAtsBoards, dbKnownAtsBoards, dbSaveAtsProbe } from "../db.ts";
 import { resolveCompanyName, isUsableCompanyName } from "../signals/company.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 import { reportDegraded } from "./degraded.ts";
+import { reportScan } from "../fetchContext.ts";
 
 // Vendors are probed in two waves (see discoverAtsBoards): the three US-centric ones first, and the
 // four with heavy non-US usage only when those find nothing — so an existing US-only watchlist pays
@@ -31,13 +35,29 @@ export type AtsVendor = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "
 const US_WAVE: AtsVendor[] = ["greenhouse", "lever", "ashby"];
 const EU_WAVE: AtsVendor[] = ["smartrecruiters", "personio", "workable", "recruitee"];
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0; +local hiring-signal tool)";
-const TIMEOUT_MS = Math.max(3000, Number(process.env.ATS_TIMEOUT_MS ?? 15000));
+const TIMEOUT_MS = envNum("ATS_TIMEOUT_MS", 15000, 3000);
 
-async function getJson(url: string): Promise<any> {
-  const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+// A vendor that says "too many requests" gets a pause, longer each time. After five in a row the rest of
+// the run stops asking until the pause ends: discovery used to send 35,000 refused requests in 26 seconds.
+const paused = new Map<string, { until: number; streak: number }>();
+async function atsFetch(url: string, accept: string): Promise<Response> {
+  const vendor = new URL(url).hostname.split(".").slice(-2).join(".");
+  const p = paused.get(vendor);
+  if (p && Date.now() < p.until && p.until - Date.now() <= 60_000) {   // longer: the clock was put back
+    if (p.streak >= 5) throw new Error("ats-http-429");
+    await sleep(p.until - Date.now());
+  }
+  const r = await netFetch(url, { headers: { "User-Agent": UA, Accept: accept } }, { timeoutMs: TIMEOUT_MS });
+  if (r.status === 429) {
+    const was = paused.get(vendor);
+    // One burst is one refusal: requests already in flight when the pause began do not lengthen it.
+    if (!was || Date.now() >= was.until || was.until - Date.now() > 60_000) { const streak = (was?.streak ?? 0) + 1; paused.set(vendor, { streak, until: Date.now() + Math.min(60_000, PAUSE_MS * 2 ** (streak - 1)) }); }
+  } else if (r.ok) paused.delete(vendor);
   if (!r.ok) throw new Error(`ats-http-${r.status}`);
-  return r.json();
+  return r;
 }
+const PAUSE_MS = envNum("ATS_PAUSE_MS", 3000);
+const getJson = async (url: string): Promise<any> => (await atsFetch(url, "application/json")).json();
 /** HTML (or entity-encoded HTML) → readable plain text. */
 function htmlToText(html: unknown): string | null {
   if (typeof html !== "string" || !html.trim()) return null;
@@ -159,9 +179,10 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
     try {
       data = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=${LIMIT}&offset=${page * LIMIT}`);
     } catch (e) {
+      if (page === 0) throw e;   // nothing collected yet: the caller decides what that means
       const m = `smartrecruiters:${slug} stopped at page ${page} (${(e as Error).message}) — kept the ${out.length} postings already read`;
       console.warn(`[ats] ${m}`); reportDegraded(m);
-      if (page === 0) throw e;   // nothing collected yet: let the adapter report the failure
+      reportScan({ unit: `smartrecruiters:${slug}`, complete: false });
       break;
     }
     const items = Array.isArray(data?.content) ? data.content : [];
@@ -191,6 +212,7 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
   if (truncated && !opts?.existenceOnly) {
     const m = `smartrecruiters:${slug} hit the ${pages}-page ceiling at ${out.length} postings — the board has more`;
     console.warn(`[ats] ${m}`); reportDegraded(m);
+    reportScan({ unit: `smartrecruiters:${slug}`, complete: false, full: true });
   }
   if (!opts?.existenceOnly) await enrichSmartRecruitersDescriptions(slug, out);
   return out;
@@ -212,7 +234,7 @@ export async function fetchSmartRecruiters(slug: string, domain: string | null, 
  * capped, and run through a small semaphore. A failure leaves that job's description null — exactly
  * what it was before this existed — rather than failing the whole board.
  */
-const SR_DESC_MAX = Math.max(0, Number(process.env.SR_DESC_MAX ?? 200));
+const SR_DESC_MAX = envNum("SR_DESC_MAX", 200);
 const SR_DESC_CONCURRENCY = 6;
 async function enrichSmartRecruitersDescriptions(slug: string, jobs: RawJob[]): Promise<void> {
   if (!SR_DESC_MAX || !jobs.length) return;
@@ -247,10 +269,7 @@ async function enrichSmartRecruitersDescriptions(slug: string, jobs: RawJob[]): 
 /** Personio: <slug>.jobs.personio.de/xml — the public board feed of the dominant German-speaking HR
  *  suite, so it reaches DACH companies none of the US ATS vendors carry. XML, keyless, one request. */
 export async function fetchPersonio(slug: string, domain: string | null): Promise<RawJob[]> {
-  const r = await fetch(`https://${encodeURIComponent(slug)}.jobs.personio.de/xml`, {
-    headers: { "User-Agent": UA, Accept: "application/xml, text/xml" }, signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  if (!r.ok) throw new Error(`ats-http-${r.status}`);
+  const r = await atsFetch(`https://${encodeURIComponent(slug)}.jobs.personio.de/xml`, "application/xml, text/xml");
   const $ = load(await r.text(), { xmlMode: true });
   const out: RawJob[] = [];
   $("position").each((_i, el) => {
@@ -544,27 +563,30 @@ async function probe(vendor: AtsVendor, slug: string, domain: string): Promise<P
  * timestamp rewritten to "just now" every time an unrelated vendor hit, so it never aged out into a
  * real re-probe.
  */
-export async function discoverAtsBoards(domain: string): Promise<{ boards: Array<{ vendor: AtsVendor; slug: string }>; probed: AtsVendor[] }> {
+/** `only` limits the probe to these vendors: the ones that gave no answer last time. */
+export async function discoverAtsBoards(domain: string, only?: AtsVendor[]): Promise<{ boards: Array<{ vendor: AtsVendor; slug: string }>; probed: AtsVendor[] }> {
   const slugs = candidateSlugs(domain);
   if (!slugs.length) return { boards: [], probed: [] };
   const byVendor = new Map<AtsVendor, { vendor: AtsVendor; slug: string }>();
   const probed: AtsVendor[] = [];
-  const runWave = async (vendors: AtsVendor[]) => {
+  const runWave = async (wave: AtsVendor[]) => {
+    const vendors = only ? wave.filter((v) => only.includes(v)) : wave;
+    if (!vendors.length) return;
     // Which vendors gave us a real answer. A vendor whose every probe timed out or was rate-limited
     // is NOT reported as probed, so dbSaveAtsProbe writes no negative for it and the next run asks
     // again — instead of a 429 silently meaning "this company has no ATS" for the next seven days.
     const answeredBy = new Set<AtsVendor>(vendors);
     const pairs = vendors.flatMap((v) => slugs.map((s) => [v, s] as const));
     const results = await Promise.all(pairs.map(([v, s]) => probe(v, s, domain)));
-    const undetermined = new Map<AtsVendor, number>();
+    const undetermined = new Set<AtsVendor>();
     results.forEach((r, i) => {
       const v = pairs[i]![0];
       if (r.hit) { if (!byVendor.has(r.hit.vendor)) byVendor.set(r.hit.vendor, r.hit); return; }
-      if (r.undetermined) undetermined.set(v, (undetermined.get(v) ?? 0) + 1);
+      if (r.undetermined) undetermined.add(v);
     });
-    // Only a vendor where EVERY slug came back undetermined is dropped: one slug timing out while
-    // another cleanly 404s still tells us the board is not there under either name.
-    for (const [v, n] of undetermined) if (n === slugs.length && !byVendor.has(v)) answeredBy.delete(v);
+    // One name left unanswered is enough to not know. "acme-corp" timing out while "acmecorp" cleanly
+    // answers 404 says nothing about acme-corp, which may be the live board.
+    for (const v of undetermined) if (!byVendor.has(v)) answeredBy.delete(v);
     if (answeredBy.size < vendors.length) {
       console.warn(`[ats] ${domain}: no answer from ${vendors.filter((v) => !answeredBy.has(v)).join(", ")} — not caching a miss for them`);
     }
@@ -577,35 +599,56 @@ export async function discoverAtsBoards(domain: string): Promise<{ boards: Array
   return { boards: [...byVendor.values()], probed };
 }
 
-/** Cache-first discovery: returns the domain's live boards, probing (and caching pos+neg) on a miss. */
-export async function discoverAndCacheAts(domain: string): Promise<Array<{ vendor: AtsVendor; slug: string }>> {
+export interface KnownBoard { vendor: AtsVendor; slug: string; /** It was there before and is not any more. */ gone?: boolean }
+
+/** Cache-first discovery: returns the domain's live boards, probing (and caching pos+neg) on a miss.
+ *
+ *  A board that was there last time and did not come back now is returned too, in one of two ways. No
+ *  answer from its vendor: as a normal board, so the fetch tries it and reports the failure rather than
+ *  dropping the company's jobs without a word. A clear "not there": marked `gone`, so its postings can
+ *  be closed. */
+export async function discoverAndCacheAts(domain: string, onNoAnswer?: (vendors: AtsVendor[]) => void): Promise<KnownBoard[]> {
   const dom = normalizeOrgDomain(domain);
   if (!dom) return [];
   const cached = dbGetAtsBoards(dom); // rows within TTL (positive 24h, negative 7d)
-  if (cached.length) return cached.filter((r) => r.found && r.slug).map((r) => ({ vendor: r.vendor as AtsVendor, slug: r.slug! }));
-  const { boards, probed } = await discoverAtsBoards(dom);
+  const known = cached.filter((r) => r.found && r.slug).map((r) => ({ vendor: r.vendor as AtsVendor, slug: r.slug! }));
+  // A vendor with no row gave no answer last time. Any cached row used to end the matter here, so one
+  // rate-limited vendor hid a company's whole board for a week. Ask again, but only those.
+  const wanted = known.some((k) => US_WAVE.includes(k.vendor)) ? US_WAVE : [...US_WAVE, ...EU_WAVE];
+  const unanswered = cached.length ? wanted.filter((v) => !cached.some((r) => r.vendor === v)) : undefined;
+  const gone = cached.filter((r) => !r.found && r.slug).map((r) => ({ vendor: r.vendor as AtsVendor, slug: r.slug!, gone: true }));
+  if (unanswered && !unanswered.length) return [...known, ...gone];
+  const before = dbKnownAtsBoards(dom) as Array<{ vendor: AtsVendor; slug: string }>;
+  const { boards, probed } = await discoverAtsBoards(dom, unanswered);
   dbSaveAtsProbe(dom, boards, probed);
-  return boards;
+  const asked = unanswered ?? (boards.some((b) => US_WAVE.includes(b.vendor)) ? US_WAVE : wanted);
+  const silent = asked.filter((v) => !probed.includes(v));
+  if (silent.length) onNoAnswer?.(silent);
+  const missing = before.filter((b) => !boards.some((n) => n.vendor === b.vendor));
+  const slugs = candidateSlugs(dom);
+  return [...boards, ...missing.map((b) => (probed.includes(b.vendor) && slugs.includes(b.slug)) || gone.some((g) => g.vendor === b.vendor) ? { ...b, gone: true } : b)];
 }
 
 /** Build `ats` source configs for a set of domains (cache-first discovery). Used by watchlists +
  *  account checks to pull each company's ATS board directly alongside the hiring.cafe /org/ scan. */
 export async function atsSourcesForDomains(domains: string[], maxPages: number, interval: string,
   onProgress?: (done: number, total: number) => void,
-  shouldStop?: () => boolean): Promise<SourceConfig[]> {
+  shouldStop?: () => boolean,
+  onNoAnswer?: (companies: number, vendors: string[]) => void): Promise<SourceConfig[]> {
   const uniq = [...new Set(domains.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
   // Discovery runs BEFORE the ingest source-pool, so a plain Promise.all here would fan out every domain
   // at once — each doing up to 6 probe fetches on a cold cache. A large watchlist would fire thousands of
   // concurrent requests at the ATS hosts. Bound it with a small worker pool (each domain's cached result
   // returns instantly, so only cold-cache domains actually hit the network).
-  const POOL = Math.max(1, Number(process.env.ATS_DISCOVERY_CONCURRENCY) || 6);
+  const POOL = process.env.ATS_DISCOVERY_CONCURRENCY ? envNum("ATS_DISCOVERY_CONCURRENCY", 6, 1) : scaleWithPool(6, 48);
   const out: SourceConfig[] = [];
   let next = 0;
   // Report as it goes. On a cold cache this loop is the longest part of a watchlist run — measured at
   // ~4 domains a second, so 7,470 companies is around half an hour before a single job is fetched —
   // and every counter the dock shows is still legitimately zero throughout it. Without this the only
   // honest reading available on screen is "0 new jobs found", which is indistinguishable from hung.
-  let done = 0;
+  let done = 0, silentFor = 0;
+  const silent = new Set<string>();
   const worker = async () => {
     for (let i = next++; i < uniq.length; i = next++) {
       // Graceful stop: quit claiming domains once a stop is requested. Discovery is the longest
@@ -613,8 +656,8 @@ export async function atsSourcesForDomains(domains: string[], maxPages: number, 
       if (shouldStop?.()) break;
       const dom = uniq[i]!;
       try {
-        const boards = await discoverAndCacheAts(dom);
-        for (const b of boards) out.push({ type: "ats", interval, vendor: b.vendor, slug: b.slug, domain: dom, maxPages } as SourceConfig);
+        const boards = await discoverAndCacheAts(dom, (v) => { silentFor++; for (const x of v) silent.add(x); });
+        for (const b of boards) out.push({ type: "ats", interval, vendor: b.vendor, slug: b.slug, domain: dom, maxPages, ...(b.gone ? { gone: true } : {}) } as SourceConfig);
       } catch { /* one domain's discovery failing never blocks the rest */ }
       // Throttled to whole percent: a 7,470-domain run would otherwise broadcast 7,470 SSE frames to
       // every open tab for a bar that only has 100 distinguishable positions.
@@ -625,6 +668,7 @@ export async function atsSourcesForDomains(domains: string[], maxPages: number, 
     }
   };
   await Promise.all(Array.from({ length: Math.min(POOL, uniq.length) }, worker));
+  if (silentFor) onNoAnswer?.(silentFor, [...silent]);
   return out;
 }
 
@@ -736,11 +780,16 @@ export async function atsAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   const fetcher = FETCHERS[vendor];
   if (!fetcher || !slug) return [];
   const domain = cfg.domain != null ? normalizeOrgDomain(String(cfg.domain)) : null;
+  const unit = `${vendor}:${slug}`;
+  if (cfg.gone === true) { reportScan({ unit, complete: true }); return []; }   // the vendor just said so
   try {
     const jobs = await fetcher(slug, domain, { maxPages: Number(cfg.maxPages) || undefined });
     console.log(`[ats] ${vendor}:${slug} → ${jobs.length} jobs`);
-    return await nameTheEmployer(jobs, domain, vendor, slug);
+    reportScan({ unit, complete: true });
+    return (await nameTheEmployer(jobs, domain, vendor, slug)).map((j) => ({ ...j, scanUnit: unit }));
   } catch (e) {
+    // 404/410 is an answer: the board was taken down, and its postings with it.
+    reportScan({ unit, complete: answered(e) });
     // The board answered on discovery and now does not. Returning [] here is what made a broken
     // ATS lane indistinguishable from a company that stopped hiring — and dbSweepClosed(14) then
     // closes that source's whole open inventory two weeks later.

@@ -3,6 +3,7 @@
 //   • Android via a public Google Play search-page probe (best-effort; fail-soft).
 // Facts = current apps + freshness; diffs → app-published (a new app appearing after baseline) and
 // app-stale (>18 months without an update — a dying app is a signal too, month-bucketed dedup).
+import { netFetch } from "../proxy.ts";
 import { dbGetDomainState, dbReplaceDomainState, dbDomainCountries } from "../db.ts";
 import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
@@ -117,13 +118,13 @@ export const appPresenceProducer: SignalProducer = {
     try {
       type ItunesApp = { trackId: number; trackName: string; sellerName: string; currentVersionReleaseDate?: string; trackViewUrl?: string };
       let hit: ItunesApp | undefined;
-      let anyOk = false;
+      let answered = 0;
       for (const cc of fronts) {
-        const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(company)}&entity=software&country=${cc}&limit=10`, {
-          headers: { "User-Agent": UA }, signal: AbortSignal.timeout(10000),
-        });
+        const res = await netFetch(`https://itunes.apple.com/search?term=${encodeURIComponent(company)}&entity=software&country=${cc}&limit=10`, {
+          headers: { "User-Agent": UA },
+        }, { timeoutMs: 10000 });
         if (!res.ok) continue;
-        anyOk = true;
+        answered++;
         const data = await res.json() as { results?: ItunesApp[] };
         // OWNERSHIP IS A PROPERTY OF THE SELLER, NOT OF THE APP'S TITLE.
         //
@@ -146,11 +147,13 @@ export const appPresenceProducer: SignalProducer = {
         hit = pickCompanyApp(company, data.results ?? []);
         if (hit) break; // found in one storefront — no need to try the rest
       }
-      if (anyOk) {
+      if (answered) {
         // Definitive only if we FOUND one, or we actually searched a storefront this company belongs
         // to. Otherwise "not in the US store" says nothing about a company we can't place — leaving
         // measured.ios false keeps the prior state and reports nothing (the indeterminate contract).
-        measured.ios = !!hit || hinted;
+        // ...and every one of those storefronts answered: the one that did not may be where the app is.
+        const all = answered === fronts.length;
+        measured.ios = !!hit || (hinted && all);
         if (hit) {
           const updated = hit.currentVersionReleaseDate ? hit.currentVersionReleaseDate.slice(0, 10) : null;
           facts["iOS app"] = hit.trackName + (updated ? ` (updated ${updated})` : "");
@@ -162,7 +165,7 @@ export const appPresenceProducer: SignalProducer = {
           state["iosSeller"] = hit.sellerName ?? "";
           if (updated) state["iosUpdated"] = updated;
           if (hit.trackViewUrl) state["iosUrl"] = hit.trackViewUrl;
-        } else facts["iOS app"] = hinted ? `none in the ${fronts.join("/")} App Store` : "none in the US App Store — this company's region is unknown, so other stores weren't checked";
+        } else facts["iOS app"] = !all ? "one of the App Stores did not answer, so this is not settled" : hinted ? `none in the ${fronts.join("/")} App Store` : "none in the US App Store — this company's region is unknown, so other stores weren't checked";
       }
     } catch { facts["iOS app"] = "lookup failed"; }
 
@@ -170,9 +173,9 @@ export const appPresenceProducer: SignalProducer = {
     // the company name counts. Pure best-effort: any failure is silence, never an error.
     try {
       // gl = the storefront to search, same reasoning as the App Store above.
-      const res = await fetch(`https://play.google.com/store/search?q=${encodeURIComponent(company)}&c=apps&hl=en&gl=${fronts[0]}`, {
-        headers: { "User-Agent": UA, "Accept-Language": "en" }, signal: AbortSignal.timeout(10000),
-      });
+      const res = await netFetch(`https://play.google.com/store/search?q=${encodeURIComponent(company)}&c=apps&hl=en&gl=${fronts[0]}`, {
+        headers: { "User-Agent": UA, "Accept-Language": "en" },
+      }, { timeoutMs: 10000 });
       if (res.ok) {
         const html = await res.text();
         // The search page echoes the query back (input value, title), so "name appears in HTML" is

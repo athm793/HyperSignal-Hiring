@@ -6,6 +6,7 @@
 //
 // playwright is heavy, so it is lazy-imported only when a browser source actually runs.
 import type { Browser, BrowserContext, Page } from "playwright";
+import { pickExit, allExits, proxiesOn, proxyConfig, NoProxyError, type Exit } from "../proxy.ts";
 
 export type Engine = "chromium" | "firefox";
 
@@ -20,15 +21,26 @@ const launching: Partial<Record<Engine, Promise<Browser>>> = {};
 
 function getBrowser(engine: Engine): Promise<Browser> {
   const open = browsers[engine];
-  if (open) return Promise.resolve(open);
+  if (open?.isConnected()) return Promise.resolve(open);   // a crashed one must be replaced, not handed out for ever
   return (launching[engine] ??= (async () => {
     const pw = await import("playwright");
     const launcher = engine === "firefox" ? pw.firefox : pw.chromium;
-    const b = await launcher.launch({
+    const opts = {
       headless: true,
       args: engine === "chromium" ? ["--disable-blink-features=AutomationControlled", "--no-sandbox"] : [],
+    };
+    const b = await launcher.launch(opts).catch(async (e: Error) => {
+      if (!/Executable doesn't exist/i.test(e.message)) throw e;
+      // `npm install` does not download Playwright's own browsers. The Chrome or Edge already on the
+      // computer does the same job for the Chromium half.
+      if (engine === "chromium") for (const channel of ["chrome", "msedge"]) {
+        const own = await launcher.launch({ ...opts, channel }).catch(() => null);
+        if (own) return own;
+      }
+      throw new Error(`no ${engine === "firefox" ? "Firefox" : "Chrome or Edge"} for this source. Run once: npx playwright install ${engine}`);
     });
     browsers[engine] = b;
+    b.on("disconnected", () => { if (browsers[engine] === b) delete browsers[engine]; });
     return b;
   })().finally(() => { delete launching[engine]; }));  // a FAILED launch must be retryable
 }
@@ -46,7 +58,7 @@ export const USE_CAMOUFOX = (process.env.BROWSER_ENGINE ?? "").toLowerCase() ===
 let camoufoxBrowser: Browser | undefined;
 let camoufoxLaunching: Promise<Browser> | undefined;   // same race, same fix as getBrowser above
 function getCamoufox(): Promise<Browser> {
-  if (camoufoxBrowser) return Promise.resolve(camoufoxBrowser);
+  if (camoufoxBrowser?.isConnected()) return Promise.resolve(camoufoxBrowser);
   return (camoufoxLaunching ??= (async () => {
     const pkg: string = "camoufox-js"; // `: string` defeats literal narrowing → not statically resolved (optional dep)
     let mod: { Camoufox: (opts: Record<string, unknown>) => Promise<Browser> };
@@ -96,16 +108,33 @@ export class Semaphore {
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const jitter = (min = 600, max = 1600) => sleep(min + Math.random() * (max - min));
 
-export interface PageOpts { engine?: Engine; site?: string; timeoutMs?: number; }
+export interface PageOpts {
+  engine?: Engine; site?: string; timeoutMs?: number;
+  /** Which proxy to open the page through. Left out: one is picked when proxies are on. null: your own connection. */
+  exit?: Exit | null;
+}
+
+/** The proxy for one browser session, or undefined for your own connection. Same rule as netFetch:
+ *  proxies on means your own address is used only if you allowed it. */
+function browserProxy(opts: PageOpts): { server: string; username?: string; password?: string } | undefined {
+  if (opts.exit === null) return undefined;
+  if (opts.exit === undefined && !proxiesOn()) return undefined;
+  const exit = opts.exit ?? pickExit(opts.site ?? "browser", undefined, (e) => !!e.forBrowser());
+  const proxy = exit?.forBrowser();
+  if (proxy) return proxy;
+  if (proxyConfig().fallback) return undefined;
+  throw new NoProxyError(allExits().some((e) => e.forBrowser()) ? undefined : "this page needs a browser, and browsers cannot log in to a SOCKS5 proxy");
+}
 
 /** Run `fn` with a fresh fingerprinted page (a new coherent fingerprint per call). NOT queued —
  *  callers that want serialization use withPage; callers managing their own concurrency use this. */
 export async function runPage<T>(opts: PageOpts, fn: (page: Page, ctx: BrowserContext) => Promise<T>): Promise<T> {
+  const proxy = browserProxy(opts);
   // Anti-detect engine: Camoufox spoofs at the engine level, so use a plain context (geoip already
   // made locale/timezone/geo coherent at launch — overriding them here would create a mismatch).
   if (USE_CAMOUFOX) {
     const browser = await getCamoufox();
-    const ctx = await browser.newContext();
+    const ctx = await browser.newContext(proxy ? { proxy } : {});
     ctx.setDefaultTimeout(opts.timeoutMs ?? 30000);
     const page = await ctx.newPage();
     try { return await fn(page, ctx); }
@@ -121,7 +150,7 @@ export async function runPage<T>(opts: PageOpts, fn: (page: Page, ctx: BrowserCo
       devices: ["desktop"],
       locales: ["en-US"],
     },
-    newContextOptions: { locale: "en-US", timezoneId: "America/New_York" },
+    newContextOptions: { locale: "en-US", timezoneId: "America/New_York", ...(proxy ? { proxy } : {}) },
   });
   ctx.setDefaultTimeout(opts.timeoutMs ?? 30000);
   const page = await ctx.newPage();

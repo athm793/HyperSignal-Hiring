@@ -4,15 +4,17 @@
 // on the per-client schedules + the manual button — never synchronously on boot — so a scraper error
 // can't take down the dashboard.
 import "./env.ts";   // MUST be first: populates process.env from .env before any module reads it
+import { envNum } from "./envNum.ts";
 import { init, getClients } from "./engine.ts";
 import { runAllOnce } from "./ingest.ts";
 import { startServer, markReady, resumeAccountChecks, gracefulShutdown } from "./server.ts";
 import { startSlowQueue, setSlowQueueDelivery } from "./signals/slowQueue.ts";
 import { flushPendingDeliveries, deliverSignals, isRealtime } from "./delivery.ts";
 import { registerTechTagger, dbMigrate } from "./db.ts";
+import { trackBg } from "./bgWork.ts";
 import { seedTechnologiesIfEmpty } from "./techSeed.ts";
 import { tagJobTech, backfillTech, techReady, techTagsStale } from "./techDetect.ts";
-import { db as _db } from "./db.ts";
+import { db as _db, reconcileOrphanedRuns } from "./db.ts";
 const dbJobTechCount = () => (_db.prepare("SELECT COUNT(*) c FROM job_technologies").get() as { c: number }).c;
 
 // A stray scraper/browser error must never crash the server.
@@ -24,12 +26,15 @@ const onSignal = (sig: string) => { if (signalled) { process.exit(1); } signalle
 process.on("SIGINT", () => onSignal("SIGINT"));
 process.on("SIGTERM", () => onSignal("SIGTERM"));
 
-const port = Number(process.env.PORT ?? 4000);
-startServer(port); // listens immediately; the dashboard shows a loading screen until /api/ready is ready
+const port = envNum("PORT", 4000);
+const server = startServer(port); // listens immediately; the dashboard shows a loading screen until /api/ready is ready
 
 // Heavy init runs after the server is listening. Deferred a tick so the first page load + readiness
 // poll are served before the synchronous backfill briefly blocks the event loop.
-setTimeout(async () => {
+// Only once the port is ours: a second copy finds it taken and exits, and must not have touched the
+// first one's running work on the way.
+server.once("listening", () => { reconcileOrphanedRuns(); setTimeout(boot, 80); });
+async function boot(): Promise<void> {
   try {
     // Schema migrations that MOVE DATA (description/country backfills, the FTS index, the taxonomy
     // reconcile). These used to run at db.ts import time — i.e. before listen() — which is what made
@@ -71,7 +76,7 @@ setTimeout(async () => {
       for (const name of names) {
         const client = getClients().find((c) => c.name === name);
         if (!client || client.active === false || !isRealtime(client)) continue;
-        const n = await deliverSignals(client);
+        const n = await trackBg(() => deliverSignals(client));
         if (n) console.log(`[deliver-signals:${name}] sent ${n} from the paced queue`);
       }
     });
@@ -92,4 +97,4 @@ setTimeout(async () => {
     console.error("[boot] init failed:", (e as Error).message);
     markReady(); // reveal the dashboard anyway so the user isn't stuck on the loading screen
   }
-}, 80);
+}

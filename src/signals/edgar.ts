@@ -5,11 +5,11 @@
 // Form D = they raised money (filed even when there's no press release). 8-K = material event.
 // S-1/S-1/A = IPO prep. US filers only; the matched CIK + name land in the facts so a wrong
 // name-match is visible, never silent. New filings (vs domain_state) → signals; first scan baseline.
+import { CLIENT_UA as UA } from "../clientName.ts"; // SEC fair-access policy: identify yourself
 import { dbGetDomainState, dbReplaceDomainState } from "../db.ts";
 import { companyEntityMatches } from "./company.ts";
 import type { SignalProducer, SignalDraft, ProducerResult } from "./types.ts";
 
-const UA = "HyperSignal-Hiring/1.0 (athm793@gmail.com)"; // SEC fair-access policy: identify yourself
 const SIGNAL_FORMS: Record<string, { type: string; label: string }> = {
   "D": { type: "funding-form-d", label: "Form D — raised capital" },
   "D/A": { type: "funding-form-d", label: "Form D/A — amended raise" },
@@ -119,6 +119,13 @@ export const edgarProducer: SignalProducer = {
     // later diff as brand new.
     const prior = dbGetDomainState(domain, "edgar");
     let filings: FtsFiling[], filerName: string, filerCik: string;
+    // "The SEC does not know them" is an answer worth remembering. Without it the company's very first
+    // filing, the raise this check exists for, arrived with nothing to compare against and was filed
+    // away as history.
+    const notAFiler = (): ProducerResult => {
+      if (!ctx.readonly && !prior.size) dbReplaceDomainState(domain, "edgar", { _v: "1", _none: new Date().toISOString().slice(0, 10) });
+      return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [], flag: NOT_A_FILER };
+    };
     try {
       // A CIK already established for this domain is reused, so the identity search runs once per
       // company rather than once per scan. It is not taken on trust: submissionFilings re-checks the
@@ -127,9 +134,9 @@ export const edgarProducer: SignalProducer = {
       let sub = cached ? await submissionFilings(cached, company) : null;
       if (!sub) {
         const found = await findFiler(company);
-        if (!found) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [], flag: NOT_A_FILER };
+        if (!found) return notAFiler();
         sub = await submissionFilings(found.cik, company);
-        if (!sub) return { facts: { EDGAR: `no SEC filer matches "${company}"` }, signals: [], flag: NOT_A_FILER };
+        if (!sub) return notAFiler();
         filerCik = found.cik;
       } else filerCik = cached!;
       filings = sub.rows;
@@ -140,6 +147,7 @@ export const edgarProducer: SignalProducer = {
     catch (e) { return { facts: { EDGAR: `lookup unavailable (${(e as Error).message}) — will retry next scan` }, signals: [] }; }
     // A filer we found, holding zero filings, is the same conclusion the success path reaches when
     // none of its filings are recent — so it says the same thing rather than saying nothing.
+    if (!filings.length && !ctx.readonly && !prior.has("cik")) dbReplaceDomainState(domain, "edgar", { _v: "1", cik: filerCik });
     if (!filings.length) return { facts: { EDGAR: `no filings found for "${company}"` }, signals: [], flag: NO_RECENT_FILINGS };
 
     const now = Date.now();
@@ -173,8 +181,12 @@ export const edgarProducer: SignalProducer = {
     const state: Record<string, string> = { _v: "1", cik: filerCik };
     for (const f of recent) state[`filed:${f.accession}`] = f.form;
     const signals: SignalDraft[] = [];
-    if (prior.size > 0) {
+    // Compared only with the SAME filer's history. When the company turns out to be another entity, a
+    // year of that entity's filings is not news.
+    const since = prior.get("_none");
+    if (prior.get("cik") === filerCik || since) {
       for (const f of recent) {
+        if (since && f.date < since) continue;
         if (prior.has(`filed:${f.accession}`)) continue;
         const meta = SIGNAL_FORMS[f.form]!;
         // Deep link straight to THIS filing's document index (cik as int, accession without dashes);

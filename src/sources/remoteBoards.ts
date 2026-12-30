@@ -1,17 +1,20 @@
 // Free remote-job boards — RemoteOK (public JSON) and WeWorkRemotely (public RSS). Extra coverage for
 // remote roles beyond hiring.cafe, opt-in per keyword search (search.extraBoards). Both are UNFILTERED
 // feeds, so the matcher applies the client's keyword/date refinement locally (source-aware, like the
-// local Craigslist/SimplyHired tier). Free, public, own-IP — no keys, no cost.
+// local Craigslist/SimplyHired tier). Free and public, no keys, no cost.
+import { netFetch } from "../proxy.ts";
+import { envNum } from "../envNum.ts";
 import { load } from "cheerio";
 import { makeJob } from "../normalize.ts";
 import { reportDegraded } from "./degraded.ts";
+import { reportScan } from "../fetchContext.ts";
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const UA = "Mozilla/5.0 (compatible; HyperSignal/1.0; +local hiring-signal tool)";
-const TIMEOUT_MS = Math.max(3000, Number(process.env.BOARDS_TIMEOUT_MS ?? 15000));
+const TIMEOUT_MS = envNum("BOARDS_TIMEOUT_MS", 15000, 3000);
 
 async function getText(url: string): Promise<string> {
-  const r = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const r = await netFetch(url, { headers: { "User-Agent": UA } }, { timeoutMs: TIMEOUT_MS });
   if (!r.ok) throw new Error(`boards-http-${r.status}`);
   return r.text();
 }
@@ -21,7 +24,8 @@ const num = (v: unknown): number | undefined => { const n = Number(v); return Nu
  *  salary_min/max (USD/yr) and a tags[] tech list. */
 export async function fetchRemoteOK(): Promise<RawJob[]> {
   const data = JSON.parse(await getText("https://remoteok.com/api"));
-  const rows = Array.isArray(data) ? data.filter((j: any) => j && j.id && j.position) : [];
+  if (!Array.isArray(data)) throw new Error("the feed sent something other than a list of jobs");
+  const rows = data.filter((j: any) => j && j.id && j.position);
   return rows.map((j: any): RawJob | null => {
     const url = String(j.url ?? j.apply_url ?? "");
     if (!url) return null;
@@ -51,7 +55,11 @@ const WWR_DEFAULT = ["programming", "design", "marketing", "sales", "support"];
 export async function fetchWWR(categories: string[] = WWR_DEFAULT): Promise<RawJob[]> {
   const cats = categories.filter((c) => WWR_FEEDS[c]);
   const feeds = await Promise.all(cats.map(async (c) => {
-    try { return await getText(`https://weworkremotely.com/categories/${WWR_FEEDS[c]}.rss`); }
+    try {
+      const xml = await getText(`https://weworkremotely.com/categories/${WWR_FEEDS[c]}.rss`);
+      if (!/<(rss|channel)\b/i.test(xml)) throw new Error("the feed sent a page instead of a job list");
+      return xml;
+    }
     // Was a fully empty catch. All five feeds could fail and the adapter would then print a confident
     // "wwr -> 0 jobs" with NOTHING anywhere saying a request had failed — not even the console, which
     // its sibling fetchRemoteOK at least writes to. A dead feed and an empty feed must not look alike.
@@ -98,6 +106,7 @@ export async function remoteBoardsAdapter(cfg: SourceConfig): Promise<RawJob[]> 
   if (boards.includes("remoteok")) tasks.push(fetchRemoteOK().catch(swallow("remoteok")));
   if (boards.includes("wwr")) tasks.push(fetchWWR(Array.isArray(cfg.wwrCategories) ? (cfg.wwrCategories as string[]) : undefined).catch(swallow("wwr")));
   for (const list of await Promise.all(tasks)) jobs.push(...list);
+  reportScan({ complete: false });   // both feeds carry only their latest postings: one that dropped off is old, not gone
   console.log(`[remoteboards] ${boards.join("+")} → ${jobs.length} jobs`);
   return jobs;
 }

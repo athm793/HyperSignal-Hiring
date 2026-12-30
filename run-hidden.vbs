@@ -17,6 +17,5 @@ End If
 On Error Goto 0
 ' 0 = hidden window, False = don't wait. Logs still captured to run.log so nothing is lost.
 sh.Run "cmd /c npm run start > ""run.log"" 2>&1", 0, False
-' Give the server a few seconds to start listening, then open the dashboard in the browser.
-WScript.Sleep 8000
-sh.Run "http://localhost:4000", 1, False
+' Wait until the app answers, then open the dashboard in the browser.
+sh.Run "cmd /c node ""scripts\app.mjs"" open", 0, False

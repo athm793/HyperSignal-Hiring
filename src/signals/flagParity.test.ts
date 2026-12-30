@@ -189,7 +189,7 @@ test("the exit scanner actually finds the exits", () => {
   // and this one is a brace-counter over source text — exactly the sort of thing that quietly stops
   // matching after a reformat.
   const srcs = producerSources();
-  assert.ok(checkExits(srcs.get("edgar")!).length >= 5, "edgar has 5+ exits");
+  assert.ok(checkExits(srcs.get("edgar")!).length >= 4, "edgar has 4+ exits");
   assert.ok(checkExits(srcs.get("velocity")!).length >= 2, "velocity has 2 exits");
   // ...and it must not be fooled by a return that belongs to a nested helper rather than to check().
   assert.ok(checkExits(srcs.get("apps")!).every((e) => !/\bhit: p\.length\b/.test(e.code)),

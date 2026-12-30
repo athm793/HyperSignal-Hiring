@@ -7,9 +7,11 @@
 import { jitter } from "./browser.ts";
 import { hcFetchHtml, hcCooldownWait, gateWave, gateWaveJitter } from "./hcGate.ts";
 import { load } from "cheerio";
+import { envNum } from "../envNum.ts";
 import { makeJob, extractDomain, normalizeOrgDomain, jobId } from "../normalize.ts";
 import { reportDegraded } from "./degraded.ts";
-import { dbJobKnown, dbJobKnownAndAttributed } from "../db.ts";
+import { dbJobKnown, dbJobKnownAndAttributed, dbDeepReadDue } from "../db.ts";
+import { currentSourceKey, reportScan, scanStopRequested } from "../fetchContext.ts";
 // Incremental early-stop probes the STORED id, which is sha1(source:externalId) — NOT the raw hiring.cafe
 // hit id. Hash the raw id with its source before the lookup, or every probe misses and the stop never fires.
 const knownBySource = (source: string) => (rawId: string) => dbJobKnown(jobId(source, rawId));
@@ -20,7 +22,7 @@ const attributedForOrg = (rawId: string) => dbJobKnownAndAttributed(jobId("hcorg
 import type { RawJob, SourceConfig } from "../types.ts";
 
 const BASE = "https://hiring.cafe";
-const HCORG_RETRIES = Math.max(0, Number(process.env.HCORG_RETRIES ?? 2)); // block-retries per domain
+const HCORG_RETRIES = envNum("HCORG_RETRIES", 2); // block-retries per domain
 
 // ───────────────────────── transport-agnostic parsers (HTML string → data) ─────────────────────────
 // Both transports (plain HTTP and the fingerprinted browser) return page HTML; these extract the same
@@ -34,13 +36,23 @@ function extractNextData(html: string): any {
   try { const t = load(html)("#__NEXT_DATA__").first().html(); if (t) return JSON.parse(t); } catch { /* none */ }
   return null;
 }
+/** The page's data, or a throw. A page without it is an error page or a redesign, and reading either as
+ *  "no results" would report every company on it as not hiring. */
+function pageProps(html: string): any {
+  const props = extractNextData(html)?.props?.pageProps;
+  if (!props) throw new Error("hiring.cafe sent a page with no job data");
+  return props;
+}
 /** Search results → ssrHits[] (the full server payload; unaffected by the DOM's list virtualization). */
 function parseSearchHits(html: string): Hit[] {
-  return (extractNextData(html)?.props?.pageProps?.ssrHits ?? []) as Hit[];
+  const hits = pageProps(html).ssrHits;
+  if (!Array.isArray(hits)) throw new Error("hiring.cafe sent a page with no job data");   // an error page has props too
+  return hits as Hit[];
 }
 /** /org/<domain> page → its jobs + the /job/ detail hrefs (for hc_url pairing) + total/notInDatabase. */
 function parseOrgPage(html: string): { jobs: Hit[]; anchors: (string | null)[]; notInDatabase: boolean; total: number } {
-  const pp = extractNextData(html)?.props?.pageProps ?? {};
+  const pp = pageProps(html);
+  if (!Array.isArray(pp.initialJobs) && pp.notInDatabase !== true) throw new Error("hiring.cafe sent a page with no job data");
   const $ = load(html);
   const anchors = $('a[href^="/job/"]').map((_, a) => $(a).attr("href") ?? null).get() as (string | null)[];
   return { jobs: (pp.initialJobs ?? []) as Hit[], anchors, notInDatabase: !!pp.notInDatabase, total: Number(pp.totalJobs ?? 0) };
@@ -60,7 +72,10 @@ export async function hiringCafeAdapter(cfg: SourceConfig): Promise<RawJob[]> {
   let searchState = ((cfg.searchState as Record<string, unknown>) ?? { searchQuery: String(cfg.query ?? "").trim() });
   // Incremental (scheduled) runs: newest-first ordering makes the all-known early stop sound — the
   // first fully-stored page proves everything deeper is stored too.
-  const incremental = cfg.incremental === true;
+  // Once a week the scheduled run reads everything instead: the early stop finds new postings and
+  // proves nothing about old ones.
+  const key = currentSourceKey();
+  const incremental = cfg.incremental === true && !(key && dbDeepReadDue(key));
   if (incremental) searchState = { ...searchState, sortBy: "date" };
   const jobs = await scrapeHiringCafe(searchState, maxPages, incremental ? { isKnown: knownBySource("hiringcafe") } : {});
   console.log(`[hiringcafe] ${JSON.stringify(searchState).slice(0, 60)} → ${jobs.length} jobs (structured${incremental ? ", incremental" : ""})`);
@@ -86,7 +101,8 @@ export interface ScrapeOpts {
 }
 
 export async function scrapeHiringCafe(searchState: Record<string, unknown>, maxPages: number, opts: ScrapeOpts = {}): Promise<RawJob[]> {
-  const { shouldStop, isKnown } = opts;
+  const { shouldStop = scanStopRequested, isKnown } = opts;
+  let ended = false, broke = false;   // ended: hiring.cafe ran out of results · broke: a page failed
   const enc = encodeURIComponent(JSON.stringify(searchState));
   const url = (n: number) => `${BASE}/?searchState=${enc}${n > 0 ? `&page=${n}` : ""}`;
   const hits: Hit[] = [];
@@ -99,7 +115,7 @@ export async function scrapeHiringCafe(searchState: Record<string, unknown>, max
   const [jMin, jMax] = gateWaveJitter();
   outer:
   for (let start = 0; start < maxPages; start += W) {
-    if (start > 0 && shouldStop?.()) break; // cancelled → keep what we have
+    if (start > 0 && shouldStop()) { broke = true; break; } // cancelled → keep what we have
     const count = Math.min(W, maxPages - start);
     const pages = await Promise.all(Array.from({ length: count }, (_, i) => {
       const n = start + i;
@@ -108,21 +124,25 @@ export async function scrapeHiringCafe(searchState: Record<string, unknown>, max
     for (const p of pages) { // in order — a stop condition on page n discards fetched pages > n (correctness over waste)
       if ("err" in p) {
         if (p.n === 0 && !hits.length) throw p.err; // nothing collected yet → surface the failure
-        console.warn(`[hiringcafe] page ${p.n} failed (${p.err.message}) — keeping ${hits.length} hits from earlier pages`);
+        const m = `search stopped at page ${p.n + 1} (${p.err.message}); kept the ${hits.length} postings before it`;
+        console.warn(`[hiringcafe] ${m}`); reportDegraded(m); broke = true;
         break outer; // partial result beats losing every page already fetched
       }
-      if (!p.hits.length) break outer; // end of results
+      if (!p.hits.length) { ended = true; break outer; } // end of results
       let fresh = 0, unknown = 0;
       for (const h of p.hits) {
         const id = h?.id; if (!id || seen.has(id)) continue;
         seen.add(id); hits.push(h); fresh++;
         if (!isKnown || !isKnown(id)) unknown++;
       }
-      if (fresh === 0) break outer;              // only dupes → end of results
+      if (fresh === 0) { ended = true; break outer; } // only dupes → end of results
       if (isKnown && unknown === 0) break outer; // incremental: a whole page of already-stored jobs → nothing newer deeper
     }
     if (start + W < maxPages) await jitter(jMin, jMax); // between waves only
   }
+  // Under "posted in the last N days" a posting leaves the results by ageing, not by being taken down.
+  const windowed = Number(searchState.dateFetchedPastNDays ?? 121) < 121;
+  reportScan({ complete: ended && !windowed, full: !isKnown && !broke });
   return hits.map((h) => mapHit(h)).filter((j): j is RawJob => !!j && !!j.title && j.title !== "(untitled)");
 }
 
@@ -140,10 +160,15 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
   const domains = [...new Set(raw.map((d) => normalizeOrgDomain(d)).filter(Boolean))];
   if (!domains.length) return [];
 
-  const scrapeOpts: ScrapeOpts = cfg.incremental === true ? { isKnown: attributedForOrg } : {};
+  // Scheduled runs stop early at known postings, except the weekly one that reads each company fully.
+  const optsFor = (d: string): ScrapeOpts => {
+    const key = currentSourceKey(d);
+    return cfg.incremental === true && !(key && dbDeepReadDue(key)) ? { isKnown: attributedForOrg } : {};
+  };
 
   if (domains.length === 1) { // single domain (Client Monitoring)
-    const jobs = await scrapeHiringCafeOrg(domains[0]!, maxPages, scrapeOpts);
+    const jobs = await scrapeHiringCafeOrg(domains[0]!, maxPages, optsFor(domains[0]!))
+      .catch((e: Error) => { throw new Error(`${domains[0]}: ${e.message}`); });
     console.log(`[hcorg] ${domains[0]} → ${jobs.length} jobs`);
     return jobs;
   }
@@ -151,17 +176,23 @@ export async function hiringCafeOrgAdapter(cfg: SourceConfig): Promise<RawJob[]>
   // Many domains (watchlist chunk) — fetched concurrently; the gate bounds real concurrency and cools
   // down on a block. One blocked/unknown domain can't sink the batch (per-domain block-retry).
   const all: RawJob[] = [];
+  let failed = 0, firstFailure = "";
   await Promise.all(domains.map((domain) => (async () => {
     for (let attempt = 0; ; attempt++) {
-      try { all.push(...await scrapeHiringCafeOrg(domain, maxPages, scrapeOpts)); return; }
+      if (scanStopRequested()) return;
+      try { all.push(...await scrapeHiringCafeOrg(domain, maxPages, optsFor(domain))); return; }
       catch (e) {
+        if (scanStopRequested()) return;   // cut short by Stop, not a failure
         const blocked = String((e as Error)?.message ?? e).includes("blocked");
         if (blocked && attempt < HCORG_RETRIES) { await hcCooldownWait(); continue; } // wait out the gate cooldown, then retry
         console.warn(`[hcorg] ${domain} failed: ${(e as Error).message}`);
+        failed++; firstFailure ||= `${domain}: ${(e as Error).message}`;
         return;
       }
     }
   })()));
+  // One line for the lot: a blocked run would otherwise fill the report with 25 copies of itself.
+  if (failed) reportDegraded(`${failed} of ${domains.length} companies could not be read (${firstFailure})`);
   console.log(`[hcorg] ${domains.length} domains → ${all.length} jobs`);
   return all;
 }
@@ -211,13 +242,16 @@ export function orgPageIsOneEmployer(names: string[]): { ok: boolean; coherence:
  *  hiring.cafe detail href (for optional description scraping) by pairing the page's /job/ anchors
  *  with initialJobs by index (only when the counts match). */
 export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts: ScrapeOpts = {}): Promise<RawJob[]> {
-  const { shouldStop, isKnown, onTruncated } = opts;
+  const { shouldStop = scanStopRequested, isKnown, onTruncated } = opts;
   const dom = normalizeOrgDomain(domain);
   if (!dom) return [];
   const url = (n: number) => `${BASE}/org/${encodeURIComponent(dom)}${n > 0 ? `?page=${n}` : ""}`;
   const collected: Array<{ hit: Hit; href: string | null }> = [];
   const seen = new Set<string>();
 
+  // What this read proves: "early" = stopped at postings we already had, "broke" = a page failed or
+  // the owner pressed Stop. Either way the pages below were not seen.
+  let early = false, broke = false;
   // Ingest one parsed page in order; returns false when pagination should stop.
   const ingest = (pd: ReturnType<typeof parseOrgPage>): boolean => {
     if (pd.notInDatabase) return false;  // domain unknown to hiring.cafe → no openings, not an error
@@ -231,13 +265,26 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
       if (!isKnown || !isKnown(id)) unknown++;
     }
     if (fresh === 0) return false;              // only dupes → end of results
-    if (isKnown && unknown === 0) return false; // incremental: whole page already stored → stop
     if (pd.total && collected.length >= pd.total) return false; // collected the whole company
+    if (isKnown && unknown === 0) { early = true; return false; } // incremental: whole page already stored → stop
     return true;
   };
-  const finish = () => collected
+  const finish = (capped = false) => {
+    // The site says how many there are, so "read to the end" can be checked rather than assumed. A few may
+    // move between pages while we read; more than that missing means part of the list was never shown.
+    const short = first.total - collected.length > Math.max(2, first.total * 0.02);
+    if (short && !early && !broke && !capped) reportDegraded(`${dom}: hiring.cafe lists ${first.total} openings but showed ${collected.length}`);
+    reportScan({ unit: dom, complete: !early && !broke && !capped && !short, full: !isKnown && !broke });
+    return collected
     .map(({ hit, href }) => mapHit(hit, { source: "hcorg", domain: dom, hcUrl: href ? `${BASE}${href}` : null }))
-    .filter((j): j is RawJob => !!j && !!j.title && j.title !== "(untitled)");
+    .filter((j): j is RawJob => !!j && !!j.title && j.title !== "(untitled)")
+    .map((j) => ({ ...j, scanUnit: dom })); };
+
+  const pageFailed = (n: number, e: Error) => {
+    broke = true;
+    const m = `${dom}: stopped at page ${n + 1} (${e.message}); kept the ${collected.length} postings before it`;
+    console.warn(`[hcorg] ${m}`); reportDegraded(m);
+  };
 
   // Page 0 first: it reveals the company's TOTAL job count.
   const first = parseOrgPage(await hcFetchHtml(url(0))); // page-0 failure throws — retry loops live upstream
@@ -251,7 +298,7 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
   }
 
   if (!ingest(first)) return finish();
-  if (shouldStop?.()) return finish();
+  if (shouldStop()) { broke = true; return finish(); }
   const perPage = Math.max(1, first.jobs.length);
   const lastPage = first.total
     ? Math.min(maxPages - 1, Math.ceil(first.total / perPage) - 1)
@@ -272,13 +319,16 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
   // This is arithmetic on the stated total, deliberately independent of the incremental early-stop
   // below: stopping because everything deeper is already stored is a correct optimisation, not a
   // truncation, and must not be reported as one.
-  if (first.total && Math.ceil(first.total / perPage) > maxPages) {
+  const capped = !!first.total && Math.ceil(first.total / perPage) > maxPages;
+  if (capped) {
     const reach = maxPages * perPage;
     const msg = `${dom}: page limit reached — read about ${reach} of ${first.total} openings`;
     reportDegraded(msg);
     onTruncated?.({ domain: dom, collected: reach, total: first.total, maxPages });
   }
-  if (lastPage < 1) return finish();
+  if (lastPage < 1) return finish(capped);
+  // With no stated total, the only proof of the end is a page that had nothing new on it.
+  let ended = !!first.total;
 
   if (isKnown) {
     // INCREMENTAL (scheduled): fetch in WAVES with an early stop. Org pages list newest openings
@@ -287,7 +337,7 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
     const W = Math.max(1, gateWave());
     const [jMin, jMax] = gateWaveJitter();
     for (let start = 1; start <= lastPage; start += W) {
-      if (shouldStop?.()) break;
+      if (shouldStop()) { broke = true; break; }
       const count = Math.min(W, lastPage - start + 1);
       const pages = await Promise.all(Array.from({ length: count }, (_, i) => {
         const n = start + i;
@@ -295,8 +345,8 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
       }));
       let stop = false;
       for (const p of pages) {
-        if ("err" in p) { console.warn(`[hcorg] ${dom} page ${p.n} failed (${p.err.message}) — keeping ${collected.length} jobs`); stop = true; break; }
-        if (!ingest(p.pd)) { stop = true; break; }
+        if ("err" in p) { pageFailed(p.n, p.err); stop = true; break; }
+        if (!ingest(p.pd)) { ended = true; stop = true; break; }
       }
       if (stop) break;
       if (start + W <= lastPage) await jitter(jMin, jMax);
@@ -310,13 +360,13 @@ export async function scrapeHiringCafeOrg(domain: string, maxPages: number, opts
     }));
     for (const p of pages) { // in order, so the collected set stays deterministic
       if ("err" in p) {
-        console.warn(`[hcorg] ${dom} page ${p.n} failed (${p.err.message}) — keeping ${collected.length} jobs from earlier pages`);
+        pageFailed(p.n, p.err);
         break; // partial result beats losing every page already fetched
       }
-      if (!ingest(p.pd)) break;
+      if (!ingest(p.pd)) { ended = true; break; }
     }
   }
-  return finish();
+  return finish(capped || !ended);
 }
 
 /** Fetch one job's full description (plain text) from its hiring.cafe detail page. The raw /job/<id>
